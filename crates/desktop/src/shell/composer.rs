@@ -15,6 +15,7 @@ use winit::window::CursorIcon;
 
 use super::menu::{Menu, effort_label, folder_name};
 use super::question::{self, QuestionForm};
+use super::widgets::Scroll;
 use super::{Account, AntigravityAccount, Shell};
 use crate::app::Action;
 use crate::editor::Editor;
@@ -57,7 +58,11 @@ pub(super) struct Composer {
     pub preedit: Option<(String, Option<(usize, usize)>)>,
     /// Where the caret was drawn, for the input method's window.
     pub caret: Option<Rect>,
-    scroll: f32,
+    /// A draft taller than the box scrolls: with the wheel or its bar, and to the caret as it moves.
+    scroll: Scroll,
+    /// Where the caret was, in a text how long, when the view last went to it: the view follows
+    /// the caret only when one of them changes, so the wheel can look elsewhere in the draft.
+    followed: Option<(usize, usize)>,
     selecting: bool,
     /// Last frame's layout and origin, for moving the caret by lines.
     layout: Option<(TextLayout, (f32, f32))>,
@@ -125,7 +130,8 @@ impl Composer {
         }
         let Draft { editor, files } = self.drafts.remove(owner).unwrap_or_default();
         (self.editor, self.files) = (editor, files);
-        (self.preedit, self.layout, self.scroll, self.selecting) = (None, None, 0.0, false);
+        (self.preedit, self.layout, self.followed, self.selecting) = (None, None, None, false);
+        self.scroll.reset();
         (self.slash, self.slash_off, self.mention, self.mention_off, self.listed_at) = (0, false, 0, false, None);
         self.recalled = None;
     }
@@ -302,16 +308,21 @@ impl Shell {
             range.start + within
         });
         let (caret_x, caret_y) = layout.caret(caret_byte);
-        composer.scroll = composer
-            .scroll
-            .clamp(caret_y + line_h - visible_h, caret_y)
-            .clamp(0.0, (layout.height() - visible_h).max(0.0));
-        let origin = (text_area.x, text_area.y - composer.scroll);
+        composer.scroll.finish(ui, layout.height(), visible_h);
+        if composer.followed != Some((caret_byte, shown.len())) {
+            composer.followed = Some((caret_byte, shown.len()));
+            composer.scroll.reveal(caret_y, caret_y + line_h, visible_h);
+            composer.scroll.settle();
+        }
+        // The bar sits in the padding at the right of the text.
+        let bar_area = Rect::new(text_area.x, text_area.y, text_area.w + pad, visible_h);
+        let text_zone = Rect::new(card.x, text_area.y - 4.0, card.w, text_area.h + 8.0);
+        let offset = composer.scroll.update(ui, ui.hovered(text_zone));
+        let origin = (text_area.x, text_area.y - offset);
         composer.caret = Some(Rect::new(origin.0 + caret_x, origin.1 + caret_y, 2.0, line_h));
 
         // Mouse: click to place the caret, drag to select.
         let hit = |ui: &Ui| layout.hit(ui.mouse.0 - origin.0, ui.mouse.1 - origin.1);
-        let text_zone = Rect::new(card.x, text_area.y - 4.0, card.w, text_area.h + 8.0);
         if ui.hovered(text_zone) {
             ui.cursor = CursorIcon::Text;
             if ui.pressed && preedit.is_none() {
@@ -372,6 +383,8 @@ impl Shell {
             p.rect(Rect::new(origin.0 + caret_x - 1.0, origin.1 + caret_y + 3.0, 2.0, line_h - 6.0), t.accent, 0.0);
         }
         p.set_clip(clip);
+        let content_h = layout.height();
+        self.composer.scroll.bar(p, ui, bar_area, content_h);
         self.composer.layout = if preedit.is_none() { Some((layout, origin)) } else { None };
 
         // Under the text: files to send along at the left, what the agent thinks with at the right.
@@ -1082,6 +1095,34 @@ mod tests {
         composer.show("a");
         assert_eq!(composer.editor.text(), "second\nline", "kept as a draft");
         assert!(!composer.recall(true, &sent), "but no longer one being gone through");
+    }
+
+    #[test]
+    fn a_long_draft_scrolls_with_the_wheel_and_back_to_the_caret_when_typed_in() {
+        use crate::ui::Ui;
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let lines: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
+        shell.composer.editor.insert(&lines.join("\n"));
+        let mut ui = Ui::default();
+        super::super::tests::paint(&mut shell, &mut ui);
+        let at = |shell: &Shell| shell.composer.scroll.position();
+        let bottom = at(&shell);
+        assert!(bottom > 0.0, "the caret at the end is in view");
+
+        // The wheel over the box goes up through the draft, and stays there.
+        let card = shell.composer.card;
+        ui.mouse = (card.x + card.w * 0.5, card.y + 40.0);
+        ui.scroll = -10_000.0;
+        super::super::tests::paint(&mut shell, &mut ui);
+        for _ in 0..60 {
+            super::super::tests::paint(&mut shell, &mut ui);
+        }
+        assert!(at(&shell) < 0.5, "at the top: {}", at(&shell));
+
+        // Typing brings the caret back into view.
+        shell.composer.editor.insert("!");
+        super::super::tests::paint(&mut shell, &mut ui);
+        assert!((at(&shell) - bottom).abs() < 0.5, "back at the caret: {} of {bottom}", at(&shell));
     }
 
     #[test]

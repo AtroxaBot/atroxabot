@@ -231,6 +231,8 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
 - **Earlier messages.** In an empty message box the up arrow brings back the last message you sent in the
   session, and again the one before; the down arrow comes forward again. Once you change what came back,
   the arrows move the caret as ever.
+- **A long message.** The message box grows to eight lines, then scrolls: with the wheel or the bar at its
+  right, and back to the caret as soon as you type or move it.
 - **Sidebar order.** A session stays where it is, however busy it gets: a new one starts on top, and you
   drag one up or down to put it where you want it. That order is remembered.
 - **A folder per session.** Click the folder chip for the folders used lately, or to choose another. A new
