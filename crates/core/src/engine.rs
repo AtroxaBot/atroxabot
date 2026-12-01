@@ -270,6 +270,10 @@ pub struct Limits {
     pub status: String,
     /// When the limit that was hit lifts, in Unix seconds; 0 when not said.
     pub resets: u64,
+    /// The window that refused the account, by its name (`five_hour`, a model's own week), where the provider
+    /// said which; empty otherwise. A model's own week stops only that model.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind: String,
     /// Each window of the plan.
     pub windows: Vec<LimitWindow>,
 }

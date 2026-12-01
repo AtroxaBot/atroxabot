@@ -9,7 +9,7 @@
 //! instead. A session that keeps running into the limit stops trying after
 //! a few turns. The wait lives in memory: it ends with the app.
 
-use atroxabot_core::{Agent, Connection, ConnectionKind, unix_now};
+use atroxabot_core::{Agent, Connection, ConnectionKind, LimitWindow, Limits, unix_now};
 
 use super::{Account, Shell, until};
 use crate::app::Action;
@@ -231,19 +231,23 @@ impl Shell {
         }
     }
 
-    /// Until when the account `account` is out of usage, as far as is known:
-    /// `None` while it has some, 0 when it ran out lately without saying until when.
-    pub(super) fn out_until(&self, account: &str) -> Option<u64> {
-        let now = unix_now();
-        let limits = self.limits.get(account).filter(|limits| limits.status == "rejected")?;
-        let full = limits.windows.iter().filter(|w| w.used >= 1.0 && w.resets > now).map(|w| w.resets).max();
-        match (limits.resets, full) {
-            (resets, full) if resets > now => Some(resets.max(full.unwrap_or(0))),
-            // Refused without a time: for a while it counts as out.
-            (0, None) => (now < limits.at + RETRY).then_some(0),
-            // Lifted, unless a window is still full.
-            (_, full) => full,
-        }
+    /// Until when the account `account` is out of usage for `agent`, as far
+    /// as is known: `None` while it has some, 0 when it ran out lately
+    /// without saying until when. A model's own week that is full (Fable's,
+    /// say) stops only that model: the account is not out for another.
+    pub(super) fn out_until(&self, account: &str, agent: &Agent) -> Option<u64> {
+        let limits = self.limits.get(account)?;
+        out_for(limits, &self.model_on(agent, account), unix_now())
+    }
+
+    /// The model `agent` thinks with on the account `account`, by its full
+    /// name in lowercase; empty while that is not known.
+    fn model_on(&self, agent: &Agent, account: &str) -> String {
+        let Some(connection) = self.config.connection(account) else { return String::new() };
+        let chosen =
+            if agent.connection == account { agent.model.clone() } else { self.moved(agent.clone(), account).model };
+        let model = self.model_in_use(&connection, &chosen).value;
+        self.full_name(&connection, &model).to_lowercase()
     }
 
     /// Whether the account `connection` is known to be signed in.
@@ -277,8 +281,11 @@ impl Shell {
             let windows = self.limits.get(id).map(|limits| limits.windows.as_slice()).unwrap_or_default();
             windows.iter().filter(|w| w.resets == 0 || w.resets > now).map(|w| w.used).fold(0.0, f64::max)
         };
-        let mut fresh: Vec<Connection> =
-            self.kin_accounts(agent).into_iter().filter(|account| self.out_until(&account.id).is_none()).collect();
+        let mut fresh: Vec<Connection> = self
+            .kin_accounts(agent)
+            .into_iter()
+            .filter(|account| self.out_until(&account.id, agent).is_none())
+            .collect();
         if fresh.iter().any(|account| account.id == agent.connection) {
             return Some(agent.connection.clone());
         }
@@ -294,19 +301,21 @@ impl Shell {
         let Some(thread) = self.threads.get_mut(session) else { return };
         thread.tries += 1;
         let (tries, account) = (thread.tries, thread.session.account.clone());
-        // The account counts as out from now, even where its provider said nothing (more) of it.
-        if self.out_until(&account).is_none() {
-            let limits = self.limits.entry(account.clone()).or_default();
-            (limits.status, limits.resets, limits.at) = ("rejected".to_owned(), 0, now);
-        }
         if account.is_empty() {
             return;
         }
         let Some(agent) = self.agent_of(session) else { return };
+        // The account counts as out from now, even where its provider said nothing (more) of it. Which
+        // window stopped it is not known, so it counts as out for every model.
+        if self.out_until(&account, &agent).is_none() {
+            let limits = self.limits.entry(account.clone()).or_default();
+            (limits.status, limits.resets, limits.at) = ("rejected".to_owned(), 0, now);
+            limits.kind.clear();
+        }
         // It was moved to another provider while the turn ran: the user chose
         // where it goes on, so it goes on there at once, whatever the settings say.
         let moved = agent.connection != account && !self.hands_on(&agent.connection);
-        if moved && self.out_until(&agent.connection).is_none() && tries <= TRIES {
+        if moved && self.out_until(&agent.connection, &agent).is_none() && tries <= TRIES {
             self.go_on(session, actions);
             return;
         }
@@ -325,13 +334,18 @@ impl Shell {
                 return;
             }
             // None has usage left: it goes on with the first one whose limit lifts.
-            let lifts = self.kin_accounts(&agent).iter().filter_map(|account| self.out_until(&account.id)).collect();
+            let lifts = self.kin_lifts(&agent);
             self.wait(session, lifts, true);
             return;
         }
         // It waits for the account it goes on with: the one it ran on, or the one it was moved to.
-        let lifts = self.out_until(&agent.connection).into_iter().collect();
+        let lifts = self.out_until(&agent.connection, &agent).into_iter().collect();
         self.wait(session, lifts, false);
+    }
+
+    /// When each account of the same kind as `agent`'s that is out of usage for it lifts.
+    fn kin_lifts(&self, agent: &Agent) -> Vec<u64> {
+        self.kin_accounts(agent).iter().filter_map(|account| self.out_until(&account.id, agent)).collect()
     }
 
     /// Has `session` go on at the earliest of `lifts` (Unix seconds; 0 for
@@ -425,13 +439,9 @@ impl Shell {
             self.go_on(session, actions);
             return;
         }
-        match self.out_until(&agent.connection) {
+        match self.out_until(&agent.connection, &agent) {
             Some(later) if later > unix_now() => {
-                let lifts = if switching {
-                    self.kin_accounts(&agent).iter().filter_map(|account| self.out_until(&account.id)).collect()
-                } else {
-                    vec![later]
-                };
+                let lifts = if switching { self.kin_lifts(&agent) } else { vec![later] };
                 self.wait(session, lifts, resume.all_out);
             }
             _ => {
@@ -509,6 +519,54 @@ impl Shell {
     }
 }
 
+/// The model a window of a plan's limits counts alone, by the word its
+/// family goes by in a model's name (`opus`, `fable`); `None` for a window of
+/// the whole plan. Claude Code's own `/usage` calls
+/// `seven_day_overage_included` the week of Fable, as the side panel does.
+fn window_model(window: &LimitWindow) -> Option<String> {
+    let scoped = if !window.label.is_empty() && window.name.starts_with("seven_day") {
+        window.label.as_str()
+    } else {
+        match window.name.as_str() {
+            "seven_day_overage_included" => "fable",
+            // Not a model's: what apps signed in with the account use.
+            "seven_day_oauth_apps" => return None,
+            name => name.strip_prefix("seven_day_")?,
+        }
+    };
+    scoped.split(|c: char| !c.is_alphanumeric()).find(|word| !word.is_empty()).map(str::to_lowercase)
+}
+
+/// Whether `window` stops `model`, a full model name in lowercase: one of
+/// the whole plan stops every model, a model's own week only that model.
+/// Every window stops a model that is not known (empty).
+fn stops(window: &LimitWindow, model: &str) -> bool {
+    window_model(window).is_none_or(|family| model.is_empty() || model.contains(&family))
+}
+
+/// Until when an account whose limits are `limits` is out of usage for
+/// `model` at `now`, as [`Shell::out_until`] says it.
+fn out_for(limits: &Limits, model: &str, now: u64) -> Option<u64> {
+    if limits.status != "rejected" {
+        return None;
+    }
+    let full =
+        (limits.windows.iter()).filter(|w| w.used >= 1.0 && w.resets > now && stops(w, model)).map(|w| w.resets).max();
+    // Refused by another model's own week: only the windows that stop this model count.
+    let by = (limits.windows.iter().find(|w| w.name == limits.kind).cloned())
+        .unwrap_or_else(|| LimitWindow { name: limits.kind.clone(), ..LimitWindow::default() });
+    if !limits.kind.is_empty() && !stops(&by, model) {
+        return full;
+    }
+    match (limits.resets, full) {
+        (resets, full) if resets > now => Some(resets.max(full.unwrap_or(0))),
+        // Refused without a time: for a while it counts as out.
+        (0, None) => (now < limits.at + RETRY).then_some(0),
+        // Lifted, unless a window is still full.
+        (_, full) => full,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use atroxabot_core::{AgentEvent, ClaudeInfo, Config, Entry, LimitWindow, Limits};
@@ -527,6 +585,10 @@ mod tests {
 
     /// Two Claude accounts, both signed in, and a session at work on the
     /// first (with Opus at high effort) when the settings say `out`.
+    fn window(name: &str, used: f64, resets: u64) -> LimitWindow {
+        LimitWindow { name: name.into(), used, resets, label: String::new() }
+    }
+
     fn two_accounts(out: OutOfLimits) -> (Shell, String, Vec<Action>) {
         let mut config = Config::default();
         config.connections.push(Connection {
@@ -556,7 +618,8 @@ mod tests {
     /// The account the turn runs on is refused until `resets`, and Claude Code ends the turn on it.
     fn run_out(shell: &mut Shell, session: &str, resets: u64, actions: &mut Vec<Action>) {
         let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets, label: String::new() };
-        let limits = Limits { at: unix_now(), status: "rejected".into(), resets, windows: vec![window] };
+        let limits =
+            Limits { at: unix_now(), status: "rejected".into(), resets, kind: String::new(), windows: vec![window] };
         shell.agent_event(session, AgentEvent::Limits(limits), actions);
         shell.agent_event(session, AgentEvent::ReplyStarted, actions);
         shell.agent_event(session, AgentEvent::Text("You've hit your limit · resets 7pm".into()), actions);
@@ -777,7 +840,13 @@ mod tests {
         shell.choose(Menu::Provider, "work", &mut actions);
         let later = unix_now() + 7_200;
         let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: later, label: String::new() };
-        let limits = Limits { at: unix_now(), status: "rejected".into(), resets: later, windows: vec![window] };
+        let limits = Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets: later,
+            kind: String::new(),
+            windows: vec![window],
+        };
         shell.limits.insert("work".into(), limits);
         actions.clear();
         run_out(&mut shell, &session, unix_now() + 3_600, &mut actions);
@@ -805,6 +874,73 @@ mod tests {
     }
 
     #[test]
+    fn a_full_week_of_another_model_leaves_the_account_to_this_one() {
+        // Work ran into Fable's own week, days from now; its 5-hour and weekly limits have room.
+        let fable_refused = || {
+            let lifts = unix_now() + 3 * 86_400;
+            let windows = vec![
+                window("five_hour", 0.2, unix_now() + 3_600),
+                window("seven_day", 0.4, lifts),
+                window("seven_day_overage_included", 1.0, lifts),
+            ];
+            let kind = "seven_day_overage_included".to_owned();
+            Limits { at: unix_now(), status: "rejected".into(), resets: lifts, kind, windows }
+        };
+        let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Switch);
+        shell.limits.insert("work".into(), fable_refused());
+        let opus = shell.agent_of(&session).expect("agent");
+        assert_eq!(shell.out_until("work", &opus), None, "Opus is not stopped by Fable's week");
+        // The session on Opus runs out of its own account's 5 hours: Work takes over.
+        run_out(&mut shell, &session, unix_now() + 3_600, &mut actions);
+        assert_eq!(shell.agent_of(&session).map(|agent| agent.connection).as_deref(), Some("work"));
+
+        // On Fable it is: that session waits for its own account instead.
+        let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Switch);
+        shell.limits.insert("work".into(), fable_refused());
+        let mut fable = shell.agent_of(&session).expect("agent");
+        fable.model = "claude-fable-5-2".into();
+        shell.threads.get_mut(&session).unwrap().session.keep_choice(&fable);
+        assert!(shell.out_until("work", &fable).is_some());
+        run_out(&mut shell, &session, unix_now() + 3_600, &mut actions);
+        assert_eq!(shell.agent_of(&session).map(|agent| agent.connection).as_deref(), Some(Connection::CLAUDE_AGENT));
+        assert!(shell.threads[&session].resume.is_some(), "it waits");
+    }
+
+    #[test]
+    fn a_window_stops_the_models_it_counts() {
+        let now = 1_000;
+        let named = |name: &str, label: &str| LimitWindow { label: label.into(), ..window(name, 1.0, now + 500) };
+        let family = |name: &str, label: &str| window_model(&named(name, label));
+        assert_eq!(family("five_hour", ""), None);
+        assert_eq!(family("seven_day", ""), None);
+        assert_eq!(family("seven_day_oauth_apps", ""), None);
+        assert_eq!(family("seven_day_opus", "").as_deref(), Some("opus"));
+        assert_eq!(family("seven_day_overage_included", "").as_deref(), Some("fable"));
+        assert_eq!(family("seven_day_overage_included", "Fable 2").as_deref(), Some("fable"));
+        assert_eq!(family("seven_day_fable_2", "").as_deref(), Some("fable"));
+        assert_eq!(family("monthly_cap", "Credits"), None, "a cap with a label is the whole plan's");
+
+        let refused = |kind: &str, windows: Vec<LimitWindow>| Limits {
+            at: now,
+            status: "rejected".into(),
+            resets: now + 500,
+            kind: kind.into(),
+            windows,
+        };
+        let fable_week = refused("seven_day_overage_included", vec![named("seven_day_overage_included", "")]);
+        assert_eq!(out_for(&fable_week, "claude-opus-5-5", now), None);
+        assert_eq!(out_for(&fable_week, "claude-fable-5-2", now), Some(now + 500));
+        assert_eq!(out_for(&fable_week, "", now), Some(now + 500), "a model not known yet counts as stopped");
+        // The 5 hours stop every model; refused by them, a full week of Opus's own adds its time for Opus only.
+        let mut both = refused("five_hour", vec![named("five_hour", "")]);
+        both.windows.push(LimitWindow { resets: now + 9_000, ..named("seven_day_opus", "") });
+        assert_eq!(out_for(&both, "claude-fable-5-2", now), Some(now + 500));
+        assert_eq!(out_for(&both, "claude-opus-5-5", now), Some(now + 9_000));
+        // Not refused, nothing is out, whatever is full.
+        assert_eq!(out_for(&Limits { status: "allowed".into(), ..both }, "claude-opus-5-5", now), None);
+    }
+
+    #[test]
     fn only_the_session_that_ran_out_moves() {
         let (mut shell, first, mut actions) = two_accounts(OutOfLimits::Switch);
         shell.agent_event(&first, AgentEvent::TurnEnded { problem: None }, &mut actions);
@@ -827,7 +963,13 @@ mod tests {
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Switch);
         let soon = unix_now() + 900;
         let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: soon, label: String::new() };
-        let work = Limits { at: unix_now(), status: "rejected".into(), resets: soon, windows: vec![window] };
+        let work = Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets: soon,
+            kind: String::new(),
+            windows: vec![window],
+        };
         shell.limits.insert("work".into(), work);
         run_out(&mut shell, &session, unix_now() + 7_200, &mut actions);
         assert!(sent(&actions).is_empty());
@@ -897,8 +1039,13 @@ mod tests {
     fn a_turn_that_was_refused_but_went_on_is_not_stopped() {
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Wait);
         // Refused for the plan, carried on extra usage: the turn ends well.
-        let limits =
-            Limits { at: unix_now(), status: "rejected".into(), resets: unix_now() + 600, windows: Vec::new() };
+        let limits = Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets: unix_now() + 600,
+            kind: String::new(),
+            windows: Vec::new(),
+        };
         shell.agent_event(&session, AgentEvent::Limits(limits), &mut actions);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         assert!(shell.threads[&session].resume.is_none());
@@ -919,17 +1066,21 @@ mod tests {
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: Some("Rejected (429)".into()) }, &mut actions);
         let at = shell.threads[&session].resume.as_ref().map(|resume| resume.at).expect("it waits");
         assert!(at > unix_now() + RETRY - 5 && at <= unix_now() + RETRY);
-        assert_eq!(shell.out_until(Connection::CLAUDE_AGENT), Some(0), "the account counts as out meanwhile");
+        assert_eq!(
+            shell.out_until(Connection::CLAUDE_AGENT, &shell.agent_of(&session).unwrap()),
+            Some(0),
+            "the account counts as out meanwhile"
+        );
 
         // A refusal long since lifted does not make the account look fresh to the next one.
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Switch);
-        let stale = Limits { at: 1, status: "rejected".into(), resets: 2, windows: Vec::new() };
+        let stale = Limits { at: 1, status: "rejected".into(), resets: 2, kind: String::new(), windows: Vec::new() };
         shell.limits.insert("work".into(), stale.clone());
         shell.limits.insert(Connection::CLAUDE_AGENT.into(), stale);
         shell.agent_event(&session, AgentEvent::LimitReached, &mut actions);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: Some("Rejected".into()) }, &mut actions);
         assert!(actions.iter().any(|a| matches!(a, Action::Send { session, .. } if session.account == "work")));
-        assert_eq!(shell.out_until(Connection::CLAUDE_AGENT), Some(0));
+        assert_eq!(shell.out_until(Connection::CLAUDE_AGENT, &shell.agent_of(&session).unwrap()), Some(0));
     }
 
     #[test]

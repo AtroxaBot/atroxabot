@@ -123,6 +123,7 @@ pub fn codex_limits(limits: &sdk::RateLimits) -> Limits {
         at: crate::session::unix_now(),
         status: if limits.reached { "rejected" } else { "allowed" }.to_owned(),
         resets: if limits.reached { lifts } else { 0 },
+        kind: String::new(),
         windows,
     }
 }

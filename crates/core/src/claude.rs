@@ -150,7 +150,10 @@ fn plan_check(usage: sdk::PlanUsage, now: u64) -> Result<PlanCheck, sdk::Error> 
         let name = if single { "seven_day_overage_included".to_owned() } else { own };
         windows.push(window(&model, name, model.name.clone()));
     }
-    Ok(PlanCheck::Limits { limits: Limits { at: now, status: String::new(), resets: 0, windows }, complete })
+    Ok(PlanCheck::Limits {
+        limits: Limits { at: now, status: String::new(), resets: 0, kind: String::new(), windows },
+        complete,
+    })
 }
 
 /// A command to run in a terminal the user sees.
@@ -889,10 +892,12 @@ impl Mapper {
                         None => windows.push(full),
                     }
                 }
+                let kind = if limit.status == "rejected" { limit.kind } else { String::new() };
                 out.push(AgentEvent::Limits(Limits {
                     at: crate::session::unix_now(),
                     status: limit.status,
                     resets: limit.resets_at,
+                    kind,
                     windows,
                 }));
             }

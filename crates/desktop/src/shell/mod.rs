@@ -2241,7 +2241,7 @@ fn ran_on(thread: &Thread, agents: &[Agent]) -> String {
 /// against (the weekly one for Fable only on a Fable turn), so a window
 /// not named this time keeps what it last said.
 fn merge_limits(known: &mut Limits, new: Limits) {
-    (known.at, known.status, known.resets) = (new.at, new.status, new.resets);
+    (known.at, known.status, known.resets, known.kind) = (new.at, new.status, new.resets, new.kind);
     for mut window in new.windows {
         match known.windows.iter_mut().find(|old| old.name == window.name) {
             Some(old) => {
@@ -2340,10 +2340,19 @@ mod tests {
         let mut known = Limits::default();
         let fable =
             vec![window("seven_day_overage_included", 0.42), window("seven_day", 0.61), window("five_hour", 0.28)];
-        merge_limits(&mut known, Limits { at: 1, status: "allowed".into(), resets: 9, windows: fable });
         merge_limits(
             &mut known,
-            Limits { at: 2, status: "allowed_warning".into(), resets: 9, windows: vec![window("five_hour", 0.3)] },
+            Limits { at: 1, status: "allowed".into(), resets: 9, kind: String::new(), windows: fable },
+        );
+        merge_limits(
+            &mut known,
+            Limits {
+                at: 2,
+                status: "allowed_warning".into(),
+                resets: 9,
+                kind: String::new(),
+                windows: vec![window("five_hour", 0.3)],
+            },
         );
         let shown: Vec<(&str, f64)> = known.windows.iter().map(|w| (w.name.as_str(), w.used)).collect();
         assert_eq!(shown, [("five_hour", 0.3), ("seven_day", 0.61), ("seven_day_overage_included", 0.42)]);
@@ -2452,7 +2461,7 @@ mod tests {
     }
 
     /// Draws one frame of `shell` at 1440 by 900 with the mouse as `ui` has it.
-    fn paint(shell: &mut Shell, ui: &mut Ui) {
+    pub(super) fn paint(shell: &mut Shell, ui: &mut Ui) {
         let fonts = crate::text::Fonts::load();
         let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
         let mut instances = Vec::new();

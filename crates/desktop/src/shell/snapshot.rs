@@ -126,6 +126,7 @@ fn snapshots() {
             at: unix_now() - 5_400,
             status: "allowed".into(),
             resets: 0,
+            kind: String::new(),
             windows: vec![
                 LimitWindow {
                     name: "five_hour".into(),
@@ -227,6 +228,7 @@ fn snapshots() {
                 at: unix_now() - 420,
                 status: "allowed".into(),
                 resets: 0,
+                kind: String::new(),
                 windows: vec![
                     LimitWindow {
                         name: "five_hour".into(),
@@ -436,7 +438,13 @@ fn snapshots() {
         spent.send("Then make the other escape tests pass too", false, Vec::new(), &mut Vec::new());
         let lifts = unix_now() + 3_150;
         let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: lifts, label: String::new() };
-        let refused = Limits { at: unix_now(), status: "rejected".into(), resets: lifts, windows: vec![window] };
+        let refused = Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets: lifts,
+            kind: String::new(),
+            windows: vec![window],
+        };
         for event in [
             AgentEvent::Limits(refused),
             AgentEvent::ReplyStarted,

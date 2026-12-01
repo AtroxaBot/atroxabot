@@ -20,7 +20,7 @@
 //! here, is said under them and not made again by itself until the app
 //! starts again: the app needs an update then.
 
-use atroxabot_core::{ClaudeError, Connection, ConnectionKind, Limits, PlanCheck, unix_now};
+use atroxabot_core::{Agent, ClaudeError, Connection, ConnectionKind, Limits, PlanCheck, unix_now};
 
 use super::limits::OutOfLimits;
 use super::{Shell, order_windows};
@@ -150,25 +150,27 @@ impl Shell {
     }
 
     /// Takes in what a check said of the limits of `account`. A limit that
-    /// stopped it and is behind it now is over: the
-    /// sessions waiting to go on with it (on it, or with any account of its
-    /// kind when another may take over) are looked at again at once.
+    /// stopped it and is behind it now is over: the sessions waiting to go
+    /// on with it (on it, or with any account of its kind when another may
+    /// take over) that it was out for and is not any more are looked at
+    /// again at once.
     fn take_limits(&mut self, account: &str, limits: Limits, complete: bool, actions: &mut Vec<Action>) {
-        let was_out = self.out_until(account).is_some();
+        let switching = self.out_of_limits() == OutOfLimits::Switch;
+        // Each waiting session that could go on with the account, and whether the account was out for it.
+        let waiting: Vec<(String, Agent, bool)> = (self.threads.iter())
+            .filter(|(_, thread)| thread.resume.is_some())
+            .filter_map(|(id, _)| Some((id.clone(), self.agent_of(id)?)))
+            .filter(|(_, agent)| agent.connection == account || (switching && self.kin(&agent.connection, account)))
+            .map(|(id, agent)| {
+                let was_out = self.out_until(account, &agent).is_some();
+                (id, agent, was_out)
+            })
+            .collect();
         take_check(self.limits.entry(account.to_owned()).or_default(), limits, complete, unix_now());
         actions.push(Action::SaveLimits(self.limits.clone()));
-        if !was_out || self.out_until(account).is_some() {
-            return;
-        }
-        let switching = self.out_of_limits() == OutOfLimits::Switch;
-        let waiting: Vec<String> = (self.threads.iter())
-            .filter(|(_, thread)| thread.resume.is_some())
-            .map(|(id, _)| id.clone())
-            .filter(|session| {
-                self.agent_of(session).is_some_and(|agent| {
-                    agent.connection == account || (switching && self.kin(&agent.connection, account))
-                })
-            })
+        let waiting: Vec<String> = (waiting.into_iter())
+            .filter(|(_, agent, was_out)| *was_out && self.out_until(account, agent).is_none())
+            .map(|(id, _, _)| id)
             .collect();
         let now = unix_now();
         for session in waiting {
@@ -201,6 +203,7 @@ fn take_check(known: &mut Limits, new: Limits, complete: bool, now: u64) {
     let full = known.windows.iter().any(|window| window.used >= 1.0 && (window.resets == 0 || window.resets > now));
     if known.status == "rejected" && !full {
         (known.status, known.resets) = ("allowed".to_owned(), 0);
+        known.kind.clear();
     }
 }
 
@@ -226,6 +229,7 @@ mod tests {
             at: 1,
             status: "rejected".into(),
             resets: 900,
+            kind: String::new(),
             windows: vec![window("five_hour", 0.2, 50), window("seven_day", 0.5, 900), fable(), window("odd", 0.1, 0)],
         };
         // From what Claude Code kept: the plan's windows, nothing of Fable's week, which is still full.
@@ -298,7 +302,13 @@ mod tests {
         let session = shell.current.clone().unwrap();
         let resets = unix_now() + 3 * 86_400;
         let fable = LimitWindow { label: "Fable".into(), ..window("seven_day_overage_included", 1.0, resets) };
-        let refused = Limits { at: unix_now(), status: "rejected".into(), resets, windows: vec![fable.clone()] };
+        let refused = Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets,
+            kind: String::new(),
+            windows: vec![fable.clone()],
+        };
         shell.agent_event(&session, AgentEvent::Limits(refused), &mut actions);
         shell.threads.get_mut(&session).unwrap().resume = Some(Resume { at: resets + 60, all_out: false });
         // Another session waits for the other account's limit.
@@ -316,7 +326,7 @@ mod tests {
         actions.clear();
         shell.limits_checked(account, Ok(check), &mut actions);
         assert!(!shell.checking(account) && actions.iter().any(|a| matches!(a, Action::SaveLimits(_))));
-        assert_eq!(shell.out_until(account), None);
+        assert_eq!(shell.out_until(account, &shell.agent_of(&session).unwrap()), None);
         assert!(shell.threads[&session].resume.as_ref().is_some_and(|resume| resume.at <= unix_now()));
         let theirs = shell.threads[&elsewhere].resume.as_ref().map(|resume| resume.at);
         assert_eq!(theirs, Some(resets + 60), "a wait for another account's limit stays as it was");

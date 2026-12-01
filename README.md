@@ -428,6 +428,9 @@ Each session has its own provider, model and effort.
     With none left, it waits for the first to lift.
   - *Stop*.
 
+  A model's own week (Fable's, say) stops only that model: an account whose Fable week is full still has
+  usage for Opus, so a session on Opus neither waits for it nor passes it over.
+
   An Antigravity account's session always stops, whatever is chosen here: Google's terms want a person
   to send every message, and forbid changing accounts automatically (see
   [Antigravity accounts](#antigravity-accounts)).
