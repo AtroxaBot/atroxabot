@@ -11,10 +11,10 @@ use atroxabot_core::stats::{Ledger, Record, day_of};
 use atroxabot_core::update::{Release, Staged, Version};
 use atroxabot_core::worktree;
 use atroxabot_core::{
-    Agent, AgentEvent, AntigravityCatalog, AntigravityEffort, AntigravityError, AntigravityInfo, AntigravityModel, Ask,
-    Autonomy, ClaudeError, ClaudeInfo, ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel,
-    Config, Connection, ConnectionKind, ContextPart, LimitWindow, Limits, McpServer, Model, PlanCheck, Session,
-    ToolUse, Usage, VoiceSettings, Worktree, unix_now,
+    AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Ask, Autonomy, ClaudeError, ClaudeInfo,
+    ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config, Connection, ConnectionKind,
+    ContextPart, LimitWindow, Limits, McpServer, Model, PlanCheck, Session, ToolUse, Usage, VoiceSettings, Worktree,
+    unix_now,
 };
 use atroxabot_voice::CallState;
 
@@ -494,7 +494,7 @@ fn snapshots() {
                 shell.claude_info(account, Err(ClaudeError::NotFound));
             }
             shell.codex_info("codex", Err(CodexError::NotFound), &mut Vec::new());
-            shell.antigravity_info("agy", Err(AntigravityError::NotFound));
+            shell.acp_info("agy", Err(AcpError::NotFound));
             shell
         };
         // The General page at its foot, where Claude Code's row is.
@@ -522,22 +522,24 @@ fn snapshots() {
             shell.modal = Some(Modal::Settings(Box::new(settings)));
             shell
         };
-        // Only Claude Code installed, and no account of Codex or Antigravity: their installers are offered, and
-        // nothing can be added to them yet.
+        // Only Claude Code installed, and no account of Codex, Antigravity or Grok: their installers are offered,
+        // and nothing can be added to them yet.
         let fresh = |tab: Tab| {
             let mut shell = settings(tab);
             shell.config.connections.retain(|account| account.kind == ConnectionKind::ClaudeAgent);
-            for account in ["codex", "agy"] {
+            for account in ["codex", "agy", "grok"] {
                 shell.forget_account(account);
             }
-            shell.tools_found([(Cli::Claude, true), (Cli::Codex, false), (Cli::Antigravity, false)], &mut Vec::new());
+            let found = [(Cli::Claude, true), (Cli::Codex, false), (Cli::Antigravity, false), (Cli::Grok, false)];
+            shell.tools_found(found, &mut Vec::new());
             shell
         };
         // Codex installed and without an account: which one to add, the terminal's or one kept apart.
         let mut pick = adding(Tab::Providers, Adding::PickAccount(ConnectionKind::Codex));
         pick.config.connections.retain(|account| account.kind != ConnectionKind::Codex);
         pick.forget_account("codex");
-        pick.tools_found([(Cli::Claude, true), (Cli::Codex, true), (Cli::Antigravity, true)], &mut Vec::new());
+        let found = [(Cli::Claude, true), (Cli::Codex, true), (Cli::Antigravity, true), (Cli::Grok, true)];
+        pick.tools_found(found, &mut Vec::new());
         // The skills: two installed (one with an update), Anthropic's repository read, another being read.
         let skilled = |open: Option<usize>| {
             let mut shell = shell();
@@ -840,6 +842,7 @@ fn snapshots() {
             // Antigravity installed.
             ("settings-providers-end", foot(settings(Tab::Providers))),
             ("add-antigravity-account", foot(adding(Tab::Providers, Adding::Account(ConnectionKind::Antigravity)))),
+            ("add-grok-account", foot(adding(Tab::Providers, Adding::Account(ConnectionKind::Grok)))),
             ("settings-providers-end-missing", foot(uninstalled(Tab::Providers))),
             ("settings-worktrees", worktrees),
             ("menu-folder-worktree", worktree_menu),
@@ -1119,8 +1122,9 @@ pub(super) fn shell() -> Shell {
     };
     let codex = Connection { id: "codex".into(), ..Connection::codex("Codex") };
     let antigravity = Connection { id: "agy".into(), ..Connection::antigravity("Antigravity") };
+    let grok = Connection { id: "grok".into(), ..Connection::grok("Grok Build") };
     let config = Config {
-        connections: vec![work, router, codex, antigravity],
+        connections: vec![work, router, codex, antigravity, grok],
         voice: VoiceSettings { provider: "fish".into(), fish_key: Some("secret".into()), ..VoiceSettings::default() },
         mcp: vec![McpServer {
             name: "files".into(),
@@ -1154,14 +1158,13 @@ pub(super) fn shell() -> Shell {
         ..CodexInfo::default()
     };
     shell.codex_info("codex", Ok(codex), &mut Vec::new());
-    let level = |id: &str| AntigravityEffort { id: id.into(), name: id.into() };
+    let level = |id: &str| AcpEffort { id: id.into(), name: id.into() };
     let levels = || vec![level("low"), level("medium"), level("high")];
-    let model =
-        |id: &str, name: &str| AntigravityModel { id: id.into(), name: name.into(), description: String::new() };
-    let antigravity = AntigravityInfo {
+    let model = |id: &str, name: &str| AcpModel { id: id.into(), name: name.into(), description: String::new() };
+    let antigravity = AcpInfo {
         version: "1.5.12".into(),
         signed_in: true,
-        catalog: AntigravityCatalog {
+        catalog: AcpCatalog {
             models: vec![model("gemini-3-pro", "Gemini 3 Pro"), model("gemini-3-flash", "Gemini 3 Flash")],
             model: "gemini-3-pro".into(),
             efforts: levels(),
@@ -1170,7 +1173,20 @@ pub(super) fn shell() -> Shell {
         efforts: vec![("gemini-3-pro".into(), levels()), ("gemini-3-flash".into(), levels())],
         commands: Vec::new(),
     };
-    shell.antigravity_info("agy", Ok(antigravity));
+    shell.acp_info("agy", Ok(antigravity));
+    let grok = AcpInfo {
+        version: "2.0.3".into(),
+        signed_in: true,
+        catalog: AcpCatalog {
+            models: vec![model("grok-4.7", "Grok 4.7"), model("composer-2.5", "Composer 2.5")],
+            model: "grok-4.7".into(),
+            efforts: levels(),
+            effort: "medium".into(),
+        },
+        efforts: vec![("grok-4.7".into(), levels())],
+        commands: Vec::new(),
+    };
+    shell.acp_info("grok", Ok(grok));
     let listed = vec![
         Model { id: "anthropic/claude-opus-5.5".into(), name: "Claude Opus 5.5".into(), ..Model::default() },
         Model { id: "openai/gpt-5".into(), name: "GPT-5".into(), ..Model::default() },

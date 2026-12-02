@@ -4,8 +4,8 @@
 use serde_json::Value;
 
 use crate::{
-    ApprovalRequest, Catalog, Diff, Effort, Model, PlanStatus, PlanStep, QuestionRequest, SlashCommand, TokenUsage,
-    Tool, ToolKind, ToolStatus,
+    ApprovalRequest, Catalog, Diff, Effort, Model, PlanStatus, PlanStep, Question, QuestionRequest, SlashCommand,
+    TokenUsage, Tool, ToolKind, ToolStatus,
 };
 
 /// What the binary prints, outside the protocol, when it waits for a sign-in in the browser.
@@ -34,6 +34,8 @@ const RAN_AT: &str = "Created At:";
 const PRINTED: &str = "\nCommand output:\n";
 /// The ids of the requests that are a question of the agent, not a tool call to approve, begin with this.
 const QUESTION_PREFIX: &str = "interaction_";
+/// Levels of thinking from the least to the most, as Grok names them: it lists its strongest first.
+const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Why the binary refused a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +176,8 @@ pub(crate) struct Abilities {
     pub http_mcp: bool,
     /// It takes instructions on top of its own system prompt.
     pub instructions: bool,
+    /// The slash commands it takes, where the handshake says them (Grok).
+    pub commands: Vec<SlashCommand>,
 }
 
 /// Reads the answer to `initialize`.
@@ -182,12 +186,17 @@ pub(crate) fn abilities(answer: &Value) -> Abilities {
     let flag = |value: &Value, key: &str| field(value, key).as_bool() == Some(true);
     let prompt = field(field(field(can, "_meta"), "antigravity"), "systemPrompt");
     Abilities {
-        version: crate::cli::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
+        version: crate::process::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
         resume: !field(field(can, "sessionCapabilities"), "resume").is_null(),
         load: flag(can, "loadSession"),
         images: flag(field(can, "promptCapabilities"), "image"),
         http_mcp: flag(field(can, "mcpCapabilities"), "http"),
         instructions: flag(prompt, "append"),
+        commands: [field(answer, "_meta"), field(can, "_meta")]
+            .into_iter()
+            .map(commands)
+            .find(|commands| !commands.is_empty())
+            .unwrap_or_default(),
     }
 }
 
@@ -206,6 +215,21 @@ pub(crate) struct Settings {
     pub mode: String,
     /// The modes on offer.
     pub modes: Vec<String>,
+    /// What each model says of itself where the binary lists them with their levels (Grok).
+    pub per_model: Vec<Described>,
+}
+
+/// What a model says of itself in its own entry (Grok's `_meta`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Described {
+    /// The model.
+    pub id: String,
+    /// Its levels of thinking, the least first.
+    pub efforts: Vec<Effort>,
+    /// The level it is at; empty when it does not say.
+    pub effort: String,
+    /// How many tokens its context holds; zero when it does not say.
+    pub window: u64,
 }
 
 impl Settings {
@@ -215,7 +239,15 @@ impl Settings {
         let legacy = field(setup, "models");
         settings.catalog.model = text(legacy, "currentModelId");
         for model in items(legacy, "availableModels") {
-            push_model(&mut settings.catalog.models, &text(model, "modelId"), model);
+            let id = text(model, "modelId");
+            push_model(&mut settings.catalog.models, &id, model);
+            if let Some(described) = described(&id, field(model, "_meta")) {
+                settings.per_model.push(described);
+            }
+        }
+        if let Some(own) = settings.per_model.iter().find(|described| described.id == settings.catalog.model) {
+            settings.catalog.efforts.clone_from(&own.efforts);
+            settings.catalog.effort.clone_from(&own.effort);
         }
         let modes = field(setup, "modes");
         settings.mode = text(modes, "currentModeId");
@@ -243,13 +275,97 @@ impl Settings {
         for choice in choices(models) {
             push_model(&mut self.catalog.models, &text(choice, "value"), choice);
         }
-        // The levels are those of the model in use; a list without them says it has none.
-        let levels = options.iter().filter(select).find(|option| is(option, "thought_level"));
+        // The levels are those of the model in use; a list without them says it has none, unless the model
+        // said its own with itself.
+        let levels = options
+            .iter()
+            .filter(select)
+            .find(|option| is(option, "thought_level") || text(option, "id") == "reasoning_effort");
         self.effort_option = levels.map(|levels| text(levels, "id"));
         self.catalog.effort = levels.map(|levels| text(levels, "currentValue")).unwrap_or_default();
         self.catalog.efforts =
             levels.map(|levels| choices(levels)).unwrap_or_default().into_iter().filter_map(effort).collect();
+        if levels.is_none() {
+            let model = self.catalog.model.clone();
+            self.choose(&model, None);
+        }
     }
+
+    /// The model in use is now `model`, at `effort` where that was set with it (`None` for the level the model
+    /// is at), as far as the model said its levels with itself. Otherwise only the model is changed.
+    pub(crate) fn choose(&mut self, model: &str, effort: Option<String>) {
+        model.clone_into(&mut self.catalog.model);
+        let Some(own) = self.per_model.iter_mut().find(|described| described.id == model) else { return };
+        if let Some(effort) = effort {
+            own.effort = effort;
+        }
+        self.catalog.efforts.clone_from(&own.efforts);
+        self.catalog.effort.clone_from(&own.effort);
+    }
+
+    /// Whether `model` said it offers the level `effort`.
+    pub(crate) fn offers(&self, model: &str, effort: &str) -> bool {
+        let own = self.per_model.iter().find(|described| described.id == model);
+        own.is_some_and(|own| own.efforts.iter().any(|level| level.id == effort))
+    }
+
+    /// How many tokens the context of the model in use holds; zero when it did not say.
+    pub(crate) fn window(&self) -> u64 {
+        let own = self.per_model.iter().find(|described| described.id == self.catalog.model);
+        own.map_or(0, |own| own.window)
+    }
+}
+
+/// What the model `id` says of itself in `meta`: its levels, the level it is at and its context. `None` when it
+/// says nothing of these.
+fn described(id: &str, meta: &Value) -> Option<Described> {
+    let mut efforts: Vec<Effort> = Vec::new();
+    let mut default = None;
+    for level in items(meta, "reasoningEfforts") {
+        let Some(value) = first_text(level, &["value", "id"]).or_else(|| level.as_str().map(str::to_owned)) else {
+            continue;
+        };
+        if efforts.iter().any(|known| known.id == value) {
+            continue;
+        }
+        if field(level, "default").as_bool() == Some(true) {
+            default = Some(value.clone());
+        }
+        let name = first_text(level, &["label", "name"]).unwrap_or_else(|| value.clone());
+        efforts.push(Effort { id: value, name });
+    }
+    // The least first, as every other provider lists them; one of no known name keeps its place after.
+    efforts.sort_by_key(|level| {
+        LEVELS.iter().position(|known| level.id.eq_ignore_ascii_case(known)).unwrap_or(LEVELS.len())
+    });
+    let effort = opt_text(meta, "reasoningEffort").or(default).unwrap_or_default();
+    let window = field(meta, "totalContextTokens").as_u64().unwrap_or_default();
+    (!id.trim().is_empty() && (!efforts.is_empty() || window > 0 || !effort.is_empty())).then(|| Described {
+        id: id.to_owned(),
+        efforts,
+        effort,
+        window,
+    })
+}
+
+/// Grok's questions to the user (`_x.ai/ask_user_question`): each with its choices, a choice by its label. A
+/// question with nothing to choose from can be acknowledged.
+pub(crate) fn questions(params: &Value) -> Vec<Question> {
+    let question = |asked: &Value| {
+        let question = opt_text(asked, "question")?.trim().to_owned();
+        let mut options: Vec<(String, String)> = Vec::new();
+        for option in items(asked, "options") {
+            let Some(label) = opt_text(option, "label").map(|label| label.trim().to_owned()) else { continue };
+            if options.iter().all(|(_, known)| *known != label) {
+                options.push((opt_text(option, "id").unwrap_or_else(|| label.clone()), label));
+            }
+        }
+        if options.is_empty() {
+            options.push(("OK".to_owned(), "OK".to_owned()));
+        }
+        Some(Question { question, options, multi: field(asked, "multiSelect").as_bool() == Some(true) })
+    };
+    items(params, "questions").iter().filter_map(question).collect()
 }
 
 /// Whether a session option is of `category`.
@@ -532,7 +648,8 @@ pub(crate) fn asked(
         let question =
             opt_text(call, "title").map_or_else(|| "Choose an option.".to_owned(), |title| title.trim().to_owned());
         let options = offered.iter().map(|choice| (choice.id.clone(), choice.name.clone())).collect();
-        return Some((Asked::Question(QuestionRequest { request_id, question, options }), offered));
+        let questions = vec![Question { question, options, multi: false }];
+        return Some((Asked::Question(QuestionRequest { request_id, questions }), offered));
     }
     let tool = tool(known(&id), call)?;
     let always = items(params, "options").iter().find(|option| text(option, "kind") == "allow_always");
@@ -625,6 +742,7 @@ mod tests {
             images: true,
             http_mcp: true,
             instructions: true,
+            commands: Vec::new(),
         };
         assert_eq!(abilities(&answer), all);
         assert_eq!(abilities(&json!({})), Abilities::default());
@@ -900,8 +1018,11 @@ mod tests {
         let (asked, offered) = asked("q", &params, |_| None).unwrap();
         let question = QuestionRequest {
             request_id: "q".into(),
-            question: "Which one?".into(),
-            options: vec![("a".into(), "Apples".into()), ("b".into(), "b".into())],
+            questions: vec![Question {
+                question: "Which one?".into(),
+                options: vec![("a".into(), "Apples".into()), ("b".into(), "b".into())],
+                multi: false,
+            }],
         };
         assert_eq!(asked, Asked::Question(question));
         assert_eq!(offered.len(), 2);
@@ -923,5 +1044,48 @@ mod tests {
         );
         assert_eq!(block_text(&json!({"type": "image", "data": "AAAA"})), None);
         assert_eq!(block_text(&Value::Null), None);
+    }
+
+    #[test]
+    fn grok_says_each_models_levels_and_context_with_the_model() {
+        let setup = json!({"models": {"currentModelId": "grok-4.7", "availableModels": [
+            {"modelId": "grok-4.7", "name": "Grok 4.7", "_meta": {"reasoningEffort": "high", "totalContextTokens": 2_000_000,
+                "reasoningEfforts": [{"value": "xhigh", "label": "Extra high"}, {"value": "high", "label": "High"},
+                    {"id": "low", "label": "Low", "default": true}, {"value": "odd"}]}},
+            {"modelId": "composer-2.5", "name": "Composer 2.5"}]}});
+        let mut settings = Settings::of(&setup);
+        let ids: Vec<&str> = settings.catalog.efforts.iter().map(|level| level.id.as_str()).collect();
+        assert_eq!(ids, ["low", "high", "xhigh", "odd"], "the least first, the unknown after");
+        assert_eq!((settings.catalog.effort.as_str(), settings.window()), ("high", 2_000_000));
+        assert!(settings.offers("grok-4.7", "xhigh") && !settings.offers("composer-2.5", "high"));
+        settings.choose("grok-4.7", Some("low".into()));
+        assert_eq!(settings.catalog.effort, "low");
+        // A model that says nothing of itself changes only the model.
+        settings.choose("composer-2.5", None);
+        assert_eq!((settings.catalog.model.as_str(), settings.catalog.effort.as_str()), ("composer-2.5", "low"));
+        assert_eq!(settings.window(), 0);
+    }
+
+    #[test]
+    fn grok_questions_are_read_with_their_choices() {
+        let params = json!({"sessionId": "s1", "toolCallId": "t", "mode": "default", "questions": [
+            {"question": " Which colour? ", "multiSelect": true,
+                "options": [{"label": "Red"}, {"label": "Blue", "id": "b"}, {"label": "Red"}]},
+            {"question": "Proceed?", "options": []},
+            {"question": "", "options": [{"label": "x"}]}]});
+        let questions = questions(&params);
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].question, "Which colour?");
+        assert!(questions[0].multi && !questions[1].multi);
+        assert_eq!(questions[0].options, [("Red".into(), "Red".into()), ("b".into(), "Blue".into())]);
+        assert_eq!(questions[1].options, [("OK".into(), "OK".into())]);
+        assert!(super::questions(&json!({"questions": "no"})).is_empty());
+    }
+
+    #[test]
+    fn a_handshake_may_list_its_commands() {
+        let answer = json!({"agentCapabilities": {}, "_meta": {"availableCommands": [{"name": "/compact"}]}});
+        assert_eq!(abilities(&answer).commands[0].name, "compact");
+        assert!(abilities(&json!({})).commands.is_empty());
     }
 }

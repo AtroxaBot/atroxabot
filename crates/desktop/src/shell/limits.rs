@@ -99,11 +99,13 @@ impl Shell {
 
     /// Whether a person has to send every message of a session on the
     /// provider `connection`: an Antigravity account, by Google's terms
-    /// (the README's "What Google's terms allow"). Such a session never goes
-    /// on by itself after a usage limit, and never changes accounts by
-    /// itself: it stops there, and the user sends it on or moves it.
+    /// (the README's "What Google's terms allow"), and a Grok Build account,
+    /// held to the same until xAI's terms say otherwise ("What xAI's terms
+    /// allow"). Such a session never goes on by itself after a usage limit,
+    /// and never changes accounts by itself: it stops there, and the user
+    /// sends it on or moves it.
     pub(super) fn hands_on(&self, connection: &str) -> bool {
-        self.config.connection(connection).is_some_and(|connection| connection.kind == ConnectionKind::Antigravity)
+        self.config.connection(connection).is_some_and(|connection| connection.kind.is_hands_on())
     }
 
     /// Whether the providers `a` and `b` offer the same models: they are
@@ -257,7 +259,7 @@ impl Shell {
                 matches!(self.claude.get(&connection.id), Some(Account::Ready(info)) if !info.account.email.is_empty())
             }
             ConnectionKind::Codex => self.codex_signed_in(&connection.id),
-            ConnectionKind::Antigravity => self.antigravity_signed_in(&connection.id),
+            ConnectionKind::Antigravity | ConnectionKind::Grok => self.acp_signed_in(&connection.id),
             ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => false,
         }
     }
@@ -319,7 +321,7 @@ impl Shell {
             self.go_on(session, actions);
             return;
         }
-        // An Antigravity account's is the user's to send on, whatever the settings say.
+        // An Antigravity or Grok account's is the user's to send on, whatever the settings say.
         if mode == OutOfLimits::Stop || self.hands_on(&agent.connection) {
             return;
         }
@@ -430,7 +432,7 @@ impl Shell {
             return;
         }
         let Some(agent) = self.agent_of(session) else { return };
-        // Moved to an Antigravity account while it waited: only the user sends it on there.
+        // Moved to an Antigravity or Grok account while it waited: only the user sends it on there.
         if self.hands_on(&agent.connection) {
             return;
         }
@@ -1002,10 +1004,10 @@ mod tests {
     }
 
     #[test]
-    fn an_antigravity_session_never_goes_on_or_changes_accounts_by_itself() {
-        for mode in OutOfLimits::ALL {
-            // Two Antigravity accounts, the second with usage left.
-            let first = Connection::antigravity("Antigravity");
+    fn an_antigravity_or_grok_session_never_goes_on_or_changes_accounts_by_itself() {
+        let kinds = [Connection::antigravity("Antigravity"), Connection::grok("Grok Build")];
+        for (mode, first) in OutOfLimits::ALL.into_iter().flat_map(|mode| kinds.clone().map(|kind| (mode, kind))) {
+            // Two accounts, the second with usage left.
             let second = Connection { id: "agy-work".into(), name: "Work".into(), ..first.clone() };
             let mut config = Config::default();
             config.connections.extend([first.clone(), second.clone()]);
@@ -1015,14 +1017,14 @@ mod tests {
             let mut actions = Vec::new();
             shell.start(&mut actions);
             for account in [&first, &second] {
-                let offer = atroxabot_core::AntigravityInfo { signed_in: true, ..Default::default() };
-                shell.antigravity_info(&account.id, Ok(offer));
+                let offer = atroxabot_core::AcpInfo { signed_in: true, ..Default::default() };
+                shell.acp_info(&account.id, Ok(offer));
             }
             shell.send("Fix the bug", false, Vec::new(), &mut actions);
             let session = shell.current.clone().expect("a session");
             shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
             actions.clear();
-            // Antigravity only refuses the turn, without saying until when.
+            // It only refuses the turn, without saying until when.
             shell.agent_event(&session, AgentEvent::LimitReached, &mut actions);
             shell.agent_event(&session, AgentEvent::TurnEnded { problem: Some("refused".into()) }, &mut actions);
             let thread = &shell.threads[&session];

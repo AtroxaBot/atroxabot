@@ -21,10 +21,9 @@ use atroxabot_core::tools::{Jobs, Workspace};
 use atroxabot_core::update;
 use atroxabot_core::worktree;
 use atroxabot_core::{
-    Agent, AgentEvent, AntigravityAgent, AntigravityError, AntigravityInfo, ApiEngine, ClaudeAgent, ClaudeError,
-    ClaudeInfo, ClaudeMcpServer, Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind,
-    Control, Error, FollowUp, Kept, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session,
-    SessionStore, SessionSummary, Verdict,
+    AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, ClaudeAgent, ClaudeError, ClaudeInfo, ClaudeMcpServer,
+    Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error, FollowUp, Kept,
+    Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore, SessionSummary, Verdict,
 };
 use atroxabot_voice::{Call, CallEvent, CallOptions, VoiceConfig};
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -128,12 +127,12 @@ pub enum WorkerEvent {
         /// Its models and who is signed in, or why it could not be asked.
         result: Result<CodexInfo, CodexError>,
     },
-    /// Antigravity said (or could not say) what an Antigravity account offers.
-    AntigravityInfo {
+    /// Antigravity or Grok Build said (or could not say) what one of its accounts offers.
+    AcpInfo {
         /// The account's connection id.
         connection: String,
         /// Its models and whether it is signed in, or why it could not be asked.
-        result: Result<AntigravityInfo, AntigravityError>,
+        result: Result<AcpInfo, AcpError>,
     },
     /// Claude Code said (or could not say) where a Claude account's plan limits stand.
     LimitsChecked {
@@ -199,7 +198,7 @@ pub enum WorkerEvent {
     /// Whether the system asks for less motion ([`platform::reduce_motion`]).
     Motion(bool),
     /// Which of the accounts' tools are on disk.
-    Tools([(Cli, bool); 3]),
+    Tools([(Cli, bool); 4]),
     /// The tray icon was clicked, or another start of the app asks for the window.
     Tray(TrayEvent),
     /// What looking for an update or downloading one came to, or how far a download is.
@@ -264,15 +263,15 @@ pub enum Action {
         /// The session.
         session: Box<Session>,
     },
-    /// End the agent's process (Claude Code, Codex, Antigravity) of this session, if it has one.
+    /// End the agent's process (Claude Code, Codex, Antigravity, Grok Build) of this session, if it has one.
     CloseLive(String),
     /// Stop the commands an API session's agent left running in the background.
     StopJobs(String),
     /// Ask the Claude Agent process of this session, if it has one, what its context holds.
     AskContext(String),
     /// Stop the subagent, or the command in the background, that the tool call `call` of the session's
-    /// Claude Agent process started; the turn and every other task go on. Of an Antigravity process,
-    /// between turns: the commands it left running, all of them.
+    /// Claude Agent process started; the turn and every other task go on. Of an Antigravity or Grok Build
+    /// process, between turns: the commands it left running, all of them.
     StopTask {
         /// The session.
         session: String,
@@ -308,20 +307,21 @@ pub enum Action {
     ProbeCodex(Box<Connection>),
     /// Open Codex's own sign-in for a Codex account, in a terminal.
     CodexLogin(Box<Connection>),
-    /// Say what an Antigravity account offers: what is kept of it, or `fresh`, by starting Antigravity.
-    ProbeAntigravity {
+    /// Say what an Antigravity or Grok Build account offers: what is kept of it, or `fresh`, by asking the
+    /// agent (Grok is always asked: it answers at once).
+    ProbeAcp {
         /// The account.
         connection: Box<Connection>,
-        /// Whether to start Antigravity and ask it, whatever is kept.
+        /// Whether to ask the agent (start Antigravity), whatever is kept.
         fresh: bool,
     },
-    /// Open Antigravity's own sign-in for an Antigravity account, in a terminal.
-    AntigravityLogin(Box<Connection>),
-    /// Open the maker's own installer of Claude Code, Codex or Antigravity, in a terminal.
+    /// Open the agent's own sign-in for an Antigravity or Grok Build account, in a terminal.
+    AcpLogin(Box<Connection>),
+    /// Open the maker's own installer of Claude Code, Codex, Antigravity or Grok Build, in a terminal.
     Install(Cli),
-    /// Have Claude Code or Codex update itself, with its own command, in a terminal.
+    /// Have Claude Code, Codex or Grok Build update itself, with its own command, in a terminal.
     UpdateTool(Cli),
-    /// Look on disk for Claude Code, Codex and Antigravity.
+    /// Look on disk for Claude Code, Codex, Antigravity and Grok Build.
     FindTools,
     /// Search every session's messages.
     Search {
@@ -457,7 +457,7 @@ pub struct App {
     agents: Option<Records>,
     /// Performs every file write, in order, off the UI thread.
     writer: Writer,
-    /// The agent's process (Claude Code, Codex, Antigravity) of each session that has one.
+    /// The agent's process (Claude Code, Codex, Antigravity, Grok Build) of each session that has one.
     live: HashMap<String, Live>,
     /// The running API turn of each session that has one.
     turns: HashMap<String, Control>,
@@ -958,11 +958,11 @@ impl App {
                 }
                 self.shell.codex_info(&connection, result, &mut actions);
             }
-            WorkerEvent::AntigravityInfo { connection, result } => {
+            WorkerEvent::AcpInfo { connection, result } => {
                 if let Err(e) = &result {
-                    log::error(format!("Antigravity could not be asked about an account: {e}"));
+                    log::error(format!("An account of Antigravity or Grok Build could not be asked about: {e}"));
                 }
-                self.shell.antigravity_info(&connection, result);
+                self.shell.acp_info(&connection, result);
             }
             WorkerEvent::LimitsChecked { connection, result } => {
                 match &result {
@@ -1102,10 +1102,10 @@ impl App {
                         crate::log::error(format!("session {session}: Claude Code named no task for the call {call}"));
                     }
                 }
-                // Between turns Antigravity's stop ends the commands it left running, all of them: it
-                // has none for one alone. The one asked about is taken off the list here; the others
-                // as Antigravity says their end.
-                Some(Live::Antigravity(agent)) => {
+                // Between turns the stop of Antigravity or Grok ends the commands it left running, all of
+                // them: it has none for one alone. The one asked about is taken off the list here; the
+                // others as the agent says their end.
+                Some(Live::Acp(agent)) => {
                     agent.interrupt();
                     self.emitter(&session)(AgentEvent::Background { id: call, what: String::new(), ended: true });
                 }
@@ -1183,20 +1183,21 @@ impl App {
                     self.shell.notify(format!("The sign-in could not be opened: {e}"));
                 }
             }
-            Action::ProbeAntigravity { connection, fresh } => self.spawn(move || WorkerEvent::AntigravityInfo {
-                result: atroxabot_core::antigravity_info(&connection, fresh),
+            Action::ProbeAcp { connection, fresh } => self.spawn(move || WorkerEvent::AcpInfo {
+                result: atroxabot_core::acp_info(&connection, fresh),
                 connection: connection.id.clone(),
             }),
-            Action::AntigravityLogin(connection) => {
-                // Antigravity's own sign-in, in a terminal the user sees: the app only starts it.
-                match atroxabot_core::antigravity_login(&connection) {
+            Action::AcpLogin(connection) => {
+                // The agent's own sign-in, in a terminal the user sees: the app only starts it.
+                match atroxabot_core::acp_login(&connection) {
                     Some(login) => {
-                        if let Err(e) = in_terminal("Sign in to Antigravity", &login) {
+                        let title = format!("Sign in to {}", connection.kind.label());
+                        if let Err(e) = in_terminal(&title, &login) {
                             self.shell.notify(format!("The sign-in could not be opened: {e}"));
                         }
                     }
                     // Its row says so, and offers the installer.
-                    None => self.shell.antigravity_info(&connection.id, Err(AntigravityError::NotFound)),
+                    None => self.shell.acp_info(&connection.id, Err(AcpError::NotFound)),
                 }
             }
             Action::Install(cli) => {
@@ -1205,6 +1206,7 @@ impl App {
                     Cli::Claude => ("Install Claude Code", atroxabot_core::claude_install()),
                     Cli::Codex => ("Install Codex", atroxabot_core::codex_install()),
                     Cli::Antigravity => ("Install Antigravity", atroxabot_core::antigravity_install()),
+                    Cli::Grok => ("Install Grok Build", atroxabot_core::grok_install()),
                 };
                 match in_terminal(title, &installer) {
                     Ok(()) => self.shell.installing(cli),
@@ -1217,6 +1219,7 @@ impl App {
                 let updater = match cli {
                     Cli::Claude => atroxabot_core::claude_update().map(|update| ("Update Claude Code", update)),
                     Cli::Codex => atroxabot_core::codex_update().map(|update| ("Update Codex", update)),
+                    Cli::Grok => atroxabot_core::grok_update().map(|update| ("Update Grok Build", update)),
                     Cli::Antigravity => None,
                 };
                 match updater.map(|(title, update)| in_terminal(title, &update)) {
@@ -1230,6 +1233,7 @@ impl App {
                     (Cli::Claude, atroxabot_core::find_claude().is_some()),
                     (Cli::Codex, atroxabot_core::find_codex().is_some()),
                     (Cli::Antigravity, atroxabot_core::find_antigravity().is_some()),
+                    (Cli::Grok, atroxabot_core::find_grok().is_some()),
                 ])
             }),
             Action::Search { query, generation } => {
@@ -1442,12 +1446,12 @@ impl App {
             }
             let mut emit = self.emitter(&id);
             // One process serves the session until it is closed or its agent changes. Another model or
-            // effort is no reason to start one again: Codex takes both with every turn, Antigravity sets
+            // effort is no reason to start one again: Codex takes both with every turn, Antigravity and Grok set
             // them as a turn starts, and a running Claude Code is asked to change, the message going once
             // it has (`retuned`).
             match self.live.get(&id) {
                 Some(Live::Codex(live)) => live.retune(&agent.model, &agent.effort),
-                Some(Live::Antigravity(live)) => live.retune(&agent.model, &agent.effort),
+                Some(Live::Acp(live)) => live.retune(&agent.model, &agent.effort),
                 Some(Live::Claude(live)) if !live.runs_with(&agent.model, &agent.effort) => {
                     let (proxy, changed) = (self.proxy.clone(), id.clone());
                     let asked = live.retune(&agent.model, &agent.effort, move |outcome| {
@@ -1480,8 +1484,13 @@ impl App {
                             .map_err(|e| e.to_string())
                     }
                     ConnectionKind::Antigravity => {
-                        AntigravityAgent::connect(agent, connection, &session, servers, self.emitter(&id))
-                            .map(Live::Antigravity)
+                        atroxabot_core::connect_antigravity(agent, connection, &session, servers, self.emitter(&id))
+                            .map(Live::Acp)
+                            .map_err(|e| e.to_string())
+                    }
+                    ConnectionKind::Grok => {
+                        atroxabot_core::connect_grok(agent, connection, &session, servers, self.emitter(&id))
+                            .map(Live::Acp)
                             .map_err(|e| e.to_string())
                     }
                     _ => {
@@ -1505,6 +1514,7 @@ impl App {
                 let who = match connection.kind {
                     ConnectionKind::Codex => "Codex",
                     ConnectionKind::Antigravity => "Antigravity",
+                    ConnectionKind::Grok => "Grok Build",
                     _ => "The Claude Agent",
                 };
                 fail(&mut emit, format!("{who} could not be reached: {e}"));
@@ -1906,11 +1916,12 @@ fn provider_icons() -> HashMap<String, String> {
     pictures.filter_map(|path| Some((path.file_stem()?.to_str()?.to_lowercase(), path.display().to_string()))).collect()
 }
 
-/// The agent's process of a session: the Claude Code, the Codex or the Antigravity the user installed.
+/// The agent's process of a session: the Claude Code, the Codex, or the Antigravity or Grok Build the user
+/// installed.
 enum Live {
     Claude(ClaudeAgent),
     Codex(CodexAgent),
-    Antigravity(AntigravityAgent),
+    Acp(AcpAgent),
 }
 
 impl Live {
@@ -1919,7 +1930,7 @@ impl Live {
         match self {
             Self::Claude(agent) => agent.send(text, files).map_err(|e| e.to_string()),
             Self::Codex(agent) => agent.send(text, files).map_err(|e| e.to_string()),
-            Self::Antigravity(agent) => agent.send(text, files).map_err(|e| e.to_string()),
+            Self::Acp(agent) => agent.send(text, files).map_err(|e| e.to_string()),
         }
     }
 
@@ -1929,17 +1940,17 @@ impl Live {
         match self {
             Self::Claude(agent) => drop(agent.follow_up(message)),
             Self::Codex(agent) => drop(agent.follow_up(message)),
-            Self::Antigravity(agent) => drop(agent.follow_up(message)),
+            Self::Acp(agent) => drop(agent.follow_up(message)),
         }
     }
 
     /// Stops the turn in progress; what was handed over and not read yet is
-    /// dropped when `cancel_queued`. (Codex and Antigravity keep none: the app sends it again.)
+    /// dropped when `cancel_queued`. (Codex, Antigravity and Grok keep none: the app sends it again.)
     fn interrupt(&self, cancel_queued: bool) {
         match self {
             Self::Claude(agent) => agent.interrupt(cancel_queued),
             Self::Codex(agent) => agent.interrupt(),
-            Self::Antigravity(agent) => agent.interrupt(),
+            Self::Acp(agent) => agent.interrupt(),
         }
     }
 
@@ -1948,7 +1959,7 @@ impl Live {
         match self {
             Self::Claude(agent) => agent.decide(id, verdict),
             Self::Codex(agent) => agent.decide(id, verdict),
-            Self::Antigravity(agent) => agent.decide(id, verdict),
+            Self::Acp(agent) => agent.decide(id, verdict),
         }
     }
 
@@ -1964,7 +1975,7 @@ impl Live {
         match self {
             Self::Claude(agent) => agent.close(),
             Self::Codex(agent) => agent.close(),
-            Self::Antigravity(agent) => agent.close(),
+            Self::Acp(agent) => agent.close(),
         }
     }
 }

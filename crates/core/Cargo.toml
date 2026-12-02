@@ -8,9 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+atroxabot-acp.workspace = true
 atroxabot-antigravity.workspace = true
 atroxabot-claude-agent.workspace = true
 atroxabot-codex.workspace = true
+atroxabot-grok.workspace = true
 atroxabot-mcp.workspace = true
 flate2.workspace = true
 # why: a picture too large for a model is decoded, scaled down and written again here, and files are

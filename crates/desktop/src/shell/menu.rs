@@ -13,7 +13,7 @@ use super::agent_form::{VOICES, autonomy_hint};
 use super::limits::OutOfLimits;
 use super::settings::{Settings, Tab};
 use super::widgets::{Scroll, chip, logo_badge, toggle};
-use super::{Account, AntigravityAccount, Cli, CodexAccount, INSTALLING, Modal, Models, Shell};
+use super::{Account, AcpAccount, Cli, CodexAccount, INSTALLING, Modal, Models, Shell};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::image::Lookup;
@@ -138,6 +138,7 @@ pub(super) fn icon_key(connection: &Connection) -> String {
         ConnectionKind::ClaudeAgent => "claude".to_owned(),
         ConnectionKind::Codex => "codex".to_owned(),
         ConnectionKind::Antigravity => "antigravity".to_owned(),
+        ConnectionKind::Grok => "grok".to_owned(),
         ConnectionKind::ClaudeApi => "anthropic".to_owned(),
         ConnectionKind::OpenAi => {
             let host = connection.host().split(':').next().unwrap_or_default();
@@ -210,7 +211,7 @@ impl Shell {
         let name = name.to_lowercase();
         match kind {
             ConnectionKind::ClaudeAgent => icon::SPARKLES,
-            ConnectionKind::Codex | ConnectionKind::Antigravity => icon::TERMINAL,
+            ConnectionKind::Codex | ConnectionKind::Antigravity | ConnectionKind::Grok => icon::TERMINAL,
             ConnectionKind::ClaudeApi => icon::KEY,
             ConnectionKind::OpenAi if name.contains("openrouter") => icon::ROUTE,
             ConnectionKind::OpenAi if name.contains("openai") => icon::HEXAGON,
@@ -325,15 +326,19 @@ impl Shell {
                 Some(CodexAccount::Checking) | None => "Checking…".to_owned(),
             };
         }
-        if connection.kind == ConnectionKind::Antigravity {
-            // Antigravity does not say who is signed in, only whether someone is.
-            return match self.antigravity.get(&connection.id) {
-                Some(AntigravityAccount::Ready(info)) if info.signed_in => "Signed in".to_owned(),
-                Some(AntigravityAccount::Ready(_)) => "Not signed in".to_owned(),
-                Some(AntigravityAccount::Missing) if self.is_installing(Cli::Antigravity) => INSTALLING.to_owned(),
-                Some(AntigravityAccount::Missing) => "Antigravity is not installed".to_owned(),
-                Some(AntigravityAccount::Failed(why)) => why.clone(),
-                Some(AntigravityAccount::Checking) | None => "Checking: Antigravity takes a minute to start".to_owned(),
+        if let Some(cli) = Cli::of(connection.kind).filter(|_| connection.kind.is_acp()) {
+            // Antigravity and Grok do not say who is signed in, only whether someone is.
+            let tool = cli.name();
+            return match self.acp.get(&connection.id) {
+                Some(AcpAccount::Ready(info)) if info.signed_in => "Signed in".to_owned(),
+                Some(AcpAccount::Ready(_)) => "Not signed in".to_owned(),
+                Some(AcpAccount::Missing) if self.is_installing(cli) => INSTALLING.to_owned(),
+                Some(AcpAccount::Missing) => format!("{tool} is not installed"),
+                Some(AcpAccount::Failed(why)) => why.clone(),
+                Some(AcpAccount::Checking) | None if cli == Cli::Antigravity => {
+                    "Checking: Antigravity takes a minute to start".to_owned()
+                }
+                Some(AcpAccount::Checking) | None => "Checking…".to_owned(),
             };
         }
         if connection.kind != ConnectionKind::ClaudeAgent {
@@ -374,8 +379,8 @@ impl Shell {
             choices.sort_by_key(|(default, _)| !default);
             return choices.into_iter().map(|(_, choice)| choice).collect();
         }
-        if connection.kind == ConnectionKind::Antigravity {
-            let Some(AntigravityAccount::Ready(info)) = self.antigravity.get(&connection.id) else { return Vec::new() };
+        if connection.kind.is_acp() {
+            let Some(AcpAccount::Ready(info)) = self.acp.get(&connection.id) else { return Vec::new() };
             let catalog = &info.catalog;
             let levels = |model: &str| {
                 let of = info.efforts.iter().find(|(of, _)| of == model);
@@ -393,7 +398,7 @@ impl Shell {
                     earlier: false,
                 })
                 .collect();
-            // What Antigravity's own picker lists, the model it picks by itself first.
+            // What the agent's own picker lists, the model it picks by itself first.
             choices.sort_by_key(|choice| choice.value != catalog.model);
             return choices;
         }
@@ -558,18 +563,16 @@ impl Shell {
         }
         if items.is_empty() && needle.is_empty() {
             let codex = self.codex.get(&connection.id).filter(|_| connection.kind == ConnectionKind::Codex);
-            let antigravity =
-                self.antigravity.get(&connection.id).filter(|_| connection.kind == ConnectionKind::Antigravity);
+            let acp = self.acp.get(&connection.id).filter(|_| connection.kind.is_acp());
+            let tool = connection.kind.label();
             let note = match (connection.kind, self.claude.get(&connection.id), self.models.get(&connection.id)) {
                 _ if matches!(codex, Some(CodexAccount::Missing)) => "Codex is not installed".to_owned(),
-                _ if matches!(antigravity, Some(AntigravityAccount::Missing)) => {
-                    "Antigravity is not installed".to_owned()
+                _ if matches!(acp, Some(AcpAccount::Missing)) => format!("{tool} is not installed"),
+                _ if matches!(acp, Some(AcpAccount::Ready(info)) if !info.signed_in) => {
+                    format!("{tool} is not signed in")
                 }
-                _ if matches!(antigravity, Some(AntigravityAccount::Ready(info)) if !info.signed_in) => {
-                    "Antigravity is not signed in".to_owned()
-                }
-                _ if matches!(antigravity, Some(AntigravityAccount::Failed(_))) => {
-                    let why = if let Some(AntigravityAccount::Failed(why)) = antigravity { why.as_str() } else { "" };
+                _ if matches!(acp, Some(AcpAccount::Failed(_))) => {
+                    let why = if let Some(AcpAccount::Failed(why)) = acp { why.as_str() } else { "" };
                     format!("The models could not be listed: {why}")
                 }
                 _ if matches!(codex, Some(CodexAccount::Failed(_))) => {

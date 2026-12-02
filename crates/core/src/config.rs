@@ -38,18 +38,39 @@ pub enum ConnectionKind {
     /// The Antigravity CLI (`agy`) the user installed and signed in to,
     /// driven through `agy acp`. AtroxaBot never sees its sign-in.
     Antigravity,
+    /// The Grok Build CLI (`grok`) the user installed and signed in to,
+    /// driven through `grok agent stdio`. AtroxaBot never sees its sign-in.
+    Grok,
 }
 
 impl ConnectionKind {
     /// Every kind, in the order menus list them.
-    pub const ALL: [Self; 5] = [Self::ClaudeAgent, Self::Codex, Self::Antigravity, Self::ClaudeApi, Self::OpenAi];
+    pub const ALL: [Self; 6] =
+        [Self::ClaudeAgent, Self::Codex, Self::Antigravity, Self::Grok, Self::ClaudeApi, Self::OpenAi];
 
     /// Whether it runs an agent the user installed and signed in to (Claude
-    /// Code, Codex, Antigravity), which keeps the conversation and brings its
-    /// own tools, rather than an API the app runs the agent loop over.
+    /// Code, Codex, Antigravity, Grok Build), which keeps the conversation and
+    /// brings its own tools, rather than an API the app runs the agent loop over.
     #[must_use]
     pub fn is_account(self) -> bool {
-        matches!(self, Self::ClaudeAgent | Self::Codex | Self::Antigravity)
+        matches!(self, Self::ClaudeAgent | Self::Codex | Self::Antigravity | Self::Grok)
+    }
+
+    /// Whether it is an agent driven over the Agent Client Protocol
+    /// (Antigravity, Grok Build), whose accounts the app knows by what the
+    /// agent says of them when asked.
+    #[must_use]
+    pub fn is_acp(self) -> bool {
+        matches!(self, Self::Antigravity | Self::Grok)
+    }
+
+    /// Whether a person must send every message of its sessions and choose
+    /// its account: nothing goes on by itself and no account is changed by
+    /// itself. Google's terms ask that of Antigravity, and Grok Build is held
+    /// to the same until xAI's terms say otherwise.
+    #[must_use]
+    pub fn is_hands_on(self) -> bool {
+        self.is_acp()
     }
 
     /// The name menus show. "Claude Agent" is the name Anthropic's branding
@@ -62,6 +83,7 @@ impl ConnectionKind {
             Self::OpenAi => "OpenAI-compatible",
             Self::Codex => "Codex",
             Self::Antigravity => "Antigravity",
+            Self::Grok => "Grok Build",
         }
     }
 }
@@ -84,8 +106,9 @@ pub struct Connection {
     /// For a Claude account: the folder Claude Code keeps this account's
     /// sign-in, settings and history in (its `CLAUDE_CONFIG_DIR`). Empty for
     /// Claude Code's own default folder, the account it already uses. For a
-    /// Codex account, the same of Codex (its `CODEX_HOME`), and for an
-    /// Antigravity account of Antigravity (its `--gemini-dir`).
+    /// Codex account, the same of Codex (its `CODEX_HOME`), for an
+    /// Antigravity account of Antigravity (its `--gemini-dir`), and for a Grok
+    /// account of Grok Build (its `GROK_HOME`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub config_dir: String,
 }
@@ -163,6 +186,26 @@ impl Connection {
         let id = crate::session::new_id();
         let config_dir = Config::dir()?.join("antigravity").join(&id).display().to_string();
         Ok(Self { id, kind: ConnectionKind::Antigravity, name: name.to_owned(), config_dir, ..Self::default() })
+    }
+
+    /// The Grok Build account the user already has: whoever `grok` is signed
+    /// in as in their terminal, with Grok's own settings.
+    #[must_use]
+    pub fn grok(name: &str) -> Self {
+        Self { id: crate::session::new_id(), kind: ConnectionKind::Grok, name: name.to_owned(), ..Self::default() }
+    }
+
+    /// Another Grok Build account, kept apart from the first: Grok is started
+    /// for it with a home folder of its own under `~/.atroxabot/grok/`
+    /// (`GROK_HOME`), where it keeps that account's sign-in, settings and
+    /// sessions. The user signs in to it with Grok itself.
+    ///
+    /// # Errors
+    /// [`Error::NoHomeDir`] if the platform reports no home directory.
+    pub fn grok_account(name: &str) -> Result<Self> {
+        let id = crate::session::new_id();
+        let config_dir = Config::dir()?.join("grok").join(&id).display().to_string();
+        Ok(Self { id, kind: ConnectionKind::Grok, name: name.to_owned(), config_dir, ..Self::default() })
     }
 
     /// The host of its address, for showing where an API connection goes.

@@ -2,8 +2,9 @@
 
 AtroxaBot is a native desktop app for agents the user chats with and calls. It is a Cargo workspace:
 `crates/claude-agent` (the Rust port of the Claude Agent SDK's transport), `crates/codex` (the transport
-for the installed Codex CLI's app server), `crates/antigravity` (the transport for the installed
-Antigravity CLI's `agy acp`), `crates/mcp` (a small MCP client), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (Fish
+for the installed Codex CLI's app server), `crates/acp` (the Agent Client Protocol, in the dialect of each
+agent that speaks it), `crates/antigravity` (the installed Antigravity CLI's `agy acp`, on `crates/acp`),
+`crates/grok` (the installed Grok Build CLI's `grok agent stdio`, on `crates/acp`), `crates/mcp` (a small MCP client), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (Fish
 Audio and ElevenLabs, the call loop, audio devices) and `crates/desktop` (the app; package and binary
 `atroxabot`). `README.md` describes every feature, the crate layout and the storage format: read it before
 changing behaviour, and keep it current when you do.
@@ -60,6 +61,18 @@ cargo fmt --all --check
   and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
   every start: never start it only to ask what an account offers when that is kept already
   (`antigravity_info`, `antigravity.json`).
+- **Grok Build accounts, by xAI's terms**, which are not settled: the README's "What xAI's terms allow" is
+  the reference, with the pages it was read from; read them again before changing how the binary is
+  started, how it signs in, or what a session does by itself. Run the user's installed Grok binary as
+  published (`grok agent stdio`), never a `.cmd` launcher, and say the app is AtroxaBot. Until xAI says
+  otherwise it is held to Antigravity's rule: **a person drives every session** (`ConnectionKind::is_hands_on`)
+  and Grok is never the engine of anything that runs unattended. **The sign-in never leaves the binary**:
+  never read `auth.json` or call xAI with its tokens (so no plan limits), and ask it only to use the sign-in
+  it keeps (`authenticate` with `cached_token` and `_meta.headless`), never to open a browser. Signing in is
+  `grok login`, installing xAI's own installer (`GROK_INSTALL`) and updating `grok update`, each in a
+  terminal the user sees. An extra account is a `GROK_HOME` of its own, which the app never looks inside.
+  How much Grok may do is said on its command line (`--permission-mode`, `--always-approve`), and it is
+  never answered with a grant that outlives the session (only `allow-edits-session`).
 - **Rust-native, custom UI.** `winit` + `wgpu`, and we draw the app's interface ourselves. No UI
   frameworks (egui, iced, Tauri, …).
 - **Beautiful, elegant and fast.** Redraw only when something changes, do minimal work per frame, and keep
@@ -131,7 +144,7 @@ which platform a provider is. Never use one as the app's own branding.
   the composer float on `Palette::surface` with a soft shadow. The top bar holds only what belongs to
   the session; the sidebar holds the app's as icons: search and a new agent over the agents, settings
   and statistics at its foot. Under the message box: the paperclip at the left, the model at the right.
-- The tools the accounts run (Claude Code, Codex, Antigravity) are known without an account (`shell/tools.rs`):
+- The tools the accounts run (Claude Code, Codex, Antigravity, Grok Build) are known without an account (`shell/tools.rs`):
   one row each says whether it is installed, in the settings' General page with its version and *Update*, and
   over its accounts in Providers while it is missing, with *Install*. Nothing is added to a tool that is not
   installed; adding an account is a choice between the one in the user's terminal and one kept apart. Say

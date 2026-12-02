@@ -165,10 +165,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "atroxabot-antigravity"
+name = "atroxabot-acp"
 version = "0.1.17"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "atroxabot-antigravity"
+version = "0.1.17"
+dependencies = [
+ "atroxabot-acp",
 ]
 
 [[package]]
@@ -189,9 +196,11 @@ dependencies = [
 name = "atroxabot-core"
 version = "0.1.17"
 dependencies = [
+ "atroxabot-acp",
  "atroxabot-antigravity",
  "atroxabot-claude-agent",
  "atroxabot-codex",
+ "atroxabot-grok",
  "atroxabot-mcp",
  "flate2",
  "image-webp",
@@ -201,6 +210,13 @@ dependencies = [
  "serde_json",
  "ureq",
  "zune-jpeg",
+]
+
+[[package]]
+name = "atroxabot-grok"
+version = "0.1.17"
+dependencies = [
+ "atroxabot-acp",
 ]
 
 [[package]]

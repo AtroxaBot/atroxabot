@@ -1,5 +1,5 @@
-//! The command-line agents the accounts run: Claude Code, Codex and
-//! Antigravity. Whether each is installed here and in which version, and its
+//! The command-line agents the accounts run: Claude Code, Codex, Antigravity
+//! and Grok Build. Whether each is installed here and in which version, and its
 //! row in the settings, which installs or updates it. Both are its maker's
 //! own doing, in a terminal the user sees: the app only starts them, and
 //! only because the user clicked.
@@ -7,14 +7,19 @@
 use atroxabot_core::{Connection, ConnectionKind};
 
 use super::widgets::row;
-use super::{Account, AntigravityAccount, Cli, CodexAccount, Shell};
+use super::{Account, AcpAccount, Cli, CodexAccount, Shell};
 use crate::app::Action;
 use crate::paint::{Painter, Rect};
 use crate::ui::{ButtonStyle, Ui, button, icon};
 
 impl Cli {
     /// Every tool, in the order the settings list them.
-    pub(super) const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Antigravity];
+    pub(super) const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Antigravity, Self::Grok];
+
+    /// The tool that runs accounts of `kind`, if any.
+    pub(super) fn of(kind: ConnectionKind) -> Option<Self> {
+        Self::ALL.into_iter().find(|cli| cli.kind() == kind)
+    }
 
     /// What the tool is called.
     pub(super) fn name(self) -> &'static str {
@@ -22,6 +27,7 @@ impl Cli {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
             Self::Antigravity => "Antigravity",
+            Self::Grok => "Grok Build",
         }
     }
 
@@ -31,6 +37,7 @@ impl Cli {
             Self::Claude => "Anthropic",
             Self::Codex => "OpenAI",
             Self::Antigravity => "Google",
+            Self::Grok => "xAI",
         }
     }
 
@@ -40,6 +47,7 @@ impl Cli {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
             Self::Antigravity => "Antigravity",
+            Self::Grok => "Grok",
         }
     }
 
@@ -49,6 +57,7 @@ impl Cli {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "agy",
+            Self::Grok => "grok",
         }
     }
 
@@ -58,11 +67,12 @@ impl Cli {
             Self::Claude => ConnectionKind::ClaudeAgent,
             Self::Codex => ConnectionKind::Codex,
             Self::Antigravity => ConnectionKind::Antigravity,
+            Self::Grok => ConnectionKind::Grok,
         }
     }
 
-    /// Whether it has a command that updates it. Google documents none for
-    /// Antigravity, so the app offers none.
+    /// Whether it has a command that updates it (Grok Build's is `grok
+    /// update`). Google documents none for Antigravity, so the app offers none.
     fn updates(self) -> bool {
         !matches!(self, Self::Antigravity)
     }
@@ -98,13 +108,20 @@ impl Shell {
                 }),
                 self.codex.values().any(|account| matches!(account, CodexAccount::Missing)),
             ),
-            Cli::Antigravity => (
-                self.antigravity.values().find_map(|account| match account {
-                    AntigravityAccount::Ready(info) => Some(info.version.clone()),
-                    _ => None,
-                }),
-                self.antigravity.values().any(|account| matches!(account, AntigravityAccount::Missing)),
-            ),
+            Cli::Antigravity | Cli::Grok => {
+                // The accounts of both are known in one place: only this tool's say what it is.
+                let kind = cli.kind();
+                let ours = || {
+                    self.acp.iter().filter(move |(id, _)| self.config.connection(id).is_some_and(|c| c.kind == kind))
+                };
+                (
+                    ours().find_map(|(_, account)| match account {
+                        AcpAccount::Ready(info) => Some(info.version.clone()),
+                        _ => None,
+                    }),
+                    ours().any(|(_, account)| matches!(account, AcpAccount::Missing)),
+                )
+            }
         };
         match (version, self.found.get(&cli)) {
             (Some(version), _) => Tool::Installed(version),
@@ -118,7 +135,7 @@ impl Shell {
     /// Which tools were found on disk just now. One whose installer the user
     /// opened here and that has no account yet gets the one they have in
     /// their terminal, so what is left to do is signing in.
-    pub fn tools_found(&mut self, found: [(Cli, bool); 3], actions: &mut Vec<Action>) {
+    pub fn tools_found(&mut self, found: [(Cli, bool); 4], actions: &mut Vec<Action>) {
         for (cli, there) in found {
             self.found.insert(cli, there);
             if !there {
@@ -153,9 +170,9 @@ impl Shell {
                     self.codex.insert(id.clone(), CodexAccount::Checking);
                 }
             }
-            ConnectionKind::Antigravity => {
-                if matches!(self.antigravity.get(id), Some(AntigravityAccount::Missing)) {
-                    self.antigravity.insert(id.clone(), AntigravityAccount::Checking);
+            ConnectionKind::Antigravity | ConnectionKind::Grok => {
+                if matches!(self.acp.get(id), Some(AcpAccount::Missing)) {
+                    self.acp.insert(id.clone(), AcpAccount::Checking);
                 }
             }
             ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => {}
@@ -182,6 +199,7 @@ impl Shell {
             }
             ConnectionKind::Codex => Some(Connection::codex(kind.label())),
             ConnectionKind::Antigravity => Some(Connection::antigravity(kind.label())),
+            ConnectionKind::Grok => Some(Connection::grok(kind.label())),
             ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => None,
         };
         let Some(account) = account else { return };
@@ -258,8 +276,8 @@ mod tests {
 
     use super::*;
 
-    fn found(claude: bool, codex: bool, antigravity: bool) -> [(Cli, bool); 3] {
-        [(Cli::Claude, claude), (Cli::Codex, codex), (Cli::Antigravity, antigravity)]
+    fn found(claude: bool, codex: bool, antigravity: bool) -> [(Cli, bool); 4] {
+        [(Cli::Claude, claude), (Cli::Codex, codex), (Cli::Antigravity, antigravity), (Cli::Grok, false)]
     }
 
     #[test]

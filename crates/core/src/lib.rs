@@ -5,8 +5,9 @@
 //! * [`Config`]: settings and the [`Connection`]s agents think through.
 //! * Engines: [`ClaudeAgent`] drives the user's own Claude Code installation
 //!   (see the `atroxabot-claude-agent` crate), [`CodexAgent`] the user's own
-//!   Codex (the `atroxabot-codex` crate), [`AntigravityAgent`] the user's own
-//!   Antigravity (the `atroxabot-antigravity` crate); [`ApiEngine`] runs the agent
+//!   Codex (the `atroxabot-codex` crate), [`AcpAgent`] the user's own
+//!   Antigravity or Grok Build (the `atroxabot-antigravity` and `atroxabot-grok`
+//!   crates, over the `atroxabot-acp` crate); [`ApiEngine`] runs the agent
 //!   loop over Anthropic's Messages API or any OpenAI-compatible gateway
 //!   with the tools in [`tools`]. All report a turn as [`AgentEvent`]s.
 //!
@@ -16,6 +17,7 @@
 //!
 //! All network calls and tools are blocking; run them off the UI thread.
 
+mod acp;
 mod agent;
 mod antigravity;
 pub mod attach;
@@ -28,6 +30,7 @@ mod elicit;
 mod engine;
 mod error;
 pub mod git;
+mod grok;
 mod mcp;
 mod messages;
 mod openai;
@@ -43,13 +46,11 @@ pub mod tools;
 pub mod update;
 pub mod worktree;
 
+pub use acp::{AcpAgent, acp_info, acp_login};
 pub use agent::{Agent, AgentVoice, Autonomy, CALL_ENDED, CALL_STARTED, FOLLOW_UP, INTERRUPTING, Records};
-pub use antigravity::{
-    ANTIGRAVITY_INSTALL, AntigravityAgent, antigravity_info, antigravity_install, antigravity_login, find_antigravity,
-};
-pub use atroxabot_antigravity::{
-    Catalog as AntigravityCatalog, Effort as AntigravityEffort, Error as AntigravityError, Info as AntigravityInfo,
-    Model as AntigravityModel,
+pub use antigravity::{ANTIGRAVITY_INSTALL, antigravity_install, connect_antigravity, find_antigravity};
+pub use atroxabot_acp::{
+    Catalog as AcpCatalog, Effort as AcpEffort, Error as AcpError, Info as AcpInfo, Model as AcpModel,
 };
 pub use atroxabot_claude_agent::{
     Error as ClaudeError, Info as ClaudeInfo, McpServerStatus as ClaudeMcpServer, ModelInfo as ClaudeModel,
@@ -70,6 +71,7 @@ pub use codex::{
 pub use config::{Config, Connection, ConnectionKind, McpServer, VoiceSettings, lock_instance};
 pub use engine::{AgentEvent, ApiEngine, Ask, Control, DISMISSED, FollowUp, Inbox, LimitWindow, Limits, Verdict};
 pub use error::{Error, Result};
+pub use grok::{GROK_INSTALL, connect_grok, find_grok, grok_install, grok_update};
 pub use mcp::{McpHub, claude_mcp_config};
 pub use responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolChoice, ToolSpec, Usage, Wire,

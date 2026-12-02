@@ -24,7 +24,7 @@
 
 You make agents. Each one has a name, a face, instructions and as many sessions as you like, each
 working in a folder of its own (or a git worktree of its own). An agent thinks through one of your
-**Claude accounts**, your **Codex** or **Antigravity account**, **Anthropic's API**, or any
+**Claude accounts**, your **Codex**, **Antigravity** or **Grok Build account**, **Anthropic's API**, or any
 **OpenAI-compatible** gateway, and
 you can switch a session between them at any time.
 
@@ -81,7 +81,8 @@ Runs on Windows, macOS and Linux. Pure Rust, drawn on the GPU: no web view, no U
   - [Voice calls](#voice-calls) · [The app](#the-app)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Claude accounts and Anthropic's terms](#claude-accounts-and-anthropics-terms) ·
-  [Codex accounts](#codex-accounts) · [Antigravity accounts](#antigravity-accounts)
+  [Codex accounts](#codex-accounts) · [Antigravity accounts](#antigravity-accounts) ·
+  [Grok Build accounts](#grok-build-accounts)
 - [For developers](#for-developers): [Build](#build) · [Layout](#layout) · [Storage](#storage) ·
   [Releases](#releases)
 - [Known limits](#known-limits) · [License](#license)
@@ -116,6 +117,7 @@ AtroxaBot itself needs nothing else. What you need depends on how your agents sh
 |---|---|---|
 | **A Claude account** | [Claude Code](https://code.claude.com/docs/en/setup) on this computer: *Install* in Settings, Providers puts it there | *Sign in* in Settings, Providers (`claude auth login`) |
 | **A Codex account** (ChatGPT plan or OpenAI key) | The [Codex CLI](https://developers.openai.com/codex) on this computer: *Install* in Settings, Providers puts it there | *Sign in* in Settings, Providers (`codex login`) |
+| **A Grok Build account** (X Subscription, SuperGrok) | The [Grok Build CLI](https://docs.grok.com/build/overview) (`grok`) on this computer: *Install* in Settings, Providers puts it there | *Sign in* in Settings, Providers (`grok login`) |
 | **An Antigravity account** (Google account) | The [Antigravity CLI](https://antigravity.google) (`agy`) on this computer: *Install* in Settings, Providers puts it there | *Sign in* in Settings, Providers (`agy acp --login`) |
 | **Anthropic's API** | An Anthropic API key | Paste the key in Settings, Providers |
 | **An OpenAI-compatible gateway** (OpenRouter, OpenAI, Ollama, …) | Its address, and a key if it needs one | Settings, Providers |
@@ -127,28 +129,30 @@ You need only one of these.
 Only for Claude accounts, and AtroxaBot can do it for you. It runs the Claude Code that is installed on
 your computer; it does not include its own copy, and it never signs you in itself (see
 [Claude accounts and Anthropic's terms](#claude-accounts-and-anthropics-terms)). Without Claude Code,
-everything else works: API providers, Codex and Antigravity work as usual.
+everything else works: API providers, Codex, Antigravity and Grok Build work as usual.
 
 While Claude Code is missing, Settings, Providers shows one row for it over the Claude accounts, with
 **Install** (Settings, General has the same row under *On this computer*). It opens a terminal running
 Anthropic's own installer, which downloads Claude Code from Anthropic, checks it and puts it in place; you
 watch it there, and answer it if it asks anything. The row says *Installing* until then. Come back to
 AtroxaBot's settings and it finds Claude Code by itself; the account then offers **Sign in**. Codex has the
-same row, with OpenAI's own installer, and Antigravity with Google's. Nothing can be added to a tool that
+same row, with OpenAI's own installer, Antigravity with Google's and Grok Build with xAI's. Nothing can be
+added to a tool that
 is not installed: its **Add account** shows once it is. A tool you installed from here and that has no
 account yet gets the one it has in your terminal, so that signing in is all that is left.
 
 **Add account** asks which one, when there is something to choose: *The one in your terminal* (whoever
-`claude`, `codex` or `agy` is signed in as there, with its settings) or *A separate account*, which only
+`claude`, `codex`, `agy` or `grok` is signed in as there, with its settings) or *A separate account*, which only
 needs a name and then opens the tool's own sign-in.
 
 **Updating a tool** is in Settings, General, *On this computer*: each tool is listed there with its
 version. *Update* opens a terminal running the tool's own command: `claude update` for Claude Code (which
-also updates itself in the background) and `codex update` for Codex. Antigravity has no such button:
+also updates itself in the background), `codex update` for Codex and `grok update` for Grok Build.
+Antigravity has no such button:
 Google documents no command that updates it. AtroxaBot never updates a tool by itself.
 
 <details>
-<summary><b>Installing Claude Code, Codex or Antigravity by hand</b></summary>
+<summary><b>Installing Claude Code, Codex, Antigravity or Grok Build by hand</b></summary>
 
 To install it by hand instead, follow [Anthropic's setup page](https://code.claude.com/docs/en/setup). In
 short:
@@ -174,6 +178,11 @@ Codex by hand: `irm https://chatgpt.com/codex/install.ps1 | iex` on Windows,
 
 Antigravity by hand: `irm https://antigravity.google/cli/install.ps1 | iex` on Windows,
 `curl -fsSL https://antigravity.google/cli/install.sh | bash` elsewhere (Google's native installers).
+
+Grok Build by hand: `irm https://x.ai/cli/install.ps1 | iex` on Windows,
+`curl -fsSL https://x.ai/cli/install.sh | bash` elsewhere (xAI's native installers, which put `grok` in
+`~/.grok/bin`). npm's `@xai-official/grok` installs a `grok.cmd` launcher on Windows, which the app does not
+run.
 
 </details>
 
@@ -345,6 +354,13 @@ page lists every worktree on disk, with what it holds and how much room it takes
   account): its review lets through edits and what it finds safe, and whatever it still asks about is
   yours to decide, a read included. Where it is not offered, *Auto* is *Edit freely*.
 
+  A Grok Build account is answered the same way at *Ask*, *Edit freely* and *Read only*. How much Grok may
+  do is said on its command line as it starts, so that its own settings cannot loosen it: *Auto* starts it
+  in its own auto mode, whose review lets through what it finds safe (what it still asks is yours), and
+  *Full autonomy* with `--always-approve`. A grant that stops asking is only ever given for the session:
+  Grok's other "always allow" answers keep a grant for the whole project in its own settings, which the app
+  never chooses.
+
   The app's own data folder, which holds your API keys, is off limits to every agent's file tools.
 - **Questions.** When an agent asks you something (Claude's `AskUserQuestion`, or an API agent's `ask`:
   say "interview me"), a card over the message box shows one question at a time with its options. Click
@@ -390,6 +406,9 @@ Each session has its own provider, model and effort.
   - **Antigravity accounts**: the Antigravity CLI (`agy`) you installed, driven through `agy acp`, with
     its own tools and models. Several accounts are kept apart; see
     [Antigravity accounts](#antigravity-accounts).
+  - **Grok Build accounts**: the Grok Build CLI (`grok`) you installed, driven through `grok agent stdio`,
+    with its own tools and models. Several accounts are kept apart; see
+    [Grok Build accounts](#grok-build-accounts).
   - **Claude API**: Anthropic's Messages API with your key.
   - **OpenAI-compatible**: OpenRouter, Inworld, OpenAI, Ollama, or any other Chat Completions gateway.
 
@@ -408,7 +427,8 @@ Each session has its own provider, model and effort.
   first and the earlier versions of a family under *More models*, which opens them to its right (asked when the app starts, and told anew by
   each session as it starts, since Claude Code's list changes while the app runs), a Codex account's from Codex (each with its efforts and the effort Codex gives
   it by default), an Antigravity account's from Antigravity (as it was last asked: the refresh icon in
-  Settings, Providers asks again), an API provider's from its `/models`. The provider's default is used until you pick
+  Settings, Providers asks again), a Grok account's from what `grok models` lists (each model's levels as
+  its sessions said them), an API provider's from its `/models`. The provider's default is used until you pick
   another, and any model id can be typed.
 - **Effort.** The same menu sets the effort, always one of the model's own levels. Opus, Haiku and Fable
   start at medium, Sonnet at high. Switching models keeps the effort you picked; a model that lacks it
@@ -418,7 +438,7 @@ Each session has its own provider, model and effort.
   of provider takes that provider's default model, at the effort it had where that model takes it. On a
   Claude account another model or effort goes to the Claude Code that is already running (as its own
   `/model` does), so nothing is started again and what it runs in the background stays.
-- **When an account runs out** (Settings, Providers). When a Claude, Codex or Antigravity account's usage limit stops
+- **When an account runs out** (Settings, Providers). When a Claude, Codex, Antigravity or Grok account's usage limit stops
   a turn, the session can:
   - *Wait for limit refill* (the default): it goes on by itself a minute after the limit lifts, so you can
     walk away. When the provider did not say when, it tries again every 15 minutes.
@@ -433,7 +453,8 @@ Each session has its own provider, model and effort.
 
   An Antigravity account's session always stops, whatever is chosen here: Google's terms want a person
   to send every message, and forbid changing accounts automatically (see
-  [Antigravity accounts](#antigravity-accounts)).
+  [Antigravity accounts](#antigravity-accounts)). A Grok Build account's does too, until xAI says
+  otherwise (see [Grok Build accounts](#grok-build-accounts)).
 
   A session you moved to another account while its turn ran goes on there at once when the old one
   runs out, whichever of these is chosen; with that one out too, the choice above goes for that one.
@@ -459,14 +480,15 @@ Each session has its own provider, model and effort.
   it starts again. A used-up window says *Limit reached* and when it starts over. A session that runs
   into a limit says so in its conversation, and in the row above its message box when it waits; no notice
   is put over the session for it. A Codex account's limits show the same way, as Codex reports
-  them (when the app starts, with each turn, and when they are asked about as above). An Antigravity
-  account shows none (see [Antigravity accounts](#antigravity-accounts)).
+  them (when the app starts, with each turn, and when they are asked about as above). An Antigravity or
+  Grok Build account shows none (see [Antigravity accounts](#antigravity-accounts) and
+  [Grok Build accounts](#grok-build-accounts)).
 - **Provider marks.** A provider wears its platform's logo (Claude, Anthropic, OpenAI, OpenRouter, Meta,
   Gemini, Mistral, Ollama; Antigravity's in its own colours), in the platform's colour where it has one;
-  others get an icon. The marks are
+  others (Grok Build among them) get an icon. The marks are
   their owners' trademarks, shown only to say which platform a provider is. To use a picture of your own,
   put an image (`png`, `jpg` or `webp`) in `~/.atroxabot/icons/` named after the provider: `claude`,
-  `codex`, `antigravity`, `anthropic`, or the name in an API's address (`openrouter`, `openai`, …).
+  `codex`, `antigravity`, `grok`, `anthropic`, or the name in an API's address (`openrouter`, `openai`, …).
 
 ### How API agents work
 
@@ -610,7 +632,7 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   usage log of their own, so deleting a session does not lose what it used. Tokens are counted by
   request: a turn of an account counts every step it took and what its subagents used, each under the
   model that used it (Claude Code's own count of the session, of which a turn is what was added; Codex's
-  as it says each request; Antigravity's as it says each prompt). Turns logged up to version 0.1.15 were
+  as it says each request; Antigravity's as it says each prompt, and Grok's where it says any). Turns logged up to version 0.1.15 were
   counted by the size of the conversation at their end alone, so the days before read lower than they
   were; their cost was always the whole turn's.
 
@@ -932,6 +954,97 @@ provider, with a key from Google AI Studio.
 above and from how other clients drive `agy acp`, and **has not been run against the real binary yet**:
 expect rough edges.
 
+## Grok Build accounts
+
+A Grok Build account is the Grok Build CLI (`grok`) you installed, driven the way an editor drives it. Grok
+Build is SpaceXAI's coding agent: since 30 November 2026 it is also what Cursor became, its terminal
+program the companion of the Grok Build desktop app. What an app may do with a Grok account is xAI's to
+say: [What xAI's terms allow](#what-xais-terms-allow) below says what was found, and what was not. **Read it
+before you connect an account.**
+
+- AtroxaBot **starts the Grok Build binary you installed, as published** (`grok agent stdio`, which speaks
+  the Agent Client Protocol over its standard input and output), found on your `PATH` or where xAI's
+  installer puts it (`~/.grok/bin`). Only the native binary is run, never a `.cmd` launcher. It tells Grok
+  it is AtroxaBot.
+- **Installing** is xAI's own installer (`irm https://x.ai/cli/install.ps1 | iex` on Windows,
+  `curl -fsSL https://x.ai/cli/install.sh | bash` elsewhere), and **updating** its own `grok update`, each
+  started by its button in a terminal you see. The app never downloads or places Grok itself. (Grok may
+  also update itself, as its settings say; that is Grok's own doing.)
+- **Signing in** is Grok's own. *Sign in* opens `grok login` in a terminal, which shows xAI's sign-in in
+  your browser. A session that Grok tells it needs a sign-in asks it to use the one it keeps (the
+  protocol's `authenticate` with `cached_token`, as xAI's page on headless use has a client do), and never
+  to open a browser for one: not signed in, the session says so. The sign-in itself never leaves Grok: the
+  app never reads, copies, stores or sends it, and never looks inside Grok's folder.
+- **No plan limits.** Grok tells a client none over the protocol. Other apps show them by taking the
+  sign-in out of Grok's `auth.json` and asking xAI with it, which the app does not do.
+- **Several accounts**: the first is whoever `grok` is signed in as in your terminal, with its settings
+  (`~/.grok`). Each account you add is a folder of its own (`GROK_HOME`, under `~/.atroxabot/grok/<id>/`),
+  with its own sign-in, settings and sessions. xAI documents `GROK_HOME` as the folder Grok keeps all of
+  that in, but not as a way to keep two accounts apart. Which account a session uses is yours to choose:
+  the app never changes it by itself.
+- **Models.** What an account offers is what `grok models` lists, which opens no session, so asking costs
+  nothing and is done whenever the account's row is looked at anew. The levels a model thinks at are said
+  by Grok when a session opens, kept in `grok.json`, and offered from then on; Grok takes the level with
+  the model.
+- A session is a Grok session, resumed by its id where Grok can resume it. Where it could only load it
+  (Grok's own clients have found it may never answer then), or no longer has it, the one started in its
+  place is told what was said so far, with your next message. The agent's instructions are given to Grok
+  as rules on top of its own system prompt. The app's MCP servers are given to it for the run; the skill
+  library is not.
+- **Approvals and questions.** Grok asks about what it does, and the agent's autonomy answers what it
+  settles (see *Autonomy*); what is left is asked on the approval card. Its questions come to the question
+  card, several at once if it asks several; an answer of your own words goes to it as a note. A plan it
+  wants to show is shown in the conversation, and it is told to wait for what you make of it.
+- A message sent while Grok works is put into the running turn (its `_x.ai/interject`), where it reads it
+  at its next step; one it does not take in is sent again as the next message. *Send now* stops nothing.
+- **When an account's usage is used up** Grok refuses the turn, and the session stops there and says so,
+  whatever *When an account runs out* is set to: it neither goes on later nor moves to another account by
+  itself. You send it on, or move it to another provider, yourself.
+
+### What xAI's terms allow
+
+Read on 2026-12-02; they change, so read them again before you rely on this. Nobody at xAI has looked at
+AtroxaBot or approved it.
+
+**What is written.**
+
+- xAI's own announcement of [Grok Build](https://grok.com/news/grok-build-cli) (25 May 2026) says it
+  "provides full ACP support to build your own bots and agent orchestration apps".
+  [Its documentation](https://docs.grok.com/build/cli/headless-scripting) describes `grok agent stdio` for
+  "IDE or tool integration", lists Zed, Neovim, Emacs and marimo as clients, and has a client find the
+  sign-in methods Grok offers and use the one it keeps (`cached_token`), or an xAI API key
+  (`XAI_API_KEY`); otherwise "Run `grok login` first".
+- The same documentation asks you not to copy `auth.json`, where Grok keeps the sign-in, and names
+  `GROK_HOME` as the folder for "config, auth, sessions, skills, plugins, and logs".
+- xAI's [consumer terms](https://x.ai/legal/terms-of-service) say "You may not share your account
+  credentials or make your account available to anyone else". The app was refused when it read xAI's own
+  copy, so the terms were read from a copy kept elsewhere (dated 2026-12-01), and only their sections 1
+  to 9: those say nothing of apps that are not xAI's, of automation, or of Grok Build. The
+  [acceptable use policy](https://x.ai/legal/acceptable-use-policy) could not be read at all.
+
+**What others did.** T3 Code ran the installed `grok` over the protocol until 30 November 2026, when it
+moved to Cursor's SDK (bundled, with a sign-in of its own), which AtroxaBot does not do. People on other
+projects' trackers read the consumer terms as forbidding a subscription's sign-in in any client that is not
+xAI's; none of them quotes a sentence that says so, and none speaks for xAI.
+
+| | AtroxaBot |
+| --- | --- |
+| Starting the unmodified `grok agent stdio`, as xAI documents for editors and "your own bots" | This is what it does |
+| The sign-in | Grok's own (`grok login`, `cached_token`); the app never reads or sends it |
+| Reading `auth.json`, or asking xAI with Grok's sign-in (how other apps read plan limits) | Never |
+| Messages nobody sent, and changing accounts automatically | Never, as for Antigravity: a person drives every session |
+| Saying the client is another one | Never: it says AtroxaBot |
+| Keeping two accounts apart with `GROK_HOME` | Done for accounts you add; xAI documents the folder, not this use |
+
+**What that leaves.** xAI invites ACP clients and says nothing that names an app like this one, for or
+against; the acceptable use policy is unread. Using a Grok account through AtroxaBot is your own decision
+and at your own risk. An xAI API key carries none: add xAI as an OpenAI-compatible provider
+(`https://api.x.ai/v1`) with a key from the xAI console.
+
+`crates/grok` is the transport, on the protocol of `crates/acp`. It is written from xAI's pages above and
+from how T3 Code drove `grok agent stdio`, and **has not been run against the real binary yet**: expect
+rough edges, the more so as Grok Build 2.0 came with the merger.
+
 ## For developers
 
 ### Build
@@ -961,15 +1074,17 @@ save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn
 |---|---|
 | `crates/claude-agent` (`atroxabot-claude-agent`) | Rust port of the Claude Agent SDK's transport and control protocol. Only dependency: `serde_json`. |
 | `crates/codex` (`atroxabot-codex`) | Drives the installed Codex CLI through `codex app-server`: the handshake, threads and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding the binary (`cli.rs`). Only dependency: `serde_json`. |
-| `crates/antigravity` (`atroxabot-antigravity`) | Drives the installed Antigravity CLI through `agy acp` (the Agent Client Protocol): the handshake, sessions and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding the binary (`cli.rs`). Only dependency: `serde_json`. |
+| `crates/acp` (`atroxabot-acp`) | The Agent Client Protocol with an agent's installed binary, in the accent of each (`Dialect`: Antigravity, Grok Build): the handshake, sessions and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding and starting a binary (`process.rs`). Only dependency: `serde_json`. |
+| `crates/antigravity` (`atroxabot-antigravity`) | Drives the installed Antigravity CLI through `agy acp`, on `crates/acp`: finding `agy`, its command line and its account folders (`cli.rs`). |
+| `crates/grok` (`atroxabot-grok`) | Drives the installed Grok Build CLI through `grok agent stdio`, on `crates/acp`: finding `grok`, its command line, its account folders (`GROK_HOME`) and what `grok models` says. |
 | `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
-| `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent, Codex and Antigravity engines (`claude.rs`, `codex.rs`, `antigravity.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers). No GUI. |
+| `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers). No GUI. |
 | `crates/voice` (`atroxabot-voice`) | Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
 | `crates/desktop` | The app (`atroxabot`): winit window, wgpu renderer, text engine, immediate-mode UI. |
 
 Every engine reports a turn as the same `AgentEvent`s (`core/src/engine.rs`), and `Session::apply` turns
-those into the saved transcript, so the app shows a Claude session, a Codex session, an Antigravity session
-and an API session the same way.
+those into the saved transcript, so the app shows a Claude session, a Codex session, an Antigravity or Grok
+session and an API session the same way.
 
 `crates/desktop/src`:
 
@@ -1041,6 +1156,8 @@ Everything lives in `~/.atroxabot/`:
 | `codex/<id>/` | The Codex home of each extra Codex account. Codex owns what is in it. Removing an account in Settings leaves the folder, and so its sign-in, where it is. |
 | `antigravity/<id>/` | The folder of each extra Antigravity account. Antigravity owns what is in it, but for the copies of your own `AGENTS.md` and `GEMINI.md` the app keeps there (`.atroxabot-rules.json` says which they are). Removing an account in Settings leaves the folder, and so its sign-in, where it is. |
 | `antigravity.json` | What each Antigravity account offered when it was last asked (its models, their levels, its commands), so that starting the app starts no Antigravity. Nothing of a sign-in is in it. |
+| `grok/<id>/` | The Grok home (`GROK_HOME`) of each extra Grok Build account. Grok owns what is in it. Removing an account in Settings leaves the folder, and so its sign-in, where it is. |
+| `grok.json` | The levels each Grok Build account's models think at, as its sessions said them, and the model and level last in use. Nothing of a sign-in is in it. |
 | `desktop.log`, `desktop-crash.log`, `desktop.lock` | The app's log (every time an agent's process ended unexpectedly is in it, with the last thing it said about why), crash reports, and what keeps it to one running copy. |
 
 Files the app writes are written atomically, `0600` on Unix. An API key is only sent to the address it was
@@ -1123,6 +1240,12 @@ Deliberate, for now.
   that check does not ask Antigravity to use its sign-in: should it say "not signed in" although you
   are, send a message, which does. An error of the model's provider that Antigravity writes as its
   reply is shown as a reply, not as a failed turn.
+- **Grok Build accounts**: not run against the real binary yet, and what xAI's terms allow an app like this
+  one is not settled (see [Grok Build accounts](#grok-build-accounts)). Its plan limits, who is signed in,
+  a reply's cost and the context's breakdown are not known for it; its sub-agents and what it runs in the
+  background show only as far as the protocol's own updates say; the skill library is not given to it; it
+  wears no logo; and a session a used-up limit stopped never goes on by itself. How much it may do is set
+  as its process starts: a session's process is started anew when its agent changes.
 - **Worktrees**: merged work is recognised from what your repository knows, so a pull request merged on
   the server counts once you have fetched or pulled (the app does not fetch); until then the
   unused-worktree rule cleans it up. What git ignores in a worktree (build output, a local `.env`) goes
@@ -1166,8 +1289,8 @@ Deliberate, for now.
   Repositories are not looked at by themselves: those your skills came from are read once when the Skills
   page first opens, to find updates.
 - **Per provider**: questions, subagents, the task list and `/compact` are Claude accounts' and API
-  agents' (Codex and Antigravity have their own), and the plan's limits are Claude and Codex accounts'
-  (skills work on every provider but Antigravity).
+  agents' (Codex, Antigravity and Grok Build have their own), and the plan's limits are Claude and Codex
+  accounts' (skills work on every provider but Antigravity and Grok Build).
 - **Messages while it works** are read after the tool calls in progress: one long call (a test run, a
   subagent) keeps a message waiting until it is done, unless you use *Send now*, which stops that call. A
   Claude Code older than about 2.1.219 cannot drop a message it was handed when you press Stop: it answers

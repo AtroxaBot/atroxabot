@@ -96,7 +96,7 @@ const ACCOUNTS_NOTE: &str = "An account runs the tool you installed, as it is, o
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Adding {
     Nothing,
-    /// An account of this kind (Claude, Codex or Antigravity): which one is being chosen, the one
+    /// An account of this kind (Claude, Codex, Antigravity or Grok Build): which one is being chosen, the one
     /// in the user's terminal or one kept apart.
     PickAccount(ConnectionKind),
     /// An account of this kind, kept apart: it only needs a name.
@@ -538,7 +538,7 @@ impl Settings {
         y + 58.0
     }
 
-    /// The accounts of Claude, Codex or Antigravity (`cli`): each the
+    /// The accounts of Claude, Codex, Antigravity or Grok Build (`cli`): each the
     /// command-line agent the user installed, signed in to one account.
     /// While the tool is missing, its row offers its maker's installer and
     /// nothing can be added. Returns where what follows starts, and whether
@@ -561,7 +561,7 @@ impl Settings {
             let account = Box::new(account.clone());
             match kind {
                 ConnectionKind::ClaudeAgent => Action::ClaudeLogin(account),
-                ConnectionKind::Antigravity => Action::AntigravityLogin(account),
+                ConnectionKind::Antigravity | ConnectionKind::Grok => Action::AcpLogin(account),
                 _ => Action::CodexLogin(account),
             }
         };
@@ -663,6 +663,7 @@ impl Settings {
                     let made = match kind {
                         ConnectionKind::ClaudeAgent => Connection::claude_account(&name),
                         ConnectionKind::Antigravity => Connection::antigravity_account(&name),
+                        ConnectionKind::Grok => Connection::grok_account(&name),
                         _ => Connection::codex_account(&name),
                     };
                     match made {
@@ -706,7 +707,7 @@ impl Settings {
         }
         y += 58.0 + 34.0;
 
-        // The accounts: Claude's, Codex's and Antigravity's, each run by the tool installed here.
+        // The accounts: Claude's, Codex's, Antigravity's and Grok's, each run by the tool installed here.
         for cli in Cli::ALL {
             let (next, touched) = self.accounts(p, ui, (x, y, w), cli, shell, actions);
             y = next;

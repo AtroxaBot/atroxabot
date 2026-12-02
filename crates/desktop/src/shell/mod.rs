@@ -42,9 +42,9 @@ use std::time::Instant;
 use arboard::Clipboard;
 use atroxabot_core::stats::Ledger;
 use atroxabot_core::{
-    Agent, AgentEvent, AntigravityError, AntigravityInfo, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo,
-    ClaudeMcpServer, CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model,
-    SearchHit, Session, SessionSummary, Verdict, unix_now,
+    AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
+    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, SearchHit, Session,
+    SessionSummary, Verdict, unix_now,
 };
 use atroxabot_voice::CallEvent;
 use winit::event::KeyEvent;
@@ -116,7 +116,7 @@ pub(super) enum Connectors {
     Failed(String),
 }
 
-/// A command-line agent the app runs as installed: Claude Code, Codex or Antigravity.
+/// A command-line agent the app runs as installed: Claude Code, Codex, Antigravity or Grok Build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cli {
     /// Claude Code, for Claude accounts.
@@ -125,6 +125,8 @@ pub enum Cli {
     Codex,
     /// The Antigravity CLI (`agy`), for Antigravity accounts.
     Antigravity,
+    /// The Grok Build CLI (`grok`), for Grok accounts.
+    Grok,
 }
 
 /// What an account says while its tool's installer is open and the tool is not found yet.
@@ -156,20 +158,20 @@ enum CodexAccount {
     Ready(Box<CodexInfo>),
 }
 
-/// What is known of an Antigravity account: what Antigravity said when asked.
+/// What is known of an Antigravity or Grok Build account: what the agent said when asked.
 #[derive(Debug, Clone)]
-enum AntigravityAccount {
+enum AcpAccount {
     /// Being asked, or not asked yet.
     Checking,
-    /// Antigravity is not installed.
+    /// The agent is not installed.
     Missing,
     /// It could not be asked; why.
     Failed(String),
     /// Its models and whether it is signed in.
-    Ready(Box<AntigravityInfo>),
+    Ready(Box<AcpInfo>),
 }
 
-/// How an account of Codex or of Antigravity stands, for its row in the settings.
+/// How an account of Codex, Antigravity or Grok Build stands, for its row in the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {
     /// Signed in.
@@ -218,11 +220,11 @@ pub struct Shell {
     claude: HashMap<String, Account>,
     /// What Codex says of each Codex account, by connection id.
     codex: HashMap<String, CodexAccount>,
-    /// What Antigravity says of each Antigravity account, by connection id.
-    antigravity: HashMap<String, AntigravityAccount>,
-    /// The Antigravity accounts being asked about now: starting Antigravity takes a while, so none is
+    /// What Antigravity or Grok Build says of each of its accounts, by connection id.
+    acp: HashMap<String, AcpAccount>,
+    /// The Antigravity and Grok accounts being asked about now: starting Antigravity takes a while, so none is
     /// asked twice at once.
-    antigravity_asked: HashSet<String>,
+    acp_asked: HashSet<String>,
     /// The tools whose installer was opened and that have not been found since.
     installing: HashSet<Cli>,
     /// Whether each tool was on disk when last looked for (`tools.rs`): what says so without an account.
@@ -307,8 +309,8 @@ impl Shell {
             models: HashMap::new(),
             claude: HashMap::new(),
             codex: HashMap::new(),
-            antigravity: HashMap::new(),
-            antigravity_asked: HashSet::new(),
+            acp: HashMap::new(),
+            acp_asked: HashSet::new(),
             installing: HashSet::new(),
             found: HashMap::new(),
             updated: HashSet::new(),
@@ -374,7 +376,7 @@ impl Shell {
         self.limits = limits;
     }
 
-    /// Asks Claude Code (or Codex, or Antigravity) what the account `connection` offers.
+    /// Asks Claude Code (or Codex, Antigravity, Grok Build) what the account `connection` offers.
     fn probe(&mut self, connection: &Connection, actions: &mut Vec<Action>) {
         match connection.kind {
             ConnectionKind::ClaudeAgent => {
@@ -385,51 +387,54 @@ impl Shell {
                 self.codex.entry(connection.id.clone()).or_insert(CodexAccount::Checking);
                 actions.push(Action::ProbeCodex(Box::new(connection.clone())));
             }
-            // What is kept of it, where anything is: starting Antigravity to ask takes a while.
-            ConnectionKind::Antigravity => {
-                self.antigravity.entry(connection.id.clone()).or_insert(AntigravityAccount::Checking);
-                self.ask_antigravity(connection, false, actions);
+            // What is kept of it, where anything is: starting Antigravity to ask takes a while. (Grok
+            // answers at once, and is always asked.)
+            ConnectionKind::Antigravity | ConnectionKind::Grok => {
+                self.acp.entry(connection.id.clone()).or_insert(AcpAccount::Checking);
+                self.ask_acp(connection, false, actions);
             }
             ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => {}
         }
     }
 
-    /// Asks Antigravity what the account `connection` offers, unless it is being asked already: what
-    /// is kept of it, or (`fresh`) by starting Antigravity, which takes it a while.
-    fn ask_antigravity(&mut self, connection: &Connection, fresh: bool, actions: &mut Vec<Action>) {
-        if self.antigravity_asked.insert(connection.id.clone()) {
-            actions.push(Action::ProbeAntigravity { connection: Box::new(connection.clone()), fresh });
+    /// Asks Antigravity or Grok Build what the account `connection` offers, unless it is being asked
+    /// already: what is kept of it, or (`fresh`) by starting Antigravity, which takes it a while.
+    fn ask_acp(&mut self, connection: &Connection, fresh: bool, actions: &mut Vec<Action>) {
+        if self.acp_asked.insert(connection.id.clone()) {
+            actions.push(Action::ProbeAcp { connection: Box::new(connection.clone()), fresh });
         }
     }
 
-    /// Antigravity answered (or could not) about the Antigravity account `connection`.
-    pub fn antigravity_info(&mut self, connection: &str, result: Result<AntigravityInfo, AntigravityError>) {
-        self.antigravity_asked.remove(connection);
+    /// Antigravity or Grok Build answered (or could not) about its account `connection`.
+    pub fn acp_info(&mut self, connection: &str, result: Result<AcpInfo, AcpError>) {
+        self.acp_asked.remove(connection);
         let account = match result {
             Ok(info) => {
-                self.installing.remove(&Cli::Antigravity);
-                AntigravityAccount::Ready(Box::new(info))
+                if let Some(cli) = self.config.connection(connection).and_then(|account| Cli::of(account.kind)) {
+                    self.installing.remove(&cli);
+                }
+                AcpAccount::Ready(Box::new(info))
             }
-            Err(AntigravityError::NotFound) => AntigravityAccount::Missing,
-            Err(e) => AntigravityAccount::Failed(e.to_string()),
+            Err(AcpError::NotFound) => AcpAccount::Missing,
+            Err(e) => AcpAccount::Failed(e.to_string()),
         };
-        self.antigravity.insert(connection.to_owned(), account);
+        self.acp.insert(connection.to_owned(), account);
     }
 
-    /// Whether the Antigravity account `connection` is known to be signed in.
-    fn antigravity_signed_in(&self, connection: &str) -> bool {
-        matches!(self.antigravity.get(connection), Some(AntigravityAccount::Ready(info)) if info.signed_in)
+    /// Whether the Antigravity or Grok Build account `connection` is known to be signed in.
+    fn acp_signed_in(&self, connection: &str) -> bool {
+        matches!(self.acp.get(connection), Some(AcpAccount::Ready(info)) if info.signed_in)
     }
 
-    /// How the account `connection` (of Claude, Codex or Antigravity) stands.
+    /// How the account `connection` (of Claude, Codex, Antigravity or Grok Build) stands.
     pub(super) fn standing(&self, connection: &Connection) -> Standing {
         let (answered, missing) = match connection.kind {
             // One that is signed out says so; one that could not be asked (it crashed, or took too
             // long) is not offered a sign-in for it.
-            ConnectionKind::Antigravity => {
-                let state = self.antigravity.get(&connection.id);
-                let answered = matches!(state, Some(AntigravityAccount::Ready(_)));
-                (answered, matches!(state, Some(AntigravityAccount::Missing)))
+            ConnectionKind::Antigravity | ConnectionKind::Grok => {
+                let state = self.acp.get(&connection.id);
+                let answered = matches!(state, Some(AcpAccount::Ready(_)));
+                (answered, matches!(state, Some(AcpAccount::Missing)))
             }
             ConnectionKind::ClaudeAgent => {
                 let state = self.claude.get(&connection.id);
@@ -452,9 +457,9 @@ impl Shell {
     /// Asks the tool of the account `connection` about it anew, as the refresh icon on its row does.
     pub(super) fn read_anew(&mut self, connection: &Connection, actions: &mut Vec<Action>) {
         match connection.kind {
-            ConnectionKind::Antigravity => {
-                self.antigravity.insert(connection.id.clone(), AntigravityAccount::Checking);
-                self.ask_antigravity(connection, true, actions);
+            ConnectionKind::Antigravity | ConnectionKind::Grok => {
+                self.acp.insert(connection.id.clone(), AcpAccount::Checking);
+                self.ask_acp(connection, true, actions);
             }
             ConnectionKind::Codex => {
                 self.codex.insert(connection.id.clone(), CodexAccount::Checking);
@@ -472,8 +477,8 @@ impl Shell {
     /// user comes back to the window ([`Shell::focused`]).
     pub(super) fn signing_in(&mut self, connection: &Connection) {
         match connection.kind {
-            ConnectionKind::Antigravity => {
-                self.antigravity.insert(connection.id.clone(), AntigravityAccount::Checking);
+            ConnectionKind::Antigravity | ConnectionKind::Grok => {
+                self.acp.insert(connection.id.clone(), AcpAccount::Checking);
             }
             ConnectionKind::Codex => {
                 self.codex.insert(connection.id.clone(), CodexAccount::Checking);
@@ -489,8 +494,8 @@ impl Shell {
     pub(super) fn forget_account(&mut self, connection: &str) {
         self.claude.remove(connection);
         self.codex.remove(connection);
-        self.antigravity.remove(connection);
-        self.antigravity_asked.remove(connection);
+        self.acp.remove(connection);
+        self.acp_asked.remove(connection);
     }
 
     /// Codex answered (or could not) about the Codex account `connection`.
@@ -584,9 +589,12 @@ impl Shell {
                 && !matches!(self.codex.get(&connection.id), Some(CodexAccount::Checking))
             {
                 actions.push(Action::ProbeCodex(Box::new(connection)));
-            } else if connection.kind == ConnectionKind::Antigravity && !self.antigravity_signed_in(&connection.id) {
-                // Found since its installer ran, or signed in since: only starting it says.
-                self.ask_antigravity(&connection, true, actions);
+            } else if connection.kind.is_acp()
+                && (!self.acp_signed_in(&connection.id)
+                    || Cli::of(connection.kind).is_some_and(|cli| updated.contains(&cli)))
+            {
+                // Found since its installer ran, signed in since, or updated: only asking it says.
+                self.ask_acp(&connection, true, actions);
             }
         }
     }
@@ -1011,13 +1019,14 @@ impl Shell {
                 _ => {}
             }
         }
-        if connection.kind == ConnectionKind::Antigravity {
-            match self.antigravity.get(&connection.id) {
-                Some(AntigravityAccount::Missing) => {
-                    self.notify("Antigravity is not installed: install it in Settings, Providers.".into());
+        if connection.kind.is_acp() {
+            match self.acp.get(&connection.id) {
+                Some(AcpAccount::Missing) => {
+                    let tool = connection.kind.label();
+                    self.notify(format!("{tool} is not installed: install it in Settings, Providers."));
                     return None;
                 }
-                Some(AntigravityAccount::Ready(info)) if !info.signed_in => {
+                Some(AcpAccount::Ready(info)) if !info.signed_in => {
                     self.notify(format!("{} is not signed in. Sign in under Settings, Providers.", connection.name));
                     return None;
                 }
@@ -1387,17 +1396,15 @@ impl Shell {
             AgentEvent::Summarized(_) => thread.invalidate(),
             AgentEvent::Remote(_) => {
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
-                // An Antigravity that opened a session said what the account offers now (its models,
-                // after an update say), and that it is signed in: what is kept of it is read again.
+                // An Antigravity or Grok that opened a session said what the account offers now (its
+                // models and their levels, after an update say), and that it is signed in: what is kept
+                // of it is read again.
                 let account = thread.session.account.clone();
-                let antigravity = self
-                    .config
-                    .connection(&account)
-                    .filter(|connection| connection.kind == ConnectionKind::Antigravity);
-                if let Some(connection) = antigravity
-                    && self.antigravity_asked.insert(account)
+                let acp = self.config.connection(&account).filter(|connection| connection.kind.is_acp());
+                if let Some(connection) = acp
+                    && self.acp_asked.insert(account)
                 {
-                    actions.push(Action::ProbeAntigravity { connection: Box::new(connection), fresh: false });
+                    actions.push(Action::ProbeAcp { connection: Box::new(connection), fresh: false });
                 }
             }
             // Claude Code says what its context holds after the turn, which saved the session already.
@@ -3834,17 +3841,14 @@ mod tests {
     }
 
     /// What Antigravity says of a signed-in account: two models, the second the one it picks.
-    fn antigravity_offer() -> AntigravityInfo {
-        let level = |id: &str| atroxabot_core::AntigravityEffort { id: id.into(), name: id.to_uppercase() };
-        let model = |id: &str| atroxabot_core::AntigravityModel {
-            id: id.into(),
-            name: id.to_uppercase(),
-            description: String::new(),
-        };
-        AntigravityInfo {
+    fn antigravity_offer() -> AcpInfo {
+        let level = |id: &str| atroxabot_core::AcpEffort { id: id.into(), name: id.to_uppercase() };
+        let model =
+            |id: &str| atroxabot_core::AcpModel { id: id.into(), name: id.to_uppercase(), description: String::new() };
+        AcpInfo {
             version: "1.5.12".into(),
             signed_in: true,
-            catalog: atroxabot_core::AntigravityCatalog {
+            catalog: atroxabot_core::AcpCatalog {
                 models: vec![model("flash"), model("pro")],
                 model: "pro".into(),
                 efforts: vec![level("low"), level("high")],
@@ -3860,13 +3864,13 @@ mod tests {
         let (mut shell, account, mut actions) = on_antigravity();
         // At the start what is kept of it is asked for, which starts nothing.
         let asked = |actions: &[Action], anew: bool| {
-            let fits = |a: &Action| matches!(a, Action::ProbeAntigravity { connection, fresh } if connection.id == account.id && *fresh == anew);
+            let fits = |a: &Action| matches!(a, Action::ProbeAcp { connection, fresh } if connection.id == account.id && *fresh == anew);
             actions.iter().filter(|a| fits(a)).count()
         };
         assert_eq!((asked(&actions, false), asked(&actions, true)), (1, 0));
         assert_eq!(shell.standing(&account), Standing::Unknown);
         // Not installed: nothing goes, and its row offers the installer.
-        shell.antigravity_info(&account.id, Err(AntigravityError::NotFound));
+        shell.acp_info(&account.id, Err(AcpError::NotFound));
         assert_eq!(shell.standing(&account), Standing::Missing);
         shell.send("Hello", false, Vec::new(), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })));
@@ -3879,19 +3883,16 @@ mod tests {
         shell.focused(&mut actions);
         assert_eq!(asked(&actions, true), 1, "starting it takes a while: one at a time");
         // Installed, and nobody signed in: it can sign in, and nothing goes yet.
-        shell.antigravity_info(
-            &account.id,
-            Ok(AntigravityInfo { version: "1.5.12".into(), ..AntigravityInfo::default() }),
-        );
+        shell.acp_info(&account.id, Ok(AcpInfo { version: "1.5.12".into(), ..AcpInfo::default() }));
         assert_eq!(shell.standing(&account), Standing::SignedOut);
         assert_eq!(shell.provider_detail(&account), "Not signed in");
         actions.clear();
         shell.focused(&mut actions);
         assert_eq!(asked(&actions, true), 1, "signed in since, perhaps");
         // One that could not be asked is not offered a sign-in for it: only asking again helps.
-        shell.antigravity_info(&account.id, Err(AntigravityError::NoInfo("it did not answer in time".into())));
+        shell.acp_info(&account.id, Err(AcpError::NoInfo("it did not answer in time".into())));
         assert_eq!(shell.standing(&account), Standing::Unknown);
-        shell.antigravity_info(&account.id, Ok(antigravity_offer()));
+        shell.acp_info(&account.id, Ok(antigravity_offer()));
         assert_eq!(shell.standing(&account), Standing::SignedIn);
         actions.clear();
         shell.focused(&mut actions);
@@ -3920,7 +3921,7 @@ mod tests {
         actions.clear();
         shell.agent_event(&session, AgentEvent::Remote("s1".into()), &mut actions);
         assert_eq!((asked(&actions, false), asked(&actions, true)), (1, 0));
-        shell.antigravity_info(&account.id, Ok(antigravity_offer()));
+        shell.acp_info(&account.id, Ok(antigravity_offer()));
         // "Send now" puts what waits into the turn that runs and stops nothing: Antigravity takes it at
         // once, and what the turn started (a build, another agent) goes on.
         shell.agent_event(&session, AgentEvent::Working, &mut actions);

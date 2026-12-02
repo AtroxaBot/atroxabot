@@ -685,12 +685,12 @@ impl Shell {
         self.config.connection(&provider).is_some_and(|connection| connection.kind == ConnectionKind::ClaudeAgent)
     }
 
-    /// Whether the commands the open session's Antigravity left running can be stopped: between turns
-    /// its stop ends them, all of them at once. While a turn runs it would end the turn.
+    /// Whether the commands the open session's Antigravity or Grok left running can be stopped: between
+    /// turns its stop ends them, all of them at once. While a turn runs it would end the turn.
     fn stops_commands(&self) -> bool {
         let Some(thread) = self.thread().filter(|thread| thread.live && !thread.busy) else { return false };
         let provider = ran_on(thread, &self.agents);
-        self.config.connection(&provider).is_some_and(|connection| connection.kind == ConnectionKind::Antigravity)
+        self.config.connection(&provider).is_some_and(|connection| connection.kind.is_acp())
     }
 
     /// Stops the task the call `call` of the open session started.

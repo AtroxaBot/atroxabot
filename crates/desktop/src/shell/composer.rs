@@ -16,7 +16,7 @@ use winit::window::CursorIcon;
 use super::menu::{Menu, effort_label, folder_name};
 use super::question::{self, QuestionForm};
 use super::widgets::Scroll;
-use super::{Account, AntigravityAccount, Shell};
+use super::{Account, AcpAccount, Shell};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
@@ -577,12 +577,12 @@ impl Shell {
                 (skill.name.clone(), line.chars().take(160).collect())
             }));
         }
-        // What Antigravity takes as a message: as the session's own process says, or else the account.
-        if let Some(connection) = connection.as_ref().filter(|c| c.kind == ConnectionKind::Antigravity) {
+        // What Antigravity or Grok takes as a message: as the session's own process says, or else the account.
+        if let Some(connection) = connection.as_ref().filter(|c| c.kind.is_acp()) {
             let listed: Vec<(String, String)> = match self.thread().and_then(|thread| thread.commands.clone()) {
                 Some(listed) => listed,
-                None => match self.antigravity.get(&connection.id) {
-                    Some(AntigravityAccount::Ready(info)) => info
+                None => match self.acp.get(&connection.id) {
+                    Some(AcpAccount::Ready(info)) => info
                         .commands
                         .iter()
                         .map(|command| {
@@ -977,7 +977,7 @@ impl Shell {
 
     /// Says no to the waiting approval. What is written in the message box
     /// goes to the agent as the reason, so it knows what to do instead, and
-    /// is taken out of the box. Codex and Antigravity take no reason with a
+    /// is taken out of the box. Codex, Antigravity and Grok take no reason with a
     /// no: there it is sent as a message, which the agent reads at its next step.
     pub(super) fn deny(&mut self, actions: &mut Vec<Action>) {
         let Some(asked) = self.thread().and_then(|thread| thread.asks.first()) else { return };
@@ -989,7 +989,7 @@ impl Shell {
         let why = self.reason().to_owned();
         let wordless = self.agent_in_use().is_some_and(|agent| {
             let kind = self.config.connection(&agent.connection).map(|connection| connection.kind);
-            matches!(kind, Some(ConnectionKind::Codex | ConnectionKind::Antigravity))
+            matches!(kind, Some(ConnectionKind::Codex | ConnectionKind::Antigravity | ConnectionKind::Grok))
         });
         if why.is_empty() || !wordless {
             if !why.is_empty() {

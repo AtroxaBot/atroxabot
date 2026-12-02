@@ -1,4 +1,4 @@
-//! A running `agy acp` process: its pipes, its reader threads and what the caller asks of it.
+//! A running agent process: its pipes, its reader threads and what the caller asks of it.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::cli::{build_args, command, forget_conversation, profile_env, reclaim, run_dir, temp_env};
-use crate::machine::{Command, Machine, Message, NOT_SIGNED_IN, Output, Part, initialize_params, request_line};
+use crate::machine::{Command, Machine, Message, Output, Part, initialize_params, not_signed_in, request_line};
 use crate::parse::{self, Incoming, Refusal, Settings, field, opt_text};
-use crate::{Decision, Effort, Error, Event, Info, Input, Options, SlashCommand, find_cli};
+use crate::process::{command, reclaim, run_dir, temp_env};
+use crate::{Decision, Dialect, Effort, Error, Event, Info, Input, Options, SlashCommand};
 
 /// Longest line accepted from the binary; a longer one is dropped and reported.
 const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -31,7 +31,7 @@ const MAX_MODELS: usize = 64;
 
 type Callback = Box<dyn FnMut(Event) + Send>;
 
-/// A connection to a running Antigravity process and the one session (conversation) it has open there.
+/// A connection to a running agent process and the one session (conversation) it has open there.
 ///
 /// All methods take `&self` and may be called from any thread, also from the callback; writes are serialized.
 /// What is asked before the session is open ([`Event::Ready`]) waits and is sent, in order, once it is.
@@ -62,6 +62,8 @@ struct Shared {
     said: Mutex<VecDeque<String>>,
     /// The process's own temporary folder, removed once it has ended.
     temp: Mutex<Option<PathBuf>>,
+    /// Which agent it is, for what is said of it.
+    dialect: Dialect,
 }
 
 /// Locks `mutex`; a panic in the caller's callback must not take the session down with it.
@@ -69,22 +71,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A started `agy acp`: the process, the folder its session works in, and its own temporary folder.
+/// A started agent: the process, the folder its session works in, and its own temporary folder.
 type Launched = (Child, String, Option<PathBuf>);
 
-/// Starts `agy acp` for `options`, its input and output piped.
+/// Starts the binary for `options`, its input and output piped.
 fn launch(options: &Options, stderr: Stdio) -> Result<Launched, Error> {
-    let path = match &options.cli_path {
-        Some(path) => path.clone(),
-        None => find_cli().ok_or(Error::NotFound)?,
-    };
-    let mut command = command(&path)?;
-    command.args(build_args(options)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
+    if options.program.as_os_str().is_empty() {
+        return Err(Error::NotFound);
+    }
+    let mut command = command(&options.program)?;
+    command.args(&options.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     // The environment is inherited as it is: the binary signs in from what it finds there and in its own
     // folder, which is none of this crate's business.
-    if let Some(profile) = &options.profile {
-        command.envs(profile_env(profile));
-    }
     command.envs(options.env.iter().map(|(key, value)| (key, value)));
     let cwd = match &options.cwd {
         Some(cwd) if cwd.is_dir() => {
@@ -118,9 +116,9 @@ fn launch(options: &Options, stderr: Stdio) -> Result<Launched, Error> {
 }
 
 impl Session {
-    /// Starts the Antigravity binary and returns at once; the handshake and the opening of the session happen
-    /// on the reader thread, and end in an [`Event::Ready`]. The binary unpacks itself each time it starts,
-    /// which can take a minute.
+    /// Starts the binary and returns at once; the handshake and the opening of the session happen on the reader
+    /// thread, and end in an [`Event::Ready`]. Antigravity unpacks itself each time it starts, which can take a
+    /// minute.
     ///
     /// `on_event` receives everything that happens, never two calls at once, possibly before this function
     /// returns: mostly on the reader threads, and on the caller's own for what a call of its brings about.
@@ -129,7 +127,7 @@ impl Session {
     /// stall it for the grace period.
     ///
     /// # Errors
-    /// [`Error::NotFound`] when no binary is found, [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows,
+    /// [`Error::NotFound`] when no binary is named, [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows,
     /// [`Error::InvalidOption`] for a refused option, [`Error::Spawn`] when the binary cannot be started, and
     /// [`Error::Io`] when the first write or a reader thread fails.
     pub fn connect(options: &Options, on_event: impl FnMut(Event) + Send + 'static) -> Result<Self, Error> {
@@ -148,13 +146,14 @@ impl Session {
             closed: AtomicBool::new(false),
             said: Mutex::new(VecDeque::new()),
             temp: Mutex::new(temp),
+            dialect: options.dialect,
         });
         // From here on an early return drops the session, which stops the process.
         let session = Self { shared };
 
         let (stderr_open, stderr_closed) = mpsc::channel::<()>();
         let shared = Arc::clone(&session.shared);
-        let spawned = thread::Builder::new().name("agy-stderr".into()).spawn(move || {
+        let spawned = thread::Builder::new().name("acp-stderr".into()).spawn(move || {
             if let Some(stderr) = stderr {
                 shared.read_stderr(stderr);
             }
@@ -162,7 +161,7 @@ impl Session {
         });
         spawned.map_err(Error::Io)?;
         let shared = Arc::clone(&session.shared);
-        let spawned = thread::Builder::new().name("agy-stdout".into()).spawn(move || {
+        let spawned = thread::Builder::new().name("acp-stdout".into()).spawn(move || {
             let pipe_error = stdout.and_then(|stdout| shared.read_stdout(stdout));
             shared.finish(pipe_error, &stderr_closed);
         });
@@ -217,14 +216,17 @@ impl Session {
         self.shared.reply(|machine| machine.respond(request_id, decision))
     }
 
-    /// Answers the [`Event::Question`] with this `request_id` with one of its choices, named by its id or by
-    /// its text; `None` leaves it unanswered, which the agent is told.
+    /// Answers the [`Event::Question`] with this `request_id`: one answer for each of its questions, in order,
+    /// each a choice named by its id or by its text (several of a question that takes several, separated by
+    /// `, `); `None` leaves it unanswered, which the agent is told. Where the agent takes words of the user's own
+    /// for an answer (Grok), an answer that is none of the choices goes as those words.
     ///
     /// # Errors
-    /// [`Error::UnknownRequest`] when no such question is pending or `choice` is none of its choices (the
-    /// question then stays), [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn answer(&self, request_id: &str, choice: Option<&str>) -> Result<(), Error> {
-        self.shared.reply(|machine| machine.answer(request_id, choice))
+    /// [`Error::UnknownRequest`] when no such question is pending, or an answer is none of its choices where only
+    /// a choice is taken (the question then stays), [`Error::Closed`] after the session closed, [`Error::Io`]
+    /// when the write fails.
+    pub fn answer(&self, request_id: &str, answers: Option<&[String]>) -> Result<(), Error> {
+        self.shared.reply(|machine| machine.answer(request_id, answers))
     }
 
     /// Changes the model and the level of thinking the following turns run with; `None` leaves them as they
@@ -424,14 +426,15 @@ impl Shared {
         // Let the last error lines through first; bounded, because a grandchild may keep that pipe open.
         let _ = stderr_closed.recv_timeout(Duration::from_secs(1));
         let failure = lock(&self.failure).take();
-        let pipe_error = pipe_error.map(|error| format!("reading from the Antigravity binary failed: {error}"));
+        let name = self.dialect.name();
+        let pipe_error = pipe_error.map(|error| format!("reading from {name} failed: {error}"));
         let error = failure.or(pipe_error).or_else(|| match exit_code {
             Some(0) => None,
             Some(code) => Some(match explanation(&lock(&self.said)) {
-                Some(said) => format!("the Antigravity binary exited with code {code} ({said})"),
-                None => format!("the Antigravity binary exited with code {code}"),
+                Some(said) => format!("{name} exited with code {code} ({said})"),
+                None => format!("{name} exited with code {code}"),
             }),
-            None => Some("the Antigravity binary was terminated by a signal".into()),
+            None => Some(format!("{name} was terminated by a signal")),
         });
         self.closed.store(true, Ordering::Relaxed);
         *lock(&self.stdin) = None;
@@ -511,24 +514,26 @@ fn base64(bytes: &[u8]) -> String {
     encoded
 }
 
-/// What Antigravity offers for an account: its models, how hard each can think and the commands it takes.
-/// Starts the binary, opens a session in [`Options::cwd`] without sending it a message, so nothing of the
-/// account's quota is used, and ends it. The binary keeps that empty session among the account's
-/// conversations, and makes `.gemini` and `.agents` folders in the working directory: give it a folder of no
-/// account. Waits at most `timeout` in all; the binary alone can take a minute to start.
+/// What an agent offers for an account: its models, how hard each can think and the commands it takes, and the
+/// id of the session it opened to say so. Starts the binary, opens a session in [`Options::cwd`] without sending
+/// it a message, so nothing of the account's quota is used, and ends it. The binary may keep that empty session
+/// among the account's conversations (the caller may remove it, by the id returned), and Antigravity makes
+/// `.gemini` and `.agents` folders in the working directory: give it a folder of no account. Waits at most
+/// `timeout` in all; Antigravity alone can take a minute to start.
 ///
 /// # Errors
 /// The binary could not be started ([`Error::NotFound`], [`Error::BatchScript`], [`Error::InvalidOption`],
 /// [`Error::Spawn`], [`Error::Io`]), or ended first, refused or did not answer in time ([`Error::NoInfo`]). An
 /// account that is not signed in is no error: [`Info::signed_in`] says so.
-pub fn info(options: &Options, timeout: Duration) -> Result<Info, Error> {
+pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String>), Error> {
     let (mut child, cwd, temp) = launch(options, Stdio::null())?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     let (sender, heard) = mpsc::channel();
     // Ends the process when dropped, however this function returns.
     let deadline = Instant::now().checked_add(timeout);
-    let mut probe = Probe { child, stdin, heard, next_id: 1, deadline, commands: Vec::new(), temp, opened: None };
-    let spawned = thread::Builder::new().name("agy-info".into()).spawn(move || {
+    let mut probe =
+        Probe { child, stdin, heard, next_id: 1, deadline, commands: Vec::new(), temp, dialect: options.dialect };
+    let spawned = thread::Builder::new().name("acp-info".into()).spawn(move || {
         let Some(stdout) = stdout else { return };
         let mut reader = BufReader::new(stdout);
         while let Ok(line) = read_line(&mut reader, MAX_LINE) {
@@ -555,7 +560,11 @@ pub fn info(options: &Options, timeout: Duration) -> Result<Info, Error> {
         }
     });
     spawned.map_err(Error::Io)?;
-    probe.ask_all(options, &cwd).map_err(Error::NoInfo)
+    let mut opened = None;
+    let info = probe.ask_all(options, &cwd, &mut opened).map_err(Error::NoInfo)?;
+    // The process is ended before the caller hears of the session: what it kept of it is written by then.
+    drop(probe);
+    Ok((info, opened))
 }
 
 /// What the reader thread of [`info`] passes on.
@@ -568,7 +577,7 @@ enum Heard {
     SignInLink,
 }
 
-/// An Antigravity process that is only asked questions.
+/// An agent process that is only asked questions.
 struct Probe {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -581,13 +590,13 @@ struct Probe {
     commands: Vec<SlashCommand>,
     /// The process's own temporary folder, removed once it has ended.
     temp: Option<PathBuf>,
-    /// The session it opened to ask, and the account's folder it is kept in: forgotten once it has ended.
-    opened: Option<(Option<PathBuf>, String)>,
+    /// Which agent it is.
+    dialect: Dialect,
 }
 
 impl Probe {
     /// The questions of [`info`], in order.
-    fn ask_all(&mut self, options: &Options, cwd: &str) -> Result<Info, String> {
+    fn ask_all(&mut self, options: &Options, cwd: &str, opened_as: &mut Option<String>) -> Result<Info, String> {
         let said = |refusal: Refusal| refusal.message;
         let can = parse::abilities(&self.ask("initialize", initialize_params(options)).map_err(said)?);
         let open = json!({"cwd": cwd, "mcpServers": []});
@@ -607,8 +616,8 @@ impl Probe {
             Err(refusal) => return Err(said(refusal)),
         };
         let session = opt_text(&opened, "sessionId").ok_or("it opened a session without naming it")?;
-        // Nothing is said in it: it is not left in the account's history.
-        self.opened = Some((options.profile.clone(), session.clone()));
+        // Nothing is said in it: the caller may take it out of the account's history.
+        *opened_as = Some(session.clone());
         let mut settings = Settings::of(&opened);
         let catalog = settings.catalog.clone();
         let mut efforts: Vec<(String, Vec<Effort>)> = Vec::new();
@@ -671,7 +680,7 @@ impl Probe {
                 }
                 Ok(Heard::Answer(..)) => {}
                 Ok(Heard::Commands(commands)) => self.commands = commands,
-                Ok(Heard::SignInLink) => return Err(Refusal { code: -32000, message: NOT_SIGNED_IN.to_owned() }),
+                Ok(Heard::SignInLink) => return Err(Refusal { code: -32000, message: not_signed_in(self.dialect) }),
                 Err(RecvTimeoutError::Timeout) => return Err(silent("it did not answer in time")),
                 Err(RecvTimeoutError::Disconnected) => return Err(silent("it stopped before answering")),
             }
@@ -691,9 +700,6 @@ impl Drop for Probe {
         let _ = self.child.wait();
         if let Some(temp) = self.temp.take() {
             reclaim(&temp);
-        }
-        if let Some((profile, session)) = self.opened.take() {
-            forget_conversation(profile.as_deref(), &session);
         }
     }
 }
@@ -813,7 +819,7 @@ mod tests {
 
     #[test]
     fn only_pictures_the_binary_reads_are_sent_along() {
-        let dir = std::env::temp_dir().join(format!("atroxabot-agy-picture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("atroxabot-acp-picture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.PNG");
         std::fs::write(&png, b"abc").unwrap();
@@ -855,6 +861,7 @@ mod tests {
             closed: AtomicBool::new(false),
             said: Mutex::new(VecDeque::new()),
             temp: Mutex::new(None),
+            dialect: Dialect::Antigravity,
         }))
     }
 
@@ -977,13 +984,14 @@ mod tests {
     fn options_are_checked_before_anything_is_started() {
         let missing = std::env::temp_dir().join("atroxabot-no-such-dir");
         let binary = missing.join("agy.exe");
-        let options = Options { cli_path: Some(binary.clone()), ..Options::default() };
+        assert!(matches!(Session::connect(&Options::default(), |_| {}), Err(Error::NotFound)));
+        let options = Options { program: binary.clone(), ..Options::default() };
         assert!(matches!(Session::connect(&options, |_| {}), Err(Error::Spawn(_))));
         assert!(matches!(info(&options, Duration::from_secs(1)), Err(Error::Spawn(_))));
-        let options = Options { cli_path: Some(binary), cwd: Some(missing), ..Options::default() };
+        let options = Options { program: binary, cwd: Some(missing), ..Options::default() };
         assert!(matches!(Session::connect(&options, |_| {}), Err(Error::InvalidOption(_))));
         if cfg!(windows) {
-            let options = Options { cli_path: Some(PathBuf::from("C:\\bin\\agy.cmd")), ..Options::default() };
+            let options = Options { program: PathBuf::from("C:\\bin\\agy.cmd"), ..Options::default() };
             assert!(matches!(Session::connect(&options, |_| {}), Err(Error::BatchScript(_))));
         }
     }

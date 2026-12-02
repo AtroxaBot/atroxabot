@@ -7,7 +7,10 @@ use std::mem;
 use serde_json::{Value, json};
 
 use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, field, opt_text, text};
-use crate::{Decision, Error, Event, McpTransport, Options, TokenUsage, Tool, TurnStatus};
+use crate::{
+    Decision, Dialect, Error, Event, McpTransport, Options, Question, QuestionRequest, TokenUsage, Tool, ToolKind,
+    ToolStatus, TurnStatus,
+};
 
 /// The name this client gives itself.
 const CLIENT_NAME: &str = "atroxabot";
@@ -19,8 +22,22 @@ const PROTOCOL: u64 = 1;
 const METHOD_NOT_FOUND: i64 = -32601;
 /// The mode a session works in when the one chosen is not on offer: the binary asks before it acts.
 const DEFAULT_MODE: &str = "default";
-/// What a session that needs a sign-in ends with.
-pub(crate) const NOT_SIGNED_IN: &str = "Antigravity is not signed in";
+/// Grok's code for a request refused because the account's usage limit is reached.
+const RATE_LIMITED: i64 = -32003;
+/// Grok's stop reason for the same.
+const RATE_LIMIT: &str = "rate_limit";
+/// The one approval of Grok's that stops asking for the session only: its other `allow_always` answers keep a
+/// grant for the whole project, in the user's own settings, which is not the app's to give.
+const SESSION_GRANT: &str = "allow-edits-session";
+/// What Grok is told when it has a plan to show: the app shows it and the user answers in a message.
+const PLAN_SHOWN: &str = "The plan is shown to the user. Stop here and wait for their feedback or for them to ask \
+                          you to carry it out in a later message.";
+/// What the ids Grok knows our messages by begin with.
+const PROMPT_PREFIX: &str = "atroxabot-";
+/// What the user's own words to a question of Grok's are filed under, as Grok takes them.
+const OTHER: &str = "Other";
+/// The slash commands Grok lists that do nothing in a client: one says nothing, one changes the user's settings.
+const IDLE_COMMANDS: [&str; 2] = ["context", "always-approve"];
 /// What comes before and after what was said in a conversation the binary could not continue.
 const CATCH_UP: &str = "(You are taking over a conversation. What was said so far:)";
 const CATCH_UP_END: &str = "(Now the user says:)";
@@ -93,6 +110,19 @@ pub(crate) struct Output {
     pub fatal: Option<String>,
 }
 
+/// What a session that needs a sign-in ends with.
+pub(crate) fn not_signed_in(dialect: Dialect) -> String {
+    format!("{} is not signed in", dialect.name())
+}
+
+/// What a turn that ran into the account's limit fails with.
+fn used_up(dialect: Dialect) -> String {
+    match dialect {
+        Dialect::Antigravity => "the account's Antigravity quota for this period is used up".to_owned(),
+        Dialect::Grok => "the account's Grok Build usage limit is reached".to_owned(),
+    }
+}
+
 /// What a request of ours waits for.
 #[derive(Debug)]
 enum Awaiting {
@@ -105,14 +135,27 @@ enum Awaiting {
         /// Whether it continues a session.
         resume: bool,
     },
-    /// The answer to setting this model.
-    Model(String),
+    /// The answer to setting this model, and with it this level where the binary takes both at once (Grok).
+    Model(String, Option<String>),
     /// The answer to setting this level of thinking.
     Effort(String),
     /// The answer to setting this mode.
     Mode(String),
-    /// The answer to `session/prompt`: the agent is done with that message.
-    Prompt,
+    /// The answer to `session/prompt`: the agent is done with that message. Grok knows it by this id too.
+    Prompt(Option<String>),
+    /// The answer to putting this message into the running turn (Grok's `_x.ai/interject`).
+    Interject(Message),
+}
+
+/// What a request of the binary asks.
+#[derive(Debug)]
+enum Kind {
+    /// Whether a tool call may happen: one of the choices answers it.
+    Approval,
+    /// The user to choose one of the choices, in a request for permission (Antigravity).
+    Choice,
+    /// The user to answer these questions (Grok's `_x.ai/ask_user_question`).
+    Questions(Vec<Question>),
 }
 
 /// A request of the binary the caller has not answered yet.
@@ -122,8 +165,18 @@ struct Pending {
     id: Value,
     /// The answers on offer.
     choices: Vec<Choice>,
-    /// Whether it is a question to the user, not a tool call to approve.
-    question: bool,
+    /// What it asks.
+    kind: Kind,
+}
+
+impl Pending {
+    /// The line that answers it as withdrawn.
+    fn withdrawn(&self) -> Value {
+        match self.kind {
+            Kind::Questions(_) => result_line(&self.id, json!({"outcome": "cancelled"})),
+            Kind::Approval | Kind::Choice => outcome_line(&self.id, None),
+        }
+    }
 }
 
 /// The session's state.
@@ -178,6 +231,8 @@ pub(crate) struct Machine {
     asked: HashMap<String, Pending>,
     /// The tool calls known, by id: an update says only what changed.
     tools: HashMap<String, Tool>,
+    /// The ids Grok knows our messages by, and the requests they went out as.
+    prompt_ids: HashMap<String, u64>,
 }
 
 impl Machine {
@@ -207,7 +262,18 @@ impl Machine {
             held: Vec::new(),
             asked: HashMap::new(),
             tools: HashMap::new(),
+            prompt_ids: HashMap::new(),
         }
+    }
+
+    /// Which agent it is.
+    fn dialect(&self) -> Dialect {
+        self.options.dialect
+    }
+
+    /// The agent's name, for what is said of it.
+    fn name(&self) -> &'static str {
+        self.options.dialect.name()
     }
 
     /// The `initialize` request that opens the conversation with the binary.
@@ -234,11 +300,17 @@ impl Machine {
                     self.answered(awaiting, outcome, &mut out);
                 }
             }
-            Incoming::Notification { method, params } => {
-                if method == "session/update" {
-                    self.updated(&params, &mut out);
+            Incoming::Notification { method, params } => match method.trim_start_matches('_') {
+                "session/update" => self.updated(&params, &mut out),
+                "x.ai/session/prompt_complete" => self.completed(&params, &params, &mut out),
+                "x.ai/session_notification" | "x.ai/session/update" => {
+                    let update = field(&params, "update");
+                    if text(update, "sessionUpdate") == "turn_completed" {
+                        self.completed(&params, update, &mut out);
+                    }
                 }
-            }
+                _ => {}
+            },
             Incoming::Request { id, method, params } => self.requested(id, &method, &params, &mut out),
         }
         out
@@ -249,7 +321,7 @@ impl Machine {
         if !self.closed {
             self.closed = true;
             out.events.push(Event::SignInRequired);
-            out.fatal = Some(NOT_SIGNED_IN.to_owned());
+            out.fatal = Some(not_signed_in(self.dialect()));
         }
     }
 
@@ -275,35 +347,35 @@ impl Machine {
     /// Answers an approval request with `decision`.
     pub(crate) fn respond(&mut self, request_id: &str, decision: Decision) -> Result<Value, Error> {
         let unknown = || Error::UnknownRequest(request_id.to_owned());
-        let pending = self.asked.get(request_id).filter(|pending| !pending.question).ok_or_else(unknown)?;
-        // The nearest the binary offers: it may have no way to allow, or to refuse, just once.
-        let kinds: &[&str] = match decision {
-            Decision::Accept => &["allow_once", "allow_always"],
-            Decision::AcceptForSession => &["allow_always", "allow_once"],
-            Decision::Decline => &["reject_once", "reject_always"],
-            Decision::Cancel => &[],
-        };
-        let chosen = kinds.iter().find_map(|kind| pending.choices.iter().find(|choice| choice.kind == *kind));
+        let pending =
+            self.asked.get(request_id).filter(|pending| matches!(pending.kind, Kind::Approval)).ok_or_else(unknown)?;
+        let chosen = choose(self.dialect(), &pending.choices, decision);
         let line = outcome_line(&pending.id, chosen.map(|choice| choice.id.as_str()));
         self.asked.remove(request_id);
         Ok(line)
     }
 
-    /// Answers a question with one of its choices, named by its id or by its text; `None` leaves it unanswered.
-    pub(crate) fn answer(&mut self, request_id: &str, choice: Option<&str>) -> Result<Value, Error> {
+    /// Answers a question: one answer for each of its questions, each a choice named by its id or by its text
+    /// (several separated by `, `); `None` leaves it unanswered. Antigravity takes nothing but a choice; Grok
+    /// takes words of the user's own too.
+    pub(crate) fn answer(&mut self, request_id: &str, answers: Option<&[String]>) -> Result<Value, Error> {
         let unknown = || Error::UnknownRequest(request_id.to_owned());
-        let pending = self.asked.get(request_id).filter(|pending| pending.question).ok_or_else(unknown)?;
-        let chosen = match choice {
-            None => None,
-            Some(choice) => {
+        let pending = self.asked.get(request_id).ok_or_else(unknown)?;
+        let line = match (&pending.kind, answers) {
+            (Kind::Approval, _) => return Err(unknown()),
+            (Kind::Questions(_), None) => result_line(&pending.id, json!({"outcome": "cancelled"})),
+            (Kind::Questions(questions), Some(answers)) => result_line(&pending.id, accepted(questions, answers)),
+            (Kind::Choice, None) => outcome_line(&pending.id, None),
+            (Kind::Choice, Some(answers)) => {
+                let choice = answers.first().map(String::as_str).unwrap_or_default();
                 let by_id = pending.choices.iter().find(|offered| offered.id == choice);
                 let mut named = pending.choices.iter().filter(|offered| offered.name == choice);
                 // A text that two choices share names neither.
                 let by_name = named.next().filter(|_| named.next().is_none());
-                Some(by_id.or(by_name).ok_or_else(unknown)?)
+                let chosen = by_id.or(by_name).ok_or_else(unknown)?;
+                outcome_line(&pending.id, Some(&chosen.id))
             }
         };
-        let line = outcome_line(&pending.id, chosen.map(|choice| choice.id.as_str()));
         self.asked.remove(request_id);
         Ok(line)
     }
@@ -314,6 +386,7 @@ impl Machine {
         self.awaiting.clear();
         self.asked.clear();
         self.held.clear();
+        self.prompt_ids.clear();
     }
 
     /// A request of ours, registered so that its answer finds its way.
@@ -345,27 +418,37 @@ impl Machine {
                     servers.push(json!({"type": "http", "name": server.name, "url": url, "headers": pairs(headers)}));
                 }
                 McpTransport::Http { .. } => {
-                    let name = &server.name;
+                    let (agent, name) = (self.name(), &server.name);
                     out.events.push(Event::Warning(format!(
-                        "this Antigravity takes no MCP servers over HTTP: {name} is left out"
+                        "this {agent} takes no MCP servers over HTTP: {name} is left out"
                     )));
                 }
             }
         }
         let mut params = json!({"cwd": self.cwd, "mcpServers": servers});
-        if let Some(instructions) = filled(self.options.instructions.as_ref()).filter(|_| self.can.instructions) {
-            params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": instructions}}});
+        if let Some(instructions) = filled(self.options.instructions.as_ref()) {
+            match self.dialect() {
+                Dialect::Antigravity if self.can.instructions => {
+                    params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": instructions}}});
+                }
+                Dialect::Antigravity => {}
+                // Rules on top of Grok's own system prompt, which stays whole.
+                Dialect::Grok => params["_meta"] = json!({"rules": instructions}),
+            }
         }
         let Some(session) = filled(self.options.resume.as_ref()) else {
             out.lines.push(self.request("session/new", params, Awaiting::Open { resume: false }));
             return;
         };
-        if !self.can.resume && !self.can.load {
+        // Grok's `session/load` may never answer once it has told the history again: a session it cannot
+        // continue otherwise is started anew and told what was said.
+        let loads = self.can.load && self.dialect() != Dialect::Grok;
+        if !self.can.resume && !loads {
             self.options.resume = None;
             self.catching_up = true;
-            out.events.push(Event::Warning(
-                "this Antigravity cannot continue a conversation: a new one is started".to_owned(),
-            ));
+            let name = self.name();
+            out.events
+                .push(Event::Warning(format!("this {name} cannot continue a conversation: a new one is started")));
             return self.open(out);
         }
         params["sessionId"] = session.into();
@@ -380,10 +463,12 @@ impl Machine {
         match (awaiting, outcome) {
             (Awaiting::Initialize, Ok(answer)) => {
                 self.can = parse::abilities(&answer);
+                // Grok takes pictures though its handshake says it does not.
+                self.can.images |= self.dialect() == Dialect::Grok;
                 self.open(out);
             }
             (Awaiting::Initialize, Err(refusal)) => {
-                self.fail(format!("Antigravity refused the handshake: {}", refusal.message), out);
+                self.fail(format!("{} refused the handshake: {}", self.name(), refusal.message), out);
             }
             (Awaiting::Authenticate, Ok(_)) => self.open(out),
             (Awaiting::Authenticate | Awaiting::Open { .. }, Err(refusal)) if refusal.needs_sign_in() => {
@@ -391,7 +476,7 @@ impl Machine {
                 self.sign_in(out);
             }
             (Awaiting::Authenticate, Err(refusal)) => {
-                self.fail(format!("Antigravity could not use its sign-in: {}", refusal.message), out);
+                self.fail(format!("{} could not use its sign-in: {}", self.name(), refusal.message), out);
             }
             (Awaiting::Open { resume }, Ok(answer)) => self.opened(resume, &answer, out),
             (Awaiting::Open { resume: true }, Err(refusal)) => {
@@ -405,20 +490,20 @@ impl Machine {
                 self.open(out);
             }
             (Awaiting::Open { resume: false }, Err(refusal)) => {
-                self.fail(format!("Antigravity could not start a session: {}", refusal.message), out);
+                self.fail(format!("{} could not start a session: {}", self.name(), refusal.message), out);
             }
-            (Awaiting::Model(model), outcome) => {
+            (Awaiting::Model(model, effort), outcome) => {
                 self.tuning = false;
                 match outcome {
                     Ok(answer) => {
                         self.model.clone_from(&model);
-                        self.settings.catalog.model = model;
+                        self.settings.choose(&model, effort);
                         self.settings.update(field(&answer, "configOptions"));
                         out.events.push(Event::Catalog(self.settings.catalog.clone()));
                     }
                     Err(refusal) => {
-                        let why = refusal.message;
-                        out.events.push(Event::Warning(format!("Antigravity did not take the model {model}: {why}")));
+                        let (name, why) = (self.name(), refusal.message);
+                        out.events.push(Event::Warning(format!("{name} did not take the model {model}: {why}")));
                         self.refused.push(model);
                     }
                 }
@@ -437,8 +522,8 @@ impl Machine {
                         out.events.push(Event::Catalog(self.settings.catalog.clone()));
                     }
                     Err(refusal) => {
-                        let why = refusal.message;
-                        out.events.push(Event::Warning(format!("Antigravity did not take the level {effort}: {why}")));
+                        let (name, why) = (self.name(), refusal.message);
+                        out.events.push(Event::Warning(format!("{name} did not take the level {effort}: {why}")));
                         self.refused.push(effort);
                     }
                 }
@@ -457,14 +542,25 @@ impl Machine {
                         out.events.push(Event::Mode(self.settings.mode.clone()));
                     }
                     Err(refusal) => {
-                        let why = refusal.message;
-                        out.events.push(Event::Warning(format!("Antigravity did not take the mode {mode}: {why}")));
+                        let (name, why) = (self.name(), refusal.message);
+                        out.events.push(Event::Warning(format!("{name} did not take the mode {mode}: {why}")));
                         self.no_mode.push(mode);
                     }
                 }
                 self.flush(out);
             }
-            (Awaiting::Prompt, outcome) => self.prompted(outcome, out),
+            (Awaiting::Prompt(id), outcome) => {
+                if let Some(id) = id {
+                    self.prompt_ids.remove(&id);
+                }
+                self.prompted(outcome, out);
+            }
+            (Awaiting::Interject(message), Ok(_)) => {
+                // Queued: the agent reads it at its next step, in the turn that runs.
+                out.events.push(Event::UserMessage { client_id: message.client_id.clone(), text: message.text() });
+            }
+            // Not taken: the caller sees no `UserMessage` and sends it again.
+            (Awaiting::Interject(_), Err(_)) => {}
         }
     }
 
@@ -474,7 +570,12 @@ impl Machine {
         let method = filled(self.options.authenticate.as_ref()).filter(|_| !self.authenticated);
         let Some(method) = method else { return self.signed_out(out) };
         self.authenticated = true;
-        out.lines.push(self.request("authenticate", json!({"methodId": method}), Awaiting::Authenticate));
+        let mut params = json!({"methodId": method});
+        if self.dialect() == Dialect::Grok {
+            // The sign-in it keeps, or none: it opens no browser for it.
+            params["_meta"] = json!({"headless": true});
+        }
+        out.lines.push(self.request("authenticate", params, Awaiting::Authenticate));
     }
 
     /// The session is open.
@@ -482,7 +583,7 @@ impl Machine {
         self.loading = false;
         let asked = self.options.resume.clone().filter(|_| resumed);
         let Some(session) = opt_text(answer, "sessionId").or(asked) else {
-            return self.fail("Antigravity opened a session without naming it".to_owned(), out);
+            return self.fail(format!("{} opened a session without naming it", self.name()), out);
         };
         self.settings = Settings::of(answer);
         self.model.clone_from(&self.settings.catalog.model);
@@ -495,6 +596,11 @@ impl Machine {
         if !self.settings.mode.is_empty() {
             out.events.push(Event::Mode(self.settings.mode.clone()));
         }
+        let listed = std::mem::take(&mut self.can.commands);
+        let commands = self.commands(listed);
+        if !commands.is_empty() {
+            out.events.push(Event::Commands(commands));
+        }
         self.session = Some(session);
         self.flush(out);
     }
@@ -505,25 +611,44 @@ impl Machine {
         let session = self.session.clone().unwrap_or_default();
         let model = filled(self.options.model.as_ref()).filter(|model| *model != self.model);
         if let Some(model) = model.filter(|model| !self.refused.contains(model)) {
-            let (method, params) = match &self.settings.model_option {
-                Some(option) => {
-                    ("session/set_config_option", json!({"sessionId": session, "configId": option, "value": model}))
+            let (method, params, effort) = if let Some(option) = &self.settings.model_option {
+                ("session/set_config_option", json!({"sessionId": session, "configId": option, "value": model}), None)
+            } else {
+                let mut params = json!({"sessionId": session, "modelId": model});
+                // Grok takes the level with the model, of the levels that model lists.
+                let effort = filled(self.options.effort.as_ref())
+                    .filter(|effort| !self.refused.contains(effort) && self.settings.offers(&model, effort));
+                if let Some(effort) = &effort {
+                    params["_meta"] = json!({"reasoningEffort": effort});
                 }
-                None => ("session/set_model", json!({"sessionId": session, "modelId": model})),
+                ("session/set_model", params, effort)
             };
-            out.lines.push(self.request(method, params, Awaiting::Model(model)));
+            out.lines.push(self.request(method, params, Awaiting::Model(model, effort)));
             self.tuning = true;
             return true;
         }
         let catalog = &self.settings.catalog;
         let effort = filled(self.options.effort.as_ref())
-            .filter(|effort| *effort != catalog.effort && catalog.efforts.iter().any(|level| level.id == *effort));
-        let wanted = effort.filter(|effort| !self.refused.contains(effort)).zip(self.settings.effort_option.clone());
-        if let Some((effort, option)) = wanted {
-            let params = json!({"sessionId": session, "configId": option, "value": effort});
-            out.lines.push(self.request("session/set_config_option", params, Awaiting::Effort(effort)));
-            self.tuning = true;
-            return true;
+            .filter(|effort| *effort != catalog.effort && catalog.efforts.iter().any(|level| level.id == *effort))
+            .filter(|effort| !self.refused.contains(effort));
+        if let Some(effort) = effort {
+            let params = match self.settings.effort_option.clone() {
+                Some(option) => Some((
+                    "session/set_config_option",
+                    json!({"sessionId": session, "configId": option, "value": effort}),
+                )),
+                // Grok's way: the model in use again, with the level.
+                None if !self.model.is_empty() => Some((
+                    "session/set_model",
+                    json!({"sessionId": session, "modelId": self.model, "_meta": {"reasoningEffort": effort}}),
+                )),
+                None => None,
+            };
+            if let Some((method, params)) = params {
+                out.lines.push(self.request(method, params, Awaiting::Effort(effort)));
+                self.tuning = true;
+                return true;
+            }
         }
         // The mode chosen where the session offers it, and the one that asks first where it does not.
         let offered = |mode: &String| self.settings.modes.contains(mode);
@@ -557,9 +682,16 @@ impl Machine {
                 Command::Send(message) if !waiting.is_empty() || self.stopping || self.tuning => {
                     waiting.push(Command::Send(message));
                 }
+                // Grok takes a message of its own only between turns: it waits for the end of the one that runs.
+                Command::Send(message) if self.turn && self.dialect() == Dialect::Grok => {
+                    waiting.push(Command::Send(message));
+                }
                 // A turn of its own starts with the model and the level chosen.
                 Command::Send(message) if !self.turn && self.tune(out) => waiting.push(Command::Send(message)),
                 Command::Send(message) => self.prompt(&message, out),
+                Command::Steer(message) if self.turn && !self.stopping && self.dialect() == Dialect::Grok => {
+                    self.interject(message, out);
+                }
                 Command::Steer(message) if self.turn && !self.stopping => self.prompt(&message, out),
                 // Nothing runs that could take it: the caller sees no `UserMessage` and sends it again.
                 Command::Steer(_) => {}
@@ -577,11 +709,27 @@ impl Machine {
             let told = format!("{CATCH_UP}\n\n{earlier}\n\n{CATCH_UP_END}");
             blocks.insert(0, json!({"type": "text", "text": told}));
         }
-        let params = json!({"sessionId": self.session, "prompt": blocks});
-        out.lines.push(self.request("session/prompt", params, Awaiting::Prompt));
+        let mut params = json!({"sessionId": self.session, "prompt": blocks});
+        let id = (self.dialect() == Dialect::Grok).then(|| format!("{PROMPT_PREFIX}{}", self.next_id));
+        if let Some(id) = &id {
+            // Grok says by this id when it is done with the message, which may come before its answer.
+            params["_meta"] = json!({"promptId": id, "requestId": id});
+            self.prompt_ids.insert(id.clone(), self.next_id);
+        }
+        out.lines.push(self.request("session/prompt", params, Awaiting::Prompt(id)));
         self.prompts += 1;
         self.begin(out);
         out.events.push(Event::UserMessage { client_id: message.client_id.clone(), text: message.text() });
+    }
+
+    /// Puts a message into the running turn, Grok's way: the agent reads it at its next step, and what runs
+    /// goes on.
+    fn interject(&mut self, message: Message, out: &mut Output) {
+        let mut params = json!({"sessionId": self.session, "text": message.text()});
+        if message.parts.iter().any(|part| matches!(part, Part::Image { .. })) {
+            params["content"] = message.blocks(true);
+        }
+        out.lines.push(self.request("_x.ai/interject", params, Awaiting::Interject(message)));
     }
 
     /// A turn runs from here on, if none did.
@@ -624,7 +772,10 @@ impl Machine {
                     total.reasoning_output = total.reasoning_output.saturating_add(usage.reasoning_output);
                 }
             }
-            Err(refusal) if refusal.needs_sign_in() => self.failure = Some(NOT_SIGNED_IN.to_owned()),
+            Err(refusal) if refusal.needs_sign_in() => self.failure = Some(not_signed_in(self.dialect())),
+            Err(refusal) if refusal.code == RATE_LIMITED && self.dialect() == Dialect::Grok => {
+                RATE_LIMIT.clone_into(&mut self.stop_reason);
+            }
             // The answer to a message another took the place of: the turn goes on under that one.
             Err(_) if self.prompts > 0 => {}
             Err(refusal) => self.failure = Some(refusal.message),
@@ -636,9 +787,11 @@ impl Machine {
             (TurnStatus::Interrupted, None)
         } else if let Some(failure) = self.failure.take() {
             (TurnStatus::Failed, Some(failure))
-        } else if self.stop_reason == "refusal" {
-            // The only thing the binary stops for in this way.
-            (TurnStatus::Failed, Some("the account's Antigravity quota for this period is used up".to_owned()))
+        } else if self.stop_reason == "refusal" && self.dialect() == Dialect::Antigravity
+            || self.stop_reason == RATE_LIMIT
+        {
+            // The only thing Antigravity stops for in this way; Grok says it in a word of its own.
+            (TurnStatus::Failed, Some(used_up(self.dialect())))
         } else {
             let cut = match self.stop_reason.as_str() {
                 "max_tokens" => Some("the reply was cut off: it reached the most a model may say at once"),
@@ -657,12 +810,17 @@ impl Machine {
         if self.stopping || !(self.turn || running) {
             return;
         }
-        out.lines.push(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session}}));
+        let mut params = json!({"sessionId": self.session});
+        if self.dialect() == Dialect::Grok {
+            // As its own Ctrl+C: what it would have woken for in the background stays asleep until the next message.
+            params["_meta"] = json!({"cancelTrigger": "ctrl_c"});
+        }
+        out.lines.push(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": params}));
         // The protocol wants what is still asked answered as withdrawn.
         let mut asked: Vec<(String, Pending)> = self.asked.drain().collect();
         asked.sort_by(|a, b| a.0.cmp(&b.0));
         for (request_id, pending) in asked {
-            out.lines.push(outcome_line(&pending.id, None));
+            out.lines.push(pending.withdrawn());
             out.events.push(Event::RequestResolved { request_id });
         }
         if !self.turn {
@@ -684,6 +842,10 @@ impl Machine {
             return;
         }
         let update = field(params, "update");
+        // Grok says how full the context is with every update.
+        if let Some(used) = field(field(params, "_meta"), "totalTokens").as_u64().filter(|used| *used > 0) {
+            out.events.push(Event::Context { used, size: self.settings.window() });
+        }
         match text(update, "sessionUpdate").as_str() {
             "agent_message_chunk" => {
                 if let Some(text) = parse::block_text(field(update, "content")).filter(|text| !text.is_empty()) {
@@ -708,7 +870,10 @@ impl Machine {
                 out.events.push(Event::Tool(tool));
             }
             "plan" => out.events.push(Event::Plan { steps: parse::plan(update) }),
-            "available_commands_update" => out.events.push(Event::Commands(parse::commands(update))),
+            "available_commands_update" => {
+                let commands = self.commands(parse::commands(update));
+                out.events.push(Event::Commands(commands));
+            }
             "config_option_update" => {
                 let (before, mode) = (self.settings.catalog.clone(), self.settings.mode.clone());
                 self.settings.update(field(update, "configOptions"));
@@ -743,6 +908,16 @@ impl Machine {
 
     /// Takes a request of the binary.
     fn requested(&mut self, id: Value, method: &str, params: &Value, out: &mut Output) {
+        if self.dialect() == Dialect::Grok {
+            // Its own requests come with and without the leading underscore, and their details either as they
+            // are or wrapped once more.
+            let inner = if field(params, "params").is_object() { field(params, "params") } else { params };
+            match method.trim_start_matches('_') {
+                "x.ai/ask_user_question" => return self.questions(id, inner, out),
+                "x.ai/exit_plan_mode" => return self.plan_shown(&id, inner, out),
+                _ => {}
+            }
+        }
         if method != "session/request_permission" {
             // Files and terminals are the binary's own business here: none was offered in the handshake.
             let message = format!("{CLIENT_NAME} does not offer {method}");
@@ -750,10 +925,7 @@ impl Machine {
                 .push(json!({"jsonrpc": "2.0", "id": id, "error": {"code": METHOD_NOT_FOUND, "message": message}}));
             return;
         }
-        let key = match &id {
-            Value::String(id) => id.clone(),
-            id => id.to_string(),
-        };
+        let key = request_key(&id);
         let tools = &self.tools;
         let asked = parse::asked(&key, params, |call| tools.get(call).cloned());
         // Nothing to choose from, or a turn that is being stopped: it is answered as withdrawn.
@@ -762,17 +934,166 @@ impl Machine {
             return;
         };
         self.begin(out);
-        let question = matches!(asked, Asked::Question(_));
-        self.asked.insert(key, Pending { id, choices, question });
+        let kind = if matches!(asked, Asked::Question(_)) { Kind::Choice } else { Kind::Approval };
         match asked {
-            Asked::Approval(request) => {
+            Asked::Approval(mut request) => {
+                if self.dialect() == Dialect::Grok {
+                    // Only what stops asking for this session is offered as such.
+                    request.can_remember = choices.iter().any(|choice| choice.id == SESSION_GRANT);
+                }
                 self.tools.insert(request.tool.id.clone(), request.tool.clone());
                 out.events.push(Event::Tool(request.tool.clone()));
                 out.events.push(Event::Approval(*request));
             }
             Asked::Question(request) => out.events.push(Event::Question(request)),
         }
+        self.asked.insert(key, Pending { id, choices, kind });
     }
+
+    /// Takes Grok's questions to the user (`_x.ai/ask_user_question`).
+    fn questions(&mut self, id: Value, params: &Value, out: &mut Output) {
+        let questions = parse::questions(params);
+        if questions.is_empty() || self.stopping || self.loading {
+            out.lines.push(result_line(&id, json!({"outcome": "cancelled"})));
+            return;
+        }
+        let key = request_key(&id);
+        self.begin(out);
+        out.events.push(Event::Question(QuestionRequest { request_id: key.clone(), questions: questions.clone() }));
+        self.asked.insert(key, Pending { id, choices: Vec::new(), kind: Kind::Questions(questions) });
+    }
+
+    /// Grok has a plan to show (`_x.ai/exit_plan_mode`): it is shown as a call of its own, and Grok is told to
+    /// wait for what the user makes of it.
+    fn plan_shown(&mut self, id: &Value, params: &Value, out: &mut Output) {
+        let plan = text(params, "planContent");
+        let call = opt_text(params, "toolCallId").unwrap_or_else(|| format!("plan-{}", request_key(id)));
+        let tool = Tool {
+            id: call,
+            title: "Plan".to_owned(),
+            name: "ExitPlanMode".to_owned(),
+            kind: ToolKind::Other,
+            status: ToolStatus::Completed,
+            input: json!({"plan": plan.trim()}),
+            output: Some(PLAN_SHOWN.to_owned()),
+            ..Tool::default()
+        };
+        if !plan.trim().is_empty() {
+            self.begin(out);
+            out.events.push(Event::Tool(tool));
+        }
+        out.lines.push(result_line(id, json!({"outcome": "abandoned", "feedback": PLAN_SHOWN})));
+    }
+
+    /// Grok says it is done with a message (`_x.ai/session/prompt_complete`, or a `turn_completed` update):
+    /// for one of ours, as its answer would; for a turn it began by itself, that turn ends. `said` holds the
+    /// stop reason and the id, with or without underscores in their names.
+    fn completed(&mut self, params: &Value, said: &Value, out: &mut Output) {
+        let ours = self.session.as_deref().is_some_and(|session| text(params, "sessionId") == session);
+        if !ours || self.loading {
+            return;
+        }
+        let pick = |keys: [&str; 2]| keys.iter().find_map(|key| opt_text(said, key));
+        let stop = pick(["stopReason", "stop_reason"]).unwrap_or_else(|| "end_turn".to_owned());
+        let outcome = if stop == "error" {
+            let why = field(said, "agentResult").as_str().or_else(|| field(said, "agent_result").as_str());
+            let why = why.filter(|why| !why.trim().is_empty()).map(str::to_owned);
+            Err(Refusal { code: -32603, message: why.unwrap_or_else(|| "the turn ended with an error".to_owned()) })
+        } else {
+            Ok(json!({"stopReason": stop}))
+        };
+        let id = pick(["promptId", "prompt_id"]);
+        // One of ours that was answered already says nothing of a turn the agent began by itself since.
+        let ours_before = id.as_deref().is_some_and(|id| id.starts_with(PROMPT_PREFIX));
+        let request = id.and_then(|id| self.prompt_ids.remove(&id));
+        match request {
+            // Its answer, when it comes after, finds nothing waiting for it.
+            Some(request) if self.awaiting.remove(&request).is_some() => self.prompted(outcome, out),
+            None if self.turn && self.prompts == 0 && self.asked.is_empty() && !ours_before => match outcome {
+                Ok(_) if stop == RATE_LIMIT => {
+                    let used_up = used_up(self.dialect());
+                    self.stop_reason = stop;
+                    self.end(TurnStatus::Failed, Some(used_up), out);
+                }
+                Ok(_) => self.end(TurnStatus::Completed, None, out),
+                Err(refusal) => self.end(TurnStatus::Failed, Some(refusal.message), out),
+            },
+            Some(_) | None => {}
+        }
+    }
+
+    /// The slash commands of the binary that do something in a client.
+    fn commands(&self, mut commands: Vec<crate::SlashCommand>) -> Vec<crate::SlashCommand> {
+        if self.dialect() == Dialect::Grok {
+            commands.retain(|command| !IDLE_COMMANDS.contains(&command.name.as_str()));
+        }
+        commands
+    }
+}
+
+/// The key a request of the binary is known by to the caller.
+fn request_key(id: &Value) -> String {
+    match id {
+        Value::String(id) => id.clone(),
+        id => id.to_string(),
+    }
+}
+
+/// The choice that comes nearest to `decision`: the binary may have no way to allow, or to refuse, just once.
+/// Grok is never answered with a grant that outlives the session.
+fn choose(dialect: Dialect, choices: &[Choice], decision: Decision) -> Option<&Choice> {
+    let of = |kind: &str| choices.iter().find(|choice| choice.kind == kind);
+    let session = || choices.iter().find(|choice| choice.id == SESSION_GRANT);
+    match (dialect, decision) {
+        (_, Decision::Cancel) => None,
+        (_, Decision::Decline) => of("reject_once").or_else(|| of("reject_always")),
+        (Dialect::Antigravity, Decision::Accept) => of("allow_once").or_else(|| of("allow_always")),
+        (Dialect::Antigravity, Decision::AcceptForSession) => of("allow_always").or_else(|| of("allow_once")),
+        (Dialect::Grok, Decision::Accept) => of("allow_once").or_else(session),
+        (Dialect::Grok, Decision::AcceptForSession) => session().or_else(|| of("allow_once")),
+    }
+}
+
+/// Grok's answer to its questions: for each question answered, the labels chosen, and words of the user's own
+/// as its notes (chosen as "Other"). An answer that names a choice by its text, or several of a question that
+/// takes several separated by `, `, is taken as those choices.
+fn accepted(questions: &[Question], answers: &[String]) -> Value {
+    let mut chosen = serde_json::Map::new();
+    let mut notes = serde_json::Map::new();
+    for (question, given) in questions.iter().zip(answers) {
+        let given = given.trim();
+        if given.is_empty() {
+            continue;
+        }
+        let label = |said: &str| {
+            let said = said.trim();
+            let found = question.options.iter().find(|(id, label)| label == said || id == said);
+            found.map(|(_, label)| label.clone())
+        };
+        // The whole answer first: a label may itself hold a comma.
+        let pieces: Vec<&str> =
+            if label(given).is_some() || !question.multi { vec![given] } else { given.split(", ").collect() };
+        let (mut labels, mut own) = (Vec::new(), Vec::new());
+        for piece in pieces {
+            match label(piece) {
+                Some(label) if !labels.contains(&label) => labels.push(label),
+                Some(_) => {}
+                None => own.push(piece.trim().to_owned()),
+            }
+        }
+        if labels.is_empty() {
+            labels.push(OTHER.to_owned());
+        }
+        chosen.insert(question.question.clone(), json!(labels));
+        if !own.is_empty() {
+            notes.insert(question.question.clone(), json!({"notes": own.join("\n")}));
+        }
+    }
+    let mut result = json!({"outcome": "accepted", "answers": chosen});
+    if !notes.is_empty() {
+        result["annotations"] = Value::Object(notes);
+    }
+    result
 }
 
 /// The value of an option, when it is set to something.
@@ -793,7 +1114,14 @@ fn outcome_line(id: &Value, choice: Option<&str>) -> Value {
         Some(choice) => json!({"outcome": "selected", "optionId": choice}),
         None => json!({"outcome": "cancelled"}),
     };
-    json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": outcome}})
+    result_line(id, json!({"outcome": outcome}))
+}
+
+/// The answer to a request of the binary.
+fn result_line(id: &Value, result: Value) -> Value {
+    let mut line = json!({"jsonrpc": "2.0", "id": id});
+    line["result"] = result;
+    line
 }
 
 /// The parameters of `initialize`: who is calling, and that the binary reads files and runs commands itself.
@@ -802,17 +1130,26 @@ pub(crate) fn initialize_params(options: &Options) -> Value {
         "" => env!("CARGO_PKG_VERSION"),
         version => version,
     };
-    json!({
+    let mut params = json!({
         "protocolVersion": PROTOCOL,
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
         "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": version},
-    })
+    });
+    if options.dialect == Dialect::Grok {
+        // A client with a person at it: what Grok's own review of auto mode would refuse is asked about,
+        // where a client of no kind would have it refused without a word.
+        params["_meta"] = json!({"clientType": "extension"});
+    }
+    params
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Catalog, McpServer, ToolKind, ToolStatus};
+    use crate::{Catalog, McpServer};
+
+    /// What an Antigravity session that needs a sign-in ends with.
+    const NOT_SIGNED_IN: &str = "Antigravity is not signed in";
 
     const CAN: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,
         "promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},
@@ -1354,7 +1691,7 @@ mod tests {
             assert_eq!((request.request_id.as_str(), request.can_remember), ("41", true));
             assert_eq!(tool, &request.tool);
             // A question's answer is not an approval's.
-            assert!(matches!(machine.answer("41", Some("y")), Err(Error::UnknownRequest(_))));
+            assert!(matches!(machine.answer("41", Some(&["y".into()])), Err(Error::UnknownRequest(_))));
             let line = machine.respond("41", decision).unwrap();
             assert_eq!(line, json!({"jsonrpc": "2.0", "id": 41, "result": {"outcome": outcome}}));
             assert!(matches!(machine.respond("41", decision), Err(Error::UnknownRequest(_))));
@@ -1372,15 +1709,15 @@ mod tests {
         machine.command(say("go", "m1"));
         let out = machine.receive(&ask);
         assert!(
-            matches!(out.events.as_slice(), [Event::Question(question)] if question.request_id == "q1" && question.options.len() == 3)
+            matches!(out.events.as_slice(), [Event::Question(question)] if question.request_id == "q1" && question.questions[0].options.len() == 3)
         );
         assert!(matches!(machine.respond("q1", Decision::Accept), Err(Error::UnknownRequest(_))));
         // Words of the user's own, or a text two choices share, answer nothing: the question stays.
-        assert!(matches!(machine.answer("q1", Some("Plums")), Err(Error::UnknownRequest(_))));
-        assert!(matches!(machine.answer("q1", Some("Pears")), Err(Error::UnknownRequest(_))));
-        assert_eq!(machine.answer("q1", Some("Apples")).unwrap(), selected("a"));
+        assert!(matches!(machine.answer("q1", Some(&["Plums".into()])), Err(Error::UnknownRequest(_))));
+        assert!(matches!(machine.answer("q1", Some(&["Pears".into()])), Err(Error::UnknownRequest(_))));
+        assert_eq!(machine.answer("q1", Some(&["Apples".into()])).unwrap(), selected("a"));
         machine.receive(&ask);
-        assert_eq!(machine.answer("q1", Some("c")).unwrap(), selected("c"));
+        assert_eq!(machine.answer("q1", Some(&["c".into()])).unwrap(), selected("c"));
         machine.receive(&ask);
         let dismissed = machine.answer("q1", None).unwrap();
         assert_eq!(dismissed["result"]["outcome"], json!({"outcome": "cancelled"}));
@@ -1550,5 +1887,267 @@ mod tests {
             json!([{"type": "text", "text": "look"}, {"type": "text", "text": "[picture: /tmp/a.png]"}])
         );
         assert_eq!(message.text(), "look");
+    }
+
+    /// What Grok's handshake says.
+    const GROK: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,
+        "promptCapabilities":{"image":false}},"agentInfo":{"version":"2.0.3"},
+        "_meta":{"availableCommands":[{"name":"compact"},{"name":"context"},{"name":"always-approve"}]}}"#;
+
+    /// Grok's session: two models, the first at `high` of three levels, with a context of a million tokens.
+    fn grok_setup() -> String {
+        json!({"sessionId": "s1", "models": {"currentModelId": "grok-4.7", "availableModels": [
+            {"modelId": "grok-4.7", "_meta": {"reasoningEffort": "high", "totalContextTokens": 1_000_000,
+                "reasoningEfforts": [{"value": "high"}, {"value": "medium"}, {"value": "low"}]}},
+            {"modelId": "composer-2.5", "_meta": {"reasoningEfforts": [{"value": "low"}, {"value": "high"}]}}]}})
+        .to_string()
+    }
+
+    /// A Grok machine whose session `s1` is open: requests 1 and 2 are spent.
+    fn grok(options: Options) -> Machine {
+        let mut machine = machine(&Options { dialect: Dialect::Grok, ..options });
+        machine.hello();
+        answer(&mut machine, 1, GROK);
+        let out = answer(&mut machine, 2, &grok_setup());
+        assert!(matches!(out.events.first(), Some(Event::Ready { .. })), "{out:?}");
+        machine
+    }
+
+    #[test]
+    fn grok_is_told_the_rules_and_says_its_commands() {
+        let options = Options { dialect: Dialect::Grok, instructions: Some("Be brief.".into()), ..Options::default() };
+        let mut machine = machine(&options);
+        let hello = machine.hello();
+        assert_eq!(hello["params"]["_meta"], json!({"clientType": "extension"}));
+        let out = answer(&mut machine, 1, GROK);
+        assert_eq!(out.lines[0]["params"]["_meta"], json!({"rules": "Be brief."}));
+        let out = answer(&mut machine, 2, &grok_setup());
+        let [Event::Ready { catalog, version, .. }, Event::Commands(commands)] = out.events.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert_eq!((version.as_str(), catalog.effort.as_str(), catalog.efforts.len()), ("2.0.3", "high", 3));
+        assert_eq!(catalog.efforts[0].id, "low", "the least first");
+        assert_eq!(commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(), ["compact"]);
+        // Its context is said with every update.
+        machine.command(say("hi", "m1"));
+        let mut params = json!({"sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Hi"}}});
+        params["_meta"] = json!({"totalTokens": 1200});
+        let out = machine.receive(&json!({"method": "session/update", "params": params}).to_string());
+        assert_eq!(out.events[0], Event::Context { used: 1200, size: 1_000_000 });
+        // Pictures go along, whatever the handshake says.
+        assert!(machine.can.images);
+    }
+
+    #[test]
+    fn grok_continues_only_what_it_can_resume_and_signs_in_without_a_browser() {
+        let options = Options {
+            dialect: Dialect::Grok,
+            resume: Some("old".into()),
+            catch_up: Some("User: hello".into()),
+            authenticate: Some("cached_token".into()),
+            ..Options::default()
+        };
+        let mut machine = machine(&options);
+        machine.hello();
+        // Its `session/load` may never answer: a session it can only load is started anew and told.
+        let out = answer(&mut machine, 1, GROK);
+        assert_eq!(methods(&out), ["session/new"]);
+        assert!(matches!(out.events.as_slice(), [Event::Warning(warning)] if warning.contains("Grok Build")));
+        let out = refuse(&mut machine, 2, -32000, "Authentication required");
+        assert_eq!(out.lines[0]["params"], json!({"methodId": "cached_token", "_meta": {"headless": true}}));
+        // One it can resume is resumed.
+        let mut resumes = super::Machine::new(&options, "/work".to_owned());
+        resumes.hello();
+        let out = answer(&mut resumes, 1, r#"{"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}"#);
+        assert_eq!(methods(&out), ["session/resume"]);
+    }
+
+    #[test]
+    fn grok_takes_the_level_with_the_model() {
+        let mut machine = grok(Options { effort: Some("low".into()), ..Options::default() });
+        let out = machine.command(say("hi", "m1"));
+        assert_eq!(
+            out.lines[0]["params"],
+            json!({"sessionId": "s1", "modelId": "grok-4.7", "_meta": {"reasoningEffort": "low"}})
+        );
+        let out = answer(&mut machine, 3, "{}");
+        assert!(matches!(&out.events[0], Event::Catalog(Catalog { effort, .. }) if effort == "low"));
+        assert_eq!(methods(&out), ["session/prompt"]);
+
+        // Another model, with a level it lists, goes in one request.
+        let mut machine =
+            grok(Options { model: Some("composer-2.5".into()), effort: Some("high".into()), ..Options::default() });
+        let out = machine.command(say("hi", "m1"));
+        assert_eq!(
+            out.lines[0]["params"],
+            json!({"sessionId": "s1", "modelId": "composer-2.5", "_meta": {"reasoningEffort": "high"}})
+        );
+        let out = answer(&mut machine, 3, "{}");
+        let Event::Catalog(catalog) = &out.events[0] else { panic!("{out:?}") };
+        assert_eq!(
+            (catalog.model.as_str(), catalog.effort.as_str(), catalog.efforts.len()),
+            ("composer-2.5", "high", 2)
+        );
+        assert_eq!(methods(&out), ["session/prompt"], "nothing more to set");
+    }
+
+    #[test]
+    fn grok_says_when_it_is_done_by_the_message_id_whichever_comes_first() {
+        let mut machine = grok(Options::default());
+        let out = machine.command(say("hi", "m1"));
+        let id = out.lines[0]["params"]["_meta"]["promptId"].as_str().unwrap().to_owned();
+        assert_eq!(out.lines[0]["params"]["_meta"]["requestId"], id.as_str());
+        let done = json!({"method": "_x.ai/session/prompt_complete",
+            "params": {"sessionId": "s1", "promptId": id, "stopReason": "end_turn"}});
+        let out = machine.receive(&done.to_string());
+        assert!(matches!(out.events.as_slice(), [Event::TurnCompleted { status: TurnStatus::Completed, .. }]));
+        // Its answer after that is no news.
+        assert_eq!(answer(&mut machine, 3, r#"{"stopReason":"end_turn"}"#), Output::default());
+
+        // A turn it began by itself, after something it ran in the background, ends with its own word.
+        let chunk = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Built."}});
+        assert!(matches!(update(&mut machine, chunk).events.as_slice(), [Event::TurnStarted, Event::TextDelta { .. }]));
+        let woke = json!({"method": "_x.ai/session/update", "params": {"sessionId": "s1",
+            "update": {"sessionUpdate": "turn_completed", "prompt_id": "task-completed-7", "stop_reason": "end_turn"}}});
+        let out = machine.receive(&woke.to_string());
+        assert!(matches!(out.events.as_slice(), [Event::TurnCompleted { status: TurnStatus::Completed, .. }]));
+        // A late word on a message of ours does not end a turn it began by itself.
+        update(
+            &mut machine,
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
+        );
+        let late = json!({"method": "_x.ai/session/prompt_complete",
+            "params": {"sessionId": "s1", "promptId": id, "stopReason": "end_turn"}});
+        assert_eq!(machine.receive(&late.to_string()), Output::default());
+    }
+
+    #[test]
+    fn grok_running_out_is_a_used_up_limit() {
+        let mut machine = grok(Options::default());
+        machine.command(say("hi", "m1"));
+        let out = refuse(&mut machine, 3, -32003, "rate limited");
+        assert!(
+            matches!(&out.events[0], Event::TurnCompleted { status: TurnStatus::Failed, stop_reason, error: Some(error), .. }
+            if stop_reason == "rate_limit" && error.contains("usage limit"))
+        );
+        let out = machine.command(say("again", "m2"));
+        let id = out.lines[0]["params"]["_meta"]["promptId"].as_str().unwrap().to_owned();
+        let done = json!({"method": "x.ai/session/prompt_complete",
+            "params": {"sessionId": "s1", "promptId": id, "stopReason": "rate_limit"}});
+        let out = machine.receive(&done.to_string());
+        assert!(
+            matches!(&out.events[0], Event::TurnCompleted { status: TurnStatus::Failed, stop_reason, .. } if stop_reason == "rate_limit")
+        );
+        let out = machine.command(say("once more", "m3"));
+        let id = out.lines[0]["params"]["_meta"]["promptId"].as_str().unwrap().to_owned();
+        let failed = json!({"method": "_x.ai/session/prompt_complete",
+            "params": {"sessionId": "s1", "promptId": id, "stopReason": "error", "agentResult": "upstream down"}});
+        let out = machine.receive(&failed.to_string());
+        assert!(matches!(&out.events[0], Event::TurnCompleted { error: Some(error), .. } if error == "upstream down"));
+    }
+
+    #[test]
+    fn grok_is_steered_by_interjection_and_a_message_of_its_own_waits_for_the_turn() {
+        let mut machine = grok(Options::default());
+        machine.command(say("go", "m1"));
+        let steer = Command::Steer(Message { parts: vec![Part::Text("faster".into())], client_id: Some("f1".into()) });
+        let out = machine.command(steer);
+        assert_eq!(methods(&out), ["_x.ai/interject"]);
+        assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "text": "faster"}));
+        assert!(out.events.is_empty(), "taken in only once queued");
+        let out = answer(&mut machine, 4, r#"{"status":"queued"}"#);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f1".into()), text: "faster".into() }]);
+        // One it does not take is not reported: the caller sends it again.
+        let steer = Command::Steer(Message { parts: vec![Part::Text("no".into())], client_id: Some("f2".into()) });
+        machine.command(steer);
+        assert!(refuse(&mut machine, 5, -32603, "no turn").events.is_empty());
+        // A message of its own waits for the end of the turn that runs.
+        assert_eq!(machine.command(say("next", "m2")), Output::default());
+        let out = answer(&mut machine, 3, r#"{"stopReason":"end_turn"}"#);
+        assert_eq!(methods(&out), ["session/prompt"]);
+    }
+
+    #[test]
+    fn grok_asks_its_questions_and_takes_choices_and_words() {
+        let mut machine = grok(Options::default());
+        machine.command(say("go", "m1"));
+        let ask = json!({"jsonrpc": "2.0", "id": 9, "method": "_x.ai/ask_user_question", "params": {
+            "sessionId": "s1", "toolCallId": "t1", "mode": "default", "questions": [
+                {"question": "Which colour?", "multiSelect": true, "options": [{"label": "Red"}, {"label": "Blue"}]},
+                {"question": "Which size?", "options": [{"label": "Small"}, {"label": "Large"}]},
+                {"question": "Anything else?", "options": [{"label": "No"}]}]}})
+        .to_string();
+        let out = machine.receive(&ask);
+        let [Event::Question(request)] = out.events.as_slice() else { panic!("{out:?}") };
+        assert_eq!((request.request_id.as_str(), request.questions.len()), ("9", 3));
+        assert!(matches!(machine.respond("9", Decision::Accept), Err(Error::UnknownRequest(_))));
+        let given = ["Red, Blue".to_owned(), "Medium, please".to_owned(), String::new()];
+        let line = machine.answer("9", Some(&given)).unwrap();
+        assert_eq!(line["id"], 9);
+        assert_eq!(
+            line["result"],
+            json!({"outcome": "accepted",
+                "answers": {"Which colour?": ["Red", "Blue"], "Which size?": ["Other"]},
+                "annotations": {"Which size?": {"notes": "Medium, please"}}})
+        );
+        // Dismissed, or withdrawn by stopping, it is cancelled.
+        machine.receive(&ask);
+        assert_eq!(machine.answer("9", None).unwrap()["result"], json!({"outcome": "cancelled"}));
+        machine.receive(&ask);
+        let out = machine.command(Command::Interrupt);
+        assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "_meta": {"cancelTrigger": "ctrl_c"}}));
+        assert_eq!(out.lines[1], json!({"jsonrpc": "2.0", "id": 9, "result": {"outcome": "cancelled"}}));
+    }
+
+    #[test]
+    fn grok_shows_its_plan_and_is_told_to_wait() {
+        let mut machine = grok(Options::default());
+        machine.command(say("plan it", "m1"));
+        let plan = json!({"jsonrpc": "2.0", "id": "p1", "method": "x.ai/exit_plan_mode",
+            "params": {"method": "x.ai/exit_plan_mode",
+                "params": {"sessionId": "s1", "toolCallId": "t9", "planContent": "1. Do it"}}});
+        let out = machine.receive(&plan.to_string());
+        let [Event::Tool(tool)] = out.events.as_slice() else { panic!("{out:?}") };
+        assert_eq!(
+            (tool.id.as_str(), tool.name.as_str(), tool.input["plan"].as_str()),
+            ("t9", "ExitPlanMode", Some("1. Do it"))
+        );
+        assert_eq!(out.lines[0]["result"]["outcome"], "abandoned");
+        assert_eq!(out.lines[0]["id"], "p1");
+    }
+
+    #[test]
+    fn grok_is_never_given_a_grant_beyond_the_session() {
+        let ask = |options: Value| {
+            json!({"jsonrpc": "2.0", "id": 4, "method": "session/request_permission", "params": {"sessionId": "s1",
+                "toolCall": {"toolCallId": "t1", "title": "Edit a.rs", "kind": "edit"}, "options": options}})
+            .to_string()
+        };
+        let offered = json!([
+            {"optionId": "allow-once", "kind": "allow_once"},
+            {"optionId": "allow-project", "kind": "allow_always"},
+            {"optionId": "allow-edits-session", "kind": "allow_always"},
+            {"optionId": "reject", "kind": "reject_once"}]);
+        for (decision, chosen) in [
+            (Decision::Accept, "allow-once"),
+            (Decision::AcceptForSession, "allow-edits-session"),
+            (Decision::Decline, "reject"),
+        ] {
+            let mut machine = grok(Options::default());
+            machine.command(say("go", "m1"));
+            let out = machine.receive(&ask(offered.clone()));
+            assert!(matches!(&out.events[1], Event::Approval(request) if request.can_remember));
+            let line = machine.respond("4", decision).unwrap();
+            assert_eq!(line["result"]["outcome"]["optionId"], chosen);
+        }
+        // Without a grant for the session there is nothing to remember, and accepting asks again next time.
+        let mut machine = grok(Options::default());
+        machine.command(say("go", "m1"));
+        let only = json!([{"optionId": "allow-project", "kind": "allow_always"}, {"optionId": "allow-once", "kind": "allow_once"}]);
+        let out = machine.receive(&ask(only));
+        assert!(matches!(&out.events[1], Event::Approval(request) if !request.can_remember));
+        let line = machine.respond("4", Decision::AcceptForSession).unwrap();
+        assert_eq!(line["result"]["outcome"]["optionId"], "allow-once");
     }
 }

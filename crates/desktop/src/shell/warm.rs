@@ -1,4 +1,4 @@
-//! How long an account's process (Claude Code, Codex, Antigravity) outlives
+//! How long an account's process (Claude Code, Codex, Antigravity, Grok Build) outlives
 //! the look at its session.
 //!
 //! A process that is up answers the next message at once; one that has to
