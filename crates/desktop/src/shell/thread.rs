@@ -370,6 +370,8 @@ pub(super) struct Thread {
     opening: u8,
     /// A picture of the conversation that was just clicked, for the shell to open whole.
     pub clicked_picture: Option<String>,
+    /// A link to a file that is not there was just clicked: what it named, for the shell to say.
+    pub missing_file: Option<String>,
     /// The search of what the conversation shows, while its bar is open (`find.rs`).
     pub find: Option<Find>,
     /// That search came from the search window, which found its words in
@@ -457,6 +459,7 @@ impl Thread {
             behind: false,
             opening: 0,
             clicked_picture: None,
+            missing_file: None,
             find: None,
             find_first: false,
             touched: HashMap::new(),
@@ -654,6 +657,26 @@ impl Thread {
     pub fn open_find(&mut self, words: &str, focused: bool, first: bool) {
         self.find = Some(Find::new(words, focused));
         self.find_first = first;
+    }
+
+    /// Follows a link that was clicked in a reply: one online (or an email
+    /// address) in the browser; one to a file or folder found from the
+    /// session's folder there (a picture the app shows, whole over the
+    /// screen); one to nothing that is there said by the shell.
+    fn open_link(&mut self, link: String, actions: &mut Vec<Action>) {
+        if ["https://", "http://", "mailto:"].iter().any(|scheme| link.starts_with(scheme)) {
+            actions.push(Action::OpenLink(link));
+            return;
+        }
+        match crate::doc::local_file(&link, &self.session.folder()) {
+            Some(path) if crate::doc::is_picture(&path) => {
+                self.clicked_picture = Some(path.to_string_lossy().into_owned());
+            }
+            Some(path) => actions.push(Action::OpenFile(path)),
+            // An anchor in the reply itself, or another scheme: nothing to open.
+            None if link.starts_with('#') || other_scheme(&link) => {}
+            None => self.missing_file = Some(link),
+        }
     }
 
     /// The Markdown layout of block `key`, made again when its text grew or
@@ -1498,7 +1521,7 @@ impl Thread {
                             self.copied = Some((key, code, ui.time));
                         }
                         if let Some(link) = event.open_link {
-                            actions.push(Action::OpenLink(link));
+                            self.open_link(link, actions);
                         }
                         if let Some(picture) = event.open_picture {
                             self.clicked_picture = Some(picture);
@@ -1796,9 +1819,31 @@ fn tool_icon(name: &str) -> char {
     }
 }
 
+/// Whether `link` is an address of a scheme the app does not open
+/// (`tel:`, `vscode://`): not a path, a drive (`C:\x`) or a line in a
+/// file (`main.rs:12`).
+fn other_scheme(link: &str) -> bool {
+    let Some((scheme, rest)) = link.split_once(':') else { return false };
+    scheme.len() > 1
+        && scheme != "file"
+        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && !rest.starts_with(|c: char| c.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schemes_are_told_from_paths() {
+        for scheme in ["vscode://file/a", "slack:open", "obsidian://open"] {
+            assert!(other_scheme(scheme), "{scheme}");
+        }
+        for path in ["main.rs:12", r"C:\x.html", "C:/x.html", "file:///x", "page.html", "a/b:c", "tel:123"] {
+            assert!(!other_scheme(path), "{path}");
+        }
+    }
 
     #[test]
     fn tools_get_icons_by_what_they_do() {

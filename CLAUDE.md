@@ -115,7 +115,9 @@ cargo fmt --all --check
   manifest's size and SHA-256: never weaken or skip one of these, and never put the key's private half in
   the repository. The version lives only in `Cargo.toml`'s `[workspace.package]` (`packaging/release.sh`
   changes it and tags it); the release pipeline, the installer and the app all read it from there.
-- **Safety:** links from replies only open `http(s)` and `mailto`. A tool call that changes something,
+- **Safety:** links from replies only open `http(s)` and `mailto` in the browser, and files on this
+  computer through `platform::open_file`: a file opens only when its kind only shows
+  (`platform::opens_itself`), anything else is shown in its folder; a reply never starts a program. A tool call that changes something,
   runs a command or goes online is asked about unless the agent's autonomy allows it.
 - **Testing:** the owner tests the GUI. Don't drive the app with computer use; `cargo build`, `clippy`
   and `test` are enough. To look at a visual change, render the screens offscreen:

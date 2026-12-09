@@ -685,6 +685,26 @@ impl Doc {
 }
 
 impl Builder<'_> {
+    /// `inline` with each code span that names a file or folder found from
+    /// [`Builder::folder`] made a link to it, or `None` when none does. It
+    /// is looked for once, as the block is laid out; a link's target is the
+    /// whole path, so a click needs no folder to find it.
+    fn with_files(&self, inline: &Inline) -> Option<Inline> {
+        let folder = self.folder?;
+        let mut linked: Option<Inline> = None;
+        for (i, (range, mark)) in inline.spans.iter().enumerate() {
+            if !mark.code || mark.link != 0 {
+                continue;
+            }
+            let Some(text) = inline.text.get(range.clone()).filter(|text| names_file(text)) else { continue };
+            let Some(path) = local_file(text, folder) else { continue };
+            let out = linked.get_or_insert_with(|| inline.clone());
+            out.links.push(path.to_string_lossy().into_owned());
+            out.spans[i].1.link = u16::try_from(out.links.len()).unwrap_or(u16::MAX);
+        }
+        linked
+    }
+
     fn inline(&self, inline: &Inline, style: Style, width: f32, base_ink: u8) -> TextLayout {
         let base = Run { ink: base_ink, ..Run::plain(style.font) };
         let mut spans: Vec<(Range<usize>, Run)> = Vec::with_capacity(inline.spans.len() * 2 + 1);
@@ -752,6 +772,8 @@ impl Builder<'_> {
     fn block(&mut self, block: &Block, x: f32, y: f32, width: f32, ink: u8, sep: &'static str) -> f32 {
         match block {
             Block::Paragraph(inline) => {
+                let linked = self.with_files(inline);
+                let inline = linked.as_ref().unwrap_or(inline);
                 let layout = self.inline(inline, self.body, width, ink);
                 self.text(x, y, layout, inline, sep)
             }
@@ -765,6 +787,8 @@ impl Builder<'_> {
                 // Headings get extra air above, unless they open the document.
                 let above = if y > 0.0 { 6.0 } else { 0.0 };
                 let font = if self.body.font == FontId::SERIF { FontId::SERIF_BOLD } else { FontId::SEMIBOLD };
+                let linked = self.with_files(text);
+                let text = linked.as_ref().unwrap_or(text);
                 let layout = self.inline(text, Style { font, ..Style::semibold(size) }, width, ink);
                 above + self.text(x, y + above, layout, text, sep)
             }
@@ -995,6 +1019,8 @@ impl Builder<'_> {
             let mut row_h = 0.0f32;
             for (c, cell) in row.iter().enumerate().take(columns) {
                 let inner = widths[c] - 2.0 * PAD.0;
+                let linked = self.with_files(cell);
+                let cell = linked.as_ref().unwrap_or(cell);
                 let layout = self.inline(cell, cell_style, inner, ink);
                 let offset = match align.get(c) {
                     Some(ColumnAlign::Center) => ((inner - layout.width()) * 0.5).max(0.0),
@@ -1076,35 +1102,147 @@ fn scroll_code(
 }
 
 /// The file a picture's `src` names, when it is one on this computer the
-/// app shows: a path (from `folder` when it is relative, from the home
-/// folder after `~/`) or a `file:` URL, of a PNG, JPEG or WebP that is
-/// there. Never a path on the network (`\\host\share`): only looking one
-/// up would hand the user's sign-in to that host, and a reply's words may
-/// come from a page the agent read.
+/// app shows: a PNG, JPEG or WebP that [`local_file`] finds.
 fn on_disk(src: &str, folder: &Path) -> Option<String> {
+    let path = local_file(src, folder)?;
+    is_picture(&path).then(|| path.to_string_lossy().into_owned())
+}
+
+/// Whether `path` is a picture the app shows itself: a PNG, JPEG or WebP
+/// file that is there.
+#[must_use]
+pub fn is_picture(path: &Path) -> bool {
+    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    matches!(extension.as_deref(), Some("png" | "jpg" | "jpeg" | "webp")) && path.is_file()
+}
+
+/// The file or folder on this computer that a reply's link (or code span)
+/// names, when it is there: a path (from `folder` when it is relative, from
+/// the home folder after `~/`) or a `file:` URL. What follows a file's name
+/// to point into it is let go when the name alone is what is there: a
+/// `#fragment`, a `?query`, or a line (`main.rs:12`, `main.rs:12:5`).
+/// Never a path on the network (`\\host\share`): only looking one up would
+/// hand the user's sign-in to that host, and a reply's words may come from
+/// a page the agent read.
+#[must_use]
+pub fn local_file(src: &str, folder: &Path) -> Option<PathBuf> {
     let src = src.trim();
     let named = match src.strip_prefix("file://") {
         Some(url) => {
-            let path = decode_percent(url.strip_prefix("localhost").unwrap_or(url))?;
+            // Only `file:///x` and `file://localhost/x`: any other host is another computer.
+            let path = url.strip_prefix("localhost").unwrap_or(url);
+            if !path.starts_with('/') {
+                return None;
+            }
             // `file:///C:/x.png` is the path `C:/x.png`.
             let drive = path.as_bytes().get(2) == Some(&b':') && path.as_bytes()[1].is_ascii_alphabetic();
-            if drive { path[1..].to_owned() } else { path }
+            if drive { &path[1..] } else { path }
         }
-        None if src.contains("://") => return None,
-        None => src.to_owned(),
+        None if src.contains("://") || src.starts_with("mailto:") => return None,
+        None => src,
     };
-    if named.starts_with("\\\\") || named.starts_with("//") || named.starts_with("\\/") || named.starts_with("/\\") {
+    if named.is_empty()
+        || named.starts_with('#')
+        || named.starts_with("\\\\")
+        || named.starts_with("//")
+        || named.starts_with("\\/")
+        || named.starts_with("/\\")
+    {
         return None;
     }
-    let path = match named.strip_prefix("~/").or_else(|| named.strip_prefix("~\\")) {
-        Some(rest) => std::env::home_dir()?.join(rest),
-        None if Path::new(&named).is_absolute() => PathBuf::from(&named),
-        None if folder.as_os_str().is_empty() => return None,
-        None => folder.join(&named),
+    let found = |name: &str| -> Option<PathBuf> {
+        let path = match name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
+            Some(rest) => std::env::home_dir()?.join(rest),
+            None if Path::new(name).is_absolute() => PathBuf::from(name),
+            None if folder.as_os_str().is_empty() => return None,
+            None => folder.join(name),
+        };
+        path.exists().then_some(path)
     };
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    let shown = matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp");
-    (shown && path.is_file()).then(|| path.to_string_lossy().into_owned())
+    // As written, then without what points into the file; each as it is and percent-decoded.
+    let bare = named.split(['#', '?']).next().unwrap_or(named);
+    let lineless = without_line(bare);
+    let mut tried: Vec<&str> = Vec::with_capacity(3);
+    for name in [named, bare, lineless] {
+        if name.is_empty() || tried.contains(&name) {
+            continue;
+        }
+        tried.push(name);
+        if let Some(path) = found(name) {
+            return Some(path);
+        }
+        if let Some(decoded) = decode_percent(name).filter(|decoded| decoded != name)
+            && let Some(path) = found(&decoded)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// `name` without a line (and column) after it: `main.rs:12:5` is
+/// `main.rs`. A drive's colon (`C:`) stays.
+fn without_line(name: &str) -> &str {
+    let mut name = name;
+    for _ in 0..2 {
+        match name.rsplit_once(':') {
+            Some((before, line))
+                if !before.is_empty() && !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                name = before;
+            }
+            _ => break,
+        }
+    }
+    name
+}
+
+/// Whether a code span's text could be the name of a file or folder: a
+/// path (with a slash) or a name with an extension, and nothing a path
+/// does not hold. Only these are looked for on disk, so that a code span
+/// of code costs nothing.
+fn names_file(text: &str) -> bool {
+    let name = without_line(text.split(['#', '?']).next().unwrap_or(text));
+    if name.is_empty() || name.len() > 400 || name.starts_with('-') || name.contains("::") || name.contains("://") {
+        return false;
+    }
+    if name.chars().any(|c| {
+        matches!(
+            c,
+            '(' | ')'
+                | '<'
+                | '>'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '"'
+                | '\''
+                | '|'
+                | '*'
+                | '='
+                | ','
+                | ';'
+                | '`'
+                | '$'
+                | '\n'
+                | '\t'
+        )
+    }) {
+        return false;
+    }
+    let slashed = name.contains(['/', '\\']);
+    // A space is in a path's folder names, never in a word with a dot.
+    if name.contains(' ') && !slashed {
+        return false;
+    }
+    // An extension has a letter: `1.5` and `0.1.17` are numbers. A name may be all extension (`.env`).
+    let dotted = name.rsplit_once('.').is_some_and(|(_, extension)| {
+        (1..=10).contains(&extension.len())
+            && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+            && extension.bytes().any(|b| b.is_ascii_alphabetic())
+    });
+    (slashed && !name.trim_matches(['.', '/', '\\']).is_empty()) || dotted
 }
 
 /// The height a row of pictures of `sizes` (their own widths and heights)
@@ -1391,6 +1529,81 @@ mod tests {
         assert_eq!(on_disk("icon", &assets), None);
         assert_eq!(decode_percent("a%20b%2"), Some("a b%2".into()));
         assert_eq!(decode_percent("%ff"), None);
+    }
+
+    #[test]
+    fn links_find_files_in_the_folder() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let page = assets.join("Inter-LICENSE.txt");
+        for named in [
+            "Inter-LICENSE.txt",
+            " Inter-LICENSE.txt ",
+            "Inter-LICENSE.txt#L3",
+            "Inter-LICENSE.txt:3",
+            "Inter-LICENSE.txt:3:7",
+            "Inter-LICENSE.txt?raw",
+            "./Inter-LICENSE.txt",
+            "Inter%2DLICENSE.txt",
+        ] {
+            assert_eq!(local_file(named, &assets), Some(page.clone()), "{named}");
+        }
+        let full = page.to_string_lossy().into_owned();
+        assert_eq!(local_file(&full, Path::new("")), Some(page.clone()), "in full, without a folder");
+        if cfg!(unix) {
+            assert_eq!(local_file(&format!("file://{full}"), Path::new("")), Some(page.clone()));
+            assert_eq!(local_file(&format!("file://localhost{full}:3"), Path::new("")), Some(page.clone()));
+        }
+        // A folder is a target too.
+        assert_eq!(local_file("icon", &assets), Some(assets.join("icon")));
+        for nothing in [
+            "",
+            "#heading",
+            "missing.html",
+            "https://example.com/Inter-LICENSE.txt",
+            "mailto:someone@example.com",
+            "file://host/share/Inter-LICENSE.txt",
+            "//host/share/Inter-LICENSE.txt",
+            r"\\host\share\Inter-LICENSE.txt",
+        ] {
+            assert_eq!(local_file(nothing, &assets), None, "{nothing}");
+        }
+        // Without a folder, a relative path names nothing.
+        assert_eq!(local_file("Inter-LICENSE.txt", Path::new("")), None);
+        assert_eq!(without_line("C:"), "C:");
+        assert_eq!(without_line(r"C:\a\main.rs:12:5"), r"C:\a\main.rs");
+        assert_eq!(without_line("a:b:12"), "a:b");
+    }
+
+    #[test]
+    fn code_spans_that_name_files() {
+        for file in
+            ["theme-options.html", "src/main.rs:12", "crates/desktop", r"a\b", ".env", "My Docs/a.txt", "x.md#top"]
+        {
+            assert!(names_file(file), "{file}");
+        }
+        for code in [
+            "0.1.17",
+            "1.5",
+            "Option::None",
+            "foo()",
+            "a = b",
+            "--release",
+            "plain",
+            "https://a.io/x.html",
+            "two words.md",
+            "/",
+        ] {
+            assert!(!names_file(code), "{code}");
+        }
+        let fonts = Fonts::load();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let src = "See `Inter-LICENSE.txt`, `missing.txt` and `x.len()`.\n\n| file |\n|---|\n| `icon/64.png` |";
+        let d = Doc::markdown_in(&fonts, src, (600.0, 1.0), INK_TEXT, &assets, None);
+        // Only the one that is there is a link, to the whole path.
+        assert_eq!(d.texts[0].links, [assets.join("Inter-LICENSE.txt").to_string_lossy()]);
+        assert!(d.texts.iter().any(|t| t.links == [assets.join("icon/64.png").to_string_lossy()]), "in a table too");
+        // Without a folder, nothing is looked for.
+        assert!(Doc::markdown(&fonts, src, 600.0, 1.0, INK_TEXT, None).texts.iter().all(|t| t.links.is_empty()));
     }
 
     #[test]

@@ -74,6 +74,123 @@ pub fn open_folder(path: &Path) -> io::Result<()> {
     launch(command)
 }
 
+/// Opens a file or folder that a reply links to, as safely as a link: a
+/// folder in the file manager, a document of a kind that only shows
+/// (a page, a picture, a PDF, text; [`opens_itself`]) in the program the
+/// user chose for it, and anything else (a program, a script, a shortcut,
+/// source code a double-click might run) shown in its folder instead, never
+/// started. A reply's words may come from a page the agent read: a click on
+/// them never runs a program.
+///
+/// # Errors
+/// The program that opens it could not be started.
+pub fn open_file(path: &Path) -> io::Result<()> {
+    // A folder with an extension may be a bundle (`.app`) that opening would start.
+    if path.is_dir() && path.extension().is_none() {
+        return open_folder(path);
+    }
+    if path.is_file() && opens_itself(path) {
+        let mut command = Command::new(if cfg!(target_os = "windows") {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        });
+        command.arg(path);
+        return launch(command);
+    }
+    reveal(path)
+}
+
+/// Whether a file of `path`'s kind only shows when it is opened: pages,
+/// pictures, sound and video, PDFs, text, data and office documents that
+/// hold no macros. Not a program, a script, a shortcut or source code
+/// (`.js` and `.py` run on a double-click on Windows), nor a document that
+/// may carry macros (`.docm`, `.xls`).
+#[must_use]
+pub fn opens_itself(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|e| e.to_str()) else { return false };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "html"
+            | "htm"
+            | "xhtml"
+            | "svg"
+            | "pdf"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "avif"
+            | "heic"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "oga"
+            | "flac"
+            | "m4a"
+            | "aac"
+            | "opus"
+            | "mp4"
+            | "m4v"
+            | "mov"
+            | "webm"
+            | "mkv"
+            | "avi"
+            | "txt"
+            | "md"
+            | "markdown"
+            | "log"
+            | "csv"
+            | "tsv"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "rtf"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "epub"
+    )
+}
+
+/// Shows `path` selected in its folder in the file manager (on Linux,
+/// where no one way to select it exists, its folder opens).
+///
+/// # Errors
+/// The file manager could not be started.
+pub fn reveal(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads `/select,"path"` itself; a Windows path holds no quote.
+        let mut command = Command::new("explorer");
+        command.raw_arg(format!("/select,\"{}\"", path.display()));
+        launch(command)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("open");
+        command.arg("-R").arg(path);
+        launch(command)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        open_folder(path.parent().unwrap_or(path))
+    }
+}
+
 /// Says that the app runs, where the installer looks (`AppMutex` in
 /// `packaging/windows/atroxabot.iss`): a mutex of this name, held until the
 /// process ends. Setup and the uninstaller then ask to quit the app first
@@ -691,6 +808,37 @@ fn run_in_unix_terminal(program: &Path, args: &[String], env: &[(String, String)
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod opening {
+    use super::*;
+
+    #[test]
+    fn only_what_shows_opens_itself() {
+        for shown in ["a/page.html", "Shot.PNG", "notes.md", "report.pdf", "sheet.xlsx", "data.json"] {
+            assert!(opens_itself(Path::new(shown)), "{shown}");
+        }
+        for run in [
+            "setup.exe",
+            "go.bat",
+            "x.cmd",
+            "x.ps1",
+            "x.sh",
+            "x.lnk",
+            "x.js",
+            "x.py",
+            "x.app",
+            "x.docm",
+            "x.xls",
+            "x.desktop",
+            "x.url",
+            "README",
+            ".html.exe",
+        ] {
+            assert!(!opens_itself(Path::new(run)), "{run}");
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
