@@ -438,7 +438,10 @@ Each session has its own provider, model and effort.
   it by default), an Antigravity account's from Antigravity (as it was last asked: the refresh icon in
   Settings, Providers asks again), a Grok account's from what `grok models` lists (each model's levels as
   its sessions said them), an API provider's from its `/models`. The provider's default is used until you pick
-  another, and any model id can be typed.
+  another, and any model id can be typed. A Claude account is always told the model the menu shows, by name:
+  its default as another alias Claude Code lists for it (`opus`), or in full. Left to itself, Claude Code
+  would answer with what its own settings name (`/model` in a terminal, `ANTHROPIC_MODEL`), which the menu
+  cannot see.
 - **Effort.** The same menu sets the effort, always one of the model's own levels. Opus, Haiku and Fable
   start at medium, Sonnet at high. Switching models keeps the effort you picked; a model that lacks it
   uses its usual level until you are on one that has it again. A model that takes no effort shows none.

@@ -173,6 +173,32 @@ impl Shell {
         value.to_owned()
     }
 
+    /// The model a Claude account is told to answer with when `chosen` is
+    /// picked: the one the message box shows, by a name Claude Code cannot
+    /// take for another. Left without one, it answers with what its own
+    /// settings name (`/model` in a terminal, `ANTHROPIC_MODEL`), which the
+    /// box cannot see, and `default` may be read the same way: the default
+    /// is named by another alias Claude Code lists for the same model
+    /// (`opus`), or else in full. Unchanged while its list is not in.
+    pub(super) fn claude_model(&self, connection: &Connection, chosen: &str) -> String {
+        let Some(Account::Ready(info)) = self.claude.get(&connection.id) else { return chosen.to_owned() };
+        let value = if chosen.is_empty() {
+            match self.model_choices(connection).into_iter().next() {
+                Some(first) => first.value,
+                None => return String::new(),
+            }
+        } else {
+            chosen.to_owned()
+        };
+        if value != "default" {
+            return value;
+        }
+        let resolved = info.models.iter().find(|model| model.value == value).map(|model| model.resolved.as_str());
+        let Some(resolved) = resolved.filter(|resolved| !resolved.is_empty()) else { return value };
+        let alias = info.models.iter().find(|model| model.value != value && model.resolved == resolved);
+        alias.map_or_else(|| resolved.to_owned(), |model| model.value.clone())
+    }
+
     /// `agent` on the provider `to`. Its model goes along where `to`
     /// offers it (from one Claude account to another), also when it was
     /// its provider's default ([`Shell::same_model`]), and its effort goes
@@ -575,6 +601,50 @@ mod tests {
 
     use super::*;
     use crate::shell::menu::Menu;
+
+    /// The message box shows Opus for a session that never picked a model: Claude Code is named Opus, not
+    /// left to its own settings, which may say Fable.
+    #[test]
+    fn a_claude_account_is_named_the_model_the_box_shows() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let own = Connection::claude_agent();
+        assert_eq!(shell.claude_model(&own, ""), "", "nothing is known before Claude Code answers");
+        let model = |value: &str, resolved: &str, description: &str| atroxabot_core::ClaudeModel {
+            value: value.into(),
+            resolved: resolved.into(),
+            description: description.into(),
+            ..atroxabot_core::ClaudeModel::default()
+        };
+        let mut info = ClaudeInfo {
+            models: vec![
+                model("default", "claude-opus-5-5", "Opus 5.5 · Best for everyday tasks"),
+                model("opus", "claude-opus-5-5", "Opus 5.5 · For complex work"),
+                model("fable", "claude-fable-5-2", "Fable 5.2 · For your toughest challenges"),
+                model("claude-fable-5-1[1m]", "claude-fable-5-1", "Fable 5.1 · Most capable"),
+            ],
+            ..ClaudeInfo::default()
+        };
+        info.account.email = "me@example.com".into();
+        shell.claude_info(&own.id, Ok(info.clone()));
+        assert_eq!(shell.model_in_use(&own, "").label, "Opus 5.5");
+        assert_eq!(shell.claude_model(&own, ""), "opus");
+        assert_eq!(shell.claude_model(&own, "default"), "opus");
+        assert_eq!(shell.claude_model(&own, "fable"), "fable");
+        assert_eq!(shell.claude_model(&own, "claude-fable-5-1[1m]"), "claude-fable-5-1[1m]", "its context goes along");
+        // With no other alias for the default, it is named in full.
+        info.models.remove(1);
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        shell.claude_info(&own.id, Ok(info));
+        assert_eq!(shell.claude_model(&own, ""), "claude-opus-5-5");
+        // And that is what a message is sent with.
+        shell.send("Fix the bug", false, Vec::new(), &mut actions);
+        let named = actions.iter().rev().find_map(|a| match a {
+            Action::Send { agent, .. } => Some(agent.model.clone()),
+            _ => None,
+        });
+        assert_eq!(named.as_deref(), Some("claude-opus-5-5"));
+    }
 
     #[test]
     fn the_choice_reads_back_and_waits_by_default() {
