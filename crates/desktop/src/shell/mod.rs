@@ -1033,6 +1033,10 @@ impl Shell {
                 _ => {}
             }
         }
+        // A Claude account answers with the model the message box shows, whatever its own settings say.
+        if connection.kind == ConnectionKind::ClaudeAgent {
+            agent.model = self.claude_model(&connection, &agent.model);
+        }
         // An API needs a model named: the provider's first, when the agent names none.
         if agent.model.is_empty() && !connection.kind.is_account() {
             match self.model_choices(&connection).into_iter().next() {
@@ -2785,7 +2789,12 @@ mod tests {
         shell.open_session(&second, &mut actions);
         actions.clear();
         shell.send("Four", false, Vec::new(), &mut actions);
-        assert_eq!(sent(&actions), Some((String::new(), "low".into())), "Sonnet, at the effort it was left with");
+        // The default, named in full: Claude Code is not left to its own settings.
+        assert_eq!(
+            sent(&actions),
+            Some(("claude-sonnet-5-5".into(), "low".into())),
+            "Sonnet, at the effort it was left with"
+        );
         // Its process was started with Haiku: it takes the new model as it runs, and is not closed for it.
         assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
     }
