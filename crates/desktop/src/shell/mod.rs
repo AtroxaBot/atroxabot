@@ -1745,6 +1745,11 @@ impl Shell {
             if let Some(file) = changed {
                 self.modal = Some(Modal::Diff(Box::new(panel::DiffView::of_turn(&file))));
             }
+            // A link to a file that is not there would otherwise do nothing.
+            if let Some(missing) = thread.missing_file.take() {
+                let folder = thread.session.folder();
+                self.notify(format!("There is no {missing} in {}", folder.display()));
+            }
         }
         p.set_clip(clip);
         self.draw_slash(p, ui, actions);

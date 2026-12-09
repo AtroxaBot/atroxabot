@@ -225,6 +225,15 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
   points), no picture larger than it is. A click opens it over the screen. Agents are told to show a
   picture this way. One that is not there stands as its path; one online is a link to it, never
   fetched; one on another computer (`\\host\share`) is never looked up.
+- **Files in replies.** A link in a reply to a file or folder (`[page](theme-options.html)`, its path
+  from the session's folder or in full, a `file:` URL, or with a line after it: `main.rs:12`, `#L12`) opens
+  it, and so does a code span that names one that is there (`` `src/main.rs` ``), which shows as a link.
+  A folder opens in the file manager, a picture the app shows over the screen, and a file of a kind
+  that only shows (a page, a picture, a PDF, text, an office document without macros:
+  `platform::opens_itself`) in the program you chose for it. Anything else (a program, a script, a
+  shortcut, source code that a double-click may run) is shown selected in its folder, never started: a
+  reply's words may come from a page the agent read. A link to a file that is not there says so.
+  Agents are told to link a file this way.
 - **Edits as a diff.** A call that changes a file (Claude Code's `Edit`, `MultiEdit` and `Write`, an API
   agent's `edit` and `write`, a Codex file change) says on its row how many lines it added and removed,
   and opens to those lines: what went in red, what came in green, the lines it only quoted to find its

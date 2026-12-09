@@ -382,6 +382,8 @@ pub enum Action {
     OpenDataDir,
     /// Open a link from a reply in the browser.
     OpenLink(String),
+    /// Open a file or folder on this computer that a reply links to (`platform::open_file`).
+    OpenFile(std::path::PathBuf),
     /// Look for a newer version, or download one: only ever because the user clicked.
     Update(update::Job),
     /// Move the downloaded version in and restart into it.
@@ -1342,6 +1344,11 @@ impl App {
                 let safe = ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme));
                 if safe && let Err(e) = platform::open_url(&url) {
                     log::error(format!("cannot open link: {e}"));
+                }
+            }
+            Action::OpenFile(path) => {
+                if let Err(e) = platform::open_file(&path) {
+                    self.shell.notify(format!("Cannot open {}: {e}", path.display()));
                 }
             }
             Action::Update(job) => {
