@@ -75,6 +75,9 @@ pub(super) struct MenuState {
     flyout_open: bool,
     /// How far those choices are scrolled.
     flyout_scroll: Scroll,
+    /// Where the mouse last was on the `More models` row: on the way from
+    /// there to its choices, the choices stay open.
+    flyout_from: Option<(f32, f32)>,
 }
 
 /// One choice.
@@ -189,6 +192,7 @@ impl Shell {
             scroll: Scroll::default(),
             flyout_open: false,
             flyout_scroll: Scroll::default(),
+            flyout_from: None,
         });
     }
 
@@ -885,6 +889,7 @@ impl Shell {
         let mut scroll = state.scroll;
         let mut flyout_open = state.flyout_open;
         let mut flyout_scroll = state.flyout_scroll;
+        let mut flyout_from = state.flyout_from;
         let mut more_row: Option<Rect> = None;
         let mut flyout_rect: Option<Rect> = None;
         let items = self.menu_items(menu, state.query.text());
@@ -1038,9 +1043,26 @@ impl Shell {
         // A click anywhere else puts it away.
         // Letting go of its scroll bar outside it keeps it open.
         // The earlier models stay open while the mouse is on their row, on them, or on the way between.
-        let on_row = more_row.is_some_and(|row| row.contains(ui.mouse) && list.contains(ui.mouse));
+        // The row reaches across the list's edge to them, and the mouse may cut across other rows on its way.
+        let on_row = more_row.is_some_and(|row| {
+            let bridged = match flyout_rect {
+                Some(fly) if fly.x > row.x => Rect::new(row.x, row.y, fly.x - row.x, row.h),
+                Some(fly) => Rect::new(fly.right(), row.y, row.right() - fly.right(), row.h),
+                None => Rect::new(row.x, row.y, rect.right() - row.x, row.h),
+            };
+            bridged.contains(ui.mouse) && list.contains(ui.mouse)
+        });
         let near = flyout_rect.is_some_and(|fly| Rect::new(fly.x - 8.0, fly.y, fly.w + 16.0, fly.h).contains(ui.mouse));
-        if !on_row && !near && !ui.held {
+        let on_the_way = match (flyout_from, flyout_rect) {
+            (Some(from), Some(fly)) => heading_to(from, fly, ui.mouse),
+            _ => false,
+        };
+        if on_row {
+            flyout_from = Some(ui.mouse);
+        } else if !on_the_way {
+            flyout_from = None;
+        }
+        if !on_row && !near && !on_the_way && !ui.held {
             flyout_open = false;
         }
         let outside = ui.released
@@ -1050,7 +1072,7 @@ impl Shell {
             && !flyout_rect.is_some_and(|fly| fly.contains(ui.mouse));
         if let Some(state) = &mut self.menu {
             (state.rect, state.scroll) = (rect, scroll);
-            (state.flyout_open, state.flyout_scroll) = (flyout_open, flyout_scroll);
+            (state.flyout_open, state.flyout_scroll, state.flyout_from) = (flyout_open, flyout_scroll, flyout_from);
         }
         if let Some(level) = effort {
             // An effort is most often the only thing changed: picking one puts the list away.
@@ -1131,11 +1153,40 @@ pub(super) fn folder_name(folder: &str) -> &str {
     if name.is_empty() { folder } else { name }
 }
 
+/// Whether `mouse` is on the way from `from` (where it last was on a row
+/// that opens choices beside it) to those choices at `fly`: inside the
+/// triangle between that point and the near edge of the choices.
+fn heading_to(from: (f32, f32), fly: Rect, mouse: (f32, f32)) -> bool {
+    let edge = if fly.x >= from.0 { fly.x } else { fly.right() };
+    let (a, b, c) = (from, (edge, fly.y - 8.0), (edge, fly.bottom() + 8.0));
+    let side = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    let (d1, d2, d3) = (side(a, b, mouse), side(b, c, mouse), side(c, a, mouse));
+    let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(negative && positive)
+}
+
 #[cfg(test)]
 mod tests {
     use atroxabot_core::{Agent, AgentEvent, ClaudeInfo, ClaudeModel, Config, Model};
 
     use super::*;
+
+    #[test]
+    fn the_way_to_the_flyout_keeps_it_open() {
+        let fly = Rect::new(500.0, 100.0, 280.0, 300.0);
+        let from = (400.0, 120.0);
+        // Straight across, and slanting down to a choice far below.
+        assert!(heading_to(from, fly, (450.0, 121.0)));
+        assert!(heading_to(from, fly, (480.0, 300.0)));
+        // Back the other way, or off down the list it hangs from.
+        assert!(!heading_to(from, fly, (380.0, 120.0)));
+        assert!(!heading_to(from, fly, (410.0, 300.0)));
+        // Choices opened to the left.
+        let left = Rect::new(60.0, 100.0, 280.0, 300.0);
+        assert!(heading_to(from, left, (360.0, 200.0)));
+        assert!(!heading_to(from, left, (420.0, 200.0)));
+    }
 
     #[test]
     fn the_close_choice_is_listed_kept_and_saved_once() {
