@@ -1357,7 +1357,10 @@ impl Shell {
                 && record.input + record.output > 0
             {
                 record.provider = ran_on(thread, &self.agents);
-                record.provider_name = self.config.connection(&record.provider).map(|c| c.name).unwrap_or_default();
+                if let Some(connection) = self.config.connection(&record.provider) {
+                    record.provider_mark = menu::icon_key(&connection);
+                    record.provider_name = connection.name;
+                }
                 actions.push(Action::LogUsage(Box::new(record)));
             }
         }
@@ -1367,7 +1370,10 @@ impl Shell {
             for mut record in Ledger::latest(&thread.session) {
                 if record.input + record.output > 0 || !record.tools.is_empty() {
                     record.provider = ran_on(thread, &self.agents);
-                    record.provider_name = self.config.connection(&record.provider).map(|c| c.name).unwrap_or_default();
+                    if let Some(connection) = self.config.connection(&record.provider) {
+                        record.provider_mark = menu::icon_key(&connection);
+                        record.provider_name = connection.name;
+                    }
                     actions.push(Action::LogUsage(Box::new(record)));
                 }
             }
@@ -1419,6 +1425,7 @@ impl Shell {
             AgentEvent::FollowUp { id, .. } => thread.follow_ups.retain(|waiting| waiting.message.id != id),
             AgentEvent::Queued(count) => thread.more = count,
             AgentEvent::Background { id, what, ended } => thread.background_task(id, what, ended),
+            AgentEvent::Subagents(ids) => thread.subagents_at_work(ids),
             AgentEvent::Commands(commands) => thread.commands = Some(commands),
             // Claude Code's list of models changes while the app runs (it fetches more of them after it
             // starts, and updates itself): the newest word on an account's is its latest session's.
@@ -2640,6 +2647,7 @@ mod tests {
         assert_eq!(logged.len(), 1, "one line per reply");
         let record = logged[0];
         assert_eq!((record.provider.as_str(), record.provider_name.as_str()), (Connection::CLAUDE_AGENT, "Claude"));
+        assert_eq!(record.provider_mark, "claude", "its mark is kept for when it is gone");
         assert_eq!((record.input, record.output, record.prompts, record.tools.len()), (1_200, 40, 1, 1));
         assert_eq!(record.session, session);
         // A turn that used nothing (a command, a dropped connection) logs nothing.

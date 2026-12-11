@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use crate::cli::preview;
 use crate::{
-    Account, Block, ContextCategory, ContextUsage, Elicitation, Event, Info, Init, McpServerStatus, ModelInfo,
-    ModelUsage, PermissionRequest, PlanLimits, PlanUsage, RateLimit, RateWindow, SlashCommand, Task, TaskState,
-    TurnResult, Usage,
+    Account, BackgroundTask, Block, ContextCategory, ContextUsage, Elicitation, Event, Info, Init, McpServerStatus,
+    ModelInfo, ModelUsage, PermissionRequest, PlanLimits, PlanUsage, RateLimit, RateWindow, SlashCommand, Task,
+    TaskState, TurnResult, Usage,
 };
 
 /// How a control request of ours that failed is reported: [`Event::Error`] with this before its id.
@@ -435,6 +435,17 @@ fn system(data: Value) -> Parsed {
                 summary: text(&data, "summary"),
             })
         }
+        "background_tasks_changed" => {
+            let tasks = field(&data, "tasks").as_array().map(Vec::as_slice).unwrap_or_default();
+            let task = |entry: &Value| BackgroundTask {
+                task_id: text(entry, "task_id"),
+                task_type: text(entry, "task_type"),
+                description: text(entry, "description"),
+                ambient: flag(entry, "ambient"),
+            };
+            // An entry that names no task can be told apart from no other: it is of no use.
+            Event::BackgroundTasks(tasks.iter().map(task).filter(|task| !task.task_id.is_empty()).collect())
+        }
         // Sent to a host that set CLAUDE_CODE_SDK_READS_SESSION_STATE, as this crate does.
         "session_state_changed" => Event::SessionState(text(&data, "state")),
         "model_refusal_fallback" => Event::RefusalFallback {
@@ -782,6 +793,31 @@ mod tests {
             event(r#"{"type":"system","subtype":"task_started","tool_use_id":"t"}"#),
             Event::Task(Task { state: TaskState::Started, .. })
         ));
+        // What runs in the background, whole each time: the entries that name no task are left out.
+        let level = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[
+            {"task_id":"a1","run_id":"r1","task_type":"local_agent","subagent_type":"general-purpose","description":"Billing helper"},
+            {"task_id":"b2","task_type":"local_bash","description":"pnpm test","ambient":true},
+            {"task_type":"local_bash","description":"no id"}],"uuid":"u","session_id":"s"}"#;
+        let helper = BackgroundTask {
+            task_id: "a1".into(),
+            task_type: "local_agent".into(),
+            description: "Billing helper".into(),
+            ambient: false,
+        };
+        let watcher = BackgroundTask {
+            task_id: "b2".into(),
+            task_type: "local_bash".into(),
+            description: "pnpm test".into(),
+            ambient: true,
+        };
+        assert_eq!(event(&level.replace('\n', " ")), Event::BackgroundTasks(vec![helper, watcher]));
+        for none in [
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed"}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":{"a":1}}"#,
+        ] {
+            assert_eq!(event(none), Event::BackgroundTasks(Vec::new()), "{none}");
+        }
 
         assert_eq!(
             event(r#"{"type":"system","subtype":"status","status":"compacting"}"#),

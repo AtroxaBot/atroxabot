@@ -134,6 +134,12 @@ pub enum AgentEvent {
         /// Whether it ended.
         ended: bool,
     },
+    /// The subagents the agent's process runs outside a turn's wait (sent to
+    /// the background, or taken up again by a message to them), by the call
+    /// that started each, oldest first: what was said before is replaced.
+    /// Only a process that can say this sends it, at each change and at the
+    /// start of each of its turns; it lives as long as that process.
+    Subagents(Vec<String>),
     /// The response is complete.
     ReplyEnded {
         /// The reply as its wire sent it, to replay; empty for the account engines.
@@ -470,6 +476,7 @@ impl Session {
             | AgentEvent::Commands(_)
             | AgentEvent::Offer { .. }
             | AgentEvent::Background { .. }
+            | AgentEvent::Subagents(_)
             | AgentEvent::Suggestion(_)
             | AgentEvent::Warning(_)
             | AgentEvent::Working

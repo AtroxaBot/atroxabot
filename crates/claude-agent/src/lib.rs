@@ -284,6 +284,19 @@ pub struct Task {
     pub summary: String,
 }
 
+/// A task that runs in the background, as [`Event::BackgroundTasks`] lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackgroundTask {
+    /// The binary's own id of the task: the `task_id` of its [`Task`] news, kept when a subagent is resumed.
+    pub task_id: String,
+    /// What sort of task it is: `local_agent` (a subagent), `local_bash` (a command) and others.
+    pub task_type: String,
+    /// What it was started for.
+    pub description: String,
+    /// Housekeeping that is no activity of the agent's (a watcher it did not ask for): not to be shown as work.
+    pub ambient: bool,
+}
+
 /// A model the binary offers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelInfo {
@@ -409,6 +422,11 @@ pub enum Event {
     PromptSuggestion(String),
     /// A subagent started, moved on or ended.
     Task(Task),
+    /// `system`/`background_tasks_changed`: every task that runs in the background now (subagents sent there
+    /// or resumed, commands, monitors), replacing what was said before. Sent whenever one joins or leaves,
+    /// and never at start: a process that has not sent it runs none that it would have said. Older binaries
+    /// never send it.
+    BackgroundTasks(Vec<BackgroundTask>),
     /// `system`/`status`: what the binary is busy with besides the model (`compacting`), `None` once it is done.
     Status(Option<String>),
     /// `system`/`session_state_changed`: the binary is `running` a turn (one it started by itself too, when a

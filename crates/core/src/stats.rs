@@ -50,6 +50,10 @@ pub struct Record {
     pub provider: String,
     /// What that provider was called then, for when it no longer exists.
     pub provider_name: String,
+    /// What its mark was known by then (`claude`, `codex`, `antigravity`, `grok`, `anthropic`, or an API's
+    /// host name, as the app files its marks), for when it no longer exists; empty in records written
+    /// before this was kept.
+    pub provider_mark: String,
     /// The model that wrote it.
     pub model: String,
     /// Prompt tokens, including those read from or written to the cache.
@@ -158,13 +162,66 @@ pub struct ToolStat {
     pub errors: u64,
 }
 
+/// What a provider used in a period.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProviderUse {
+    /// The connection's id; empty for what was not recorded with one.
+    pub id: String,
+    /// What it was last called.
+    pub name: String,
+    /// What its mark is known by ([`Record::provider_mark`]): as last recorded, or else as the models it
+    /// answered with and the tools they called tell ([`mark_of`]); empty when neither says.
+    pub mark: String,
+    /// What it used.
+    pub tally: Tally,
+}
+
+/// The platform a model is of, by its name: `claude`, `openai`, `gemini` or `grok`.
+fn family(model: &str) -> Option<&'static str> {
+    let model = model.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| model.contains(word));
+    let reasoning = model.len() > 1 && model.starts_with('o') && model.as_bytes()[1].is_ascii_digit();
+    if has(&["claude", "opus", "sonnet", "haiku", "fable", "mythos"]) {
+        Some("claude")
+    } else if has(&["gpt", "codex"]) || reasoning {
+        Some("openai")
+    } else if has(&["gemini"]) {
+        Some("gemini")
+    } else if has(&["grok"]) {
+        Some("grok")
+    } else {
+        None
+    }
+}
+
+/// The mark of a provider whose records did not keep one, as what it answered with tells: the platform
+/// of its models (`families`, `None` where they disagree), and whether the app's own tools were called
+/// through it (`own_tools`), which makes it an API rather than an account. An account's mark where the
+/// models alone say it: what the app adds most is accounts.
+fn mark_of(families: Option<&str>, own_tools: bool) -> &'static str {
+    match (families, own_tools) {
+        (Some("claude"), false) => "claude",
+        (Some("claude"), true) => "anthropic",
+        (Some("openai"), false) => "codex",
+        (Some("openai"), true) => "openai",
+        (Some("gemini"), false) => "antigravity",
+        (Some("gemini"), true) => "gemini",
+        (Some("grok"), _) => "grok",
+        _ => "",
+    }
+}
+
+/// The tools the app runs itself for an API provider's agent (`tools::run`, and its subagents): an
+/// account's agent calls its own.
+const OWN_TOOLS: [&str; 9] = ["read", "write", "edit", "list", "search", "shell", "job", "fetch", "agent"];
+
 /// The statistics of a period.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Summary {
     /// Everything in it.
     pub total: Tally,
-    /// By provider (a connection's id, and what it was last called), the most tokens first.
-    pub providers: Vec<(String, String, Tally)>,
+    /// By provider, the most tokens first.
+    pub providers: Vec<ProviderUse>,
     /// By model, the most tokens first.
     pub models: Vec<(String, Tally)>,
     /// By agent id, the most tokens first.
@@ -283,7 +340,9 @@ impl Ledger {
     pub fn summary(&self, from: u64) -> Summary {
         let mut summary = Summary::default();
         let (mut models, mut agents) = (BTreeMap::<&str, Tally>::new(), BTreeMap::<&str, Tally>::new());
-        let mut providers = BTreeMap::<&str, (&str, Tally)>::new();
+        // By provider: its name and mark as last recorded, the platform its models agree on (`None`
+        // once they do not), whether the app's own tools were called, and what it used.
+        let mut providers = BTreeMap::<&str, (&str, &str, Option<Option<&'static str>>, bool, Tally)>::new();
         let mut tools = BTreeMap::<&str, ToolStat>::new();
         let (mut sessions, mut days) = (HashSet::new(), BTreeMap::<u64, u64>::new());
         for record in self.records.iter().filter(|record| record.day >= from) {
@@ -292,7 +351,18 @@ impl Ledger {
             if !record.provider_name.is_empty() {
                 provider.0 = &record.provider_name;
             }
-            provider.1.add(record);
+            if !record.provider_mark.is_empty() {
+                provider.1 = &record.provider_mark;
+            }
+            if let Some(family) = family(&record.model) {
+                provider.2 = match provider.2 {
+                    None => Some(Some(family)),
+                    Some(Some(known)) if known == family => Some(Some(family)),
+                    Some(_) => Some(None),
+                };
+            }
+            provider.3 |= record.tools.iter().any(|(name, _)| OWN_TOOLS.contains(&name.as_str()));
+            provider.4.add(record);
             models.entry(&record.model).or_default().add(record);
             agents.entry(&record.agent).or_default().add(record);
             for (name, failed) in &record.tools {
@@ -309,9 +379,16 @@ impl Ledger {
             groups.sort_by_key(|(_, tally)| std::cmp::Reverse(tally.tokens()));
             groups
         };
-        summary.providers =
-            providers.into_iter().map(|(id, (name, tally))| (id.to_owned(), name.to_owned(), tally)).collect();
-        summary.providers.sort_by_key(|(_, _, tally)| std::cmp::Reverse(tally.tokens()));
+        summary.providers = providers
+            .into_iter()
+            .map(|(id, (name, mark, families, own_tools, tally))| ProviderUse {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                mark: if mark.is_empty() { mark_of(families.flatten(), own_tools) } else { mark }.to_owned(),
+                tally,
+            })
+            .collect();
+        summary.providers.sort_by_key(|provider| std::cmp::Reverse(provider.tally.tokens()));
         summary.models = ranked(models);
         summary.agents = ranked(agents);
         summary.tools = tools.into_iter().map(|(name, tool)| ToolStat { name: name.to_owned(), ..tool }).collect();
@@ -373,6 +450,7 @@ fn records_of(session: &Session, reply: &Reply, prompts: u64) -> Vec<Record> {
         // Only a Claude account is on record in a session.
         provider: session.account.clone(),
         provider_name: String::new(),
+        provider_mark: String::new(),
         model: if reply.model.is_empty() { "unknown".to_owned() } else { reply.model.clone() },
         input: reply.usage.input_tokens,
         output: reply.usage.output_tokens,
@@ -607,10 +685,57 @@ mod tests {
         let summary = ledger.summary(0);
         // A provider is known by its id, under the name it was last given.
         let providers: Vec<(&str, &str, u64)> =
-            summary.providers.iter().map(|(id, name, t)| (id.as_str(), name.as_str(), t.input)).collect();
+            summary.providers.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.tally.input)).collect();
         assert_eq!(providers, [("work", "Office", 150), ("", "", 7)]);
         assert_eq!(summary.total.tools, 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_provider_keeps_its_mark_after_it_is_gone() {
+        let record = |provider: &str, mark: &str, model: &str, tool: &str| Record {
+            provider: provider.into(),
+            provider_mark: mark.into(),
+            model: model.into(),
+            input: 10,
+            tools: if tool.is_empty() { Vec::new() } else { vec![(tool.into(), false)] },
+            ..Record::default()
+        };
+        let ledger = Ledger {
+            records: vec![
+                // As it was recorded: the latest mark.
+                record("kept", "", "claude-opus-5-5", ""),
+                record("kept", "openrouter", "claude-opus-5-5", ""),
+                // Recorded before marks were kept: its models and tools say it.
+                record("account", "", "claude-opus-4-8", "Bash"),
+                record("account", "", "claude-sonnet-5", ""),
+                record("account", "", "unknown", ""),
+                record("api", "", "claude-haiku-4-5", "read"),
+                record("codex", "", "gpt-5.5-codex", "shell"),
+                record("codex-account", "", "o4-mini", ""),
+                record("antigravity", "", "gemini-3-pro", ""),
+                record("grok", "", "grok-4", ""),
+                // Models of two platforms, or of none known: no mark is guessed.
+                record("mixed", "", "claude-opus-5-5", ""),
+                record("mixed", "", "gpt-5", ""),
+                record("local", "", "llama3.3", ""),
+            ],
+        };
+        let marks: HashMap<String, String> =
+            ledger.summary(0).providers.into_iter().map(|provider| (provider.id, provider.mark)).collect();
+        let mark = |id: &str| marks[id].as_str();
+        assert_eq!(mark("kept"), "openrouter");
+        assert_eq!(mark("account"), "claude");
+        assert_eq!(mark("api"), "anthropic");
+        assert_eq!(mark("codex"), "openai", "the same mark as Codex's");
+        assert_eq!(mark("codex-account"), "codex");
+        assert_eq!(mark("antigravity"), "antigravity");
+        assert_eq!(mark("grok"), "grok");
+        assert_eq!((mark("mixed"), mark("local")), ("", ""));
+        // An old line has no mark, and reads as one.
+        let old: Record = serde_json::from_str(r#"{"day":3,"provider":"x","provider_name":"Sales","model":"opus"}"#)
+            .expect("an old record");
+        assert!(old.provider_mark.is_empty());
     }
 
     #[test]

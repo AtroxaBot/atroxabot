@@ -147,6 +147,11 @@ fn snapshots() {
         );
         let mut view = StatsView::default();
         view.loaded(ledger([&stats.agents[0].id, &stats.agents[1].id]));
+        let mut further = shell();
+        let mut down = StatsView::default();
+        down.loaded(ledger([&further.agents[0].id, &further.agents[1].id]));
+        down.scroll_down(900.0);
+        further.modal = Some(Modal::Stats(Box::new(down)));
         stats.modal = Some(Modal::Stats(Box::new(view)));
         let mut loading = shell();
         loading.modal = Some(Modal::Stats(Box::default()));
@@ -252,6 +257,59 @@ fn snapshots() {
             delegating
         };
         let (delegating, inside) = (delegate(None), delegate(Some("a1")));
+        // A helper sent to the background in an earlier turn, still at work after the user wrote again and
+        // the agent only sent it a message: the side panel lists it, and its card says it works.
+        let helping = {
+            let mut helping = panel();
+            let session = helping.current.clone().unwrap_or_default();
+            let call = |id: &str, name: &str, input: serde_json::Value| {
+                AgentEvent::ToolCall(ToolUse {
+                    id: id.into(),
+                    name: name.into(),
+                    input: input.to_string(),
+                    ..ToolUse::default()
+                })
+            };
+            let result = |id: &str, output: &str| AgentEvent::ToolResult {
+                id: id.into(),
+                output: output.into(),
+                is_error: false,
+            };
+            helping.send("Build the billing page in the client panel", false, Vec::new(), &mut Vec::new());
+            let helper = serde_json::json!({ "subagent_type": "general-purpose", "description": "Billing helper",
+                "prompt": "Build the billing page in apps/my.", "run_in_background": true });
+            for event in [
+                AgentEvent::Text("I'll give this to a helper, so we can go on meanwhile.".into()),
+                call("a1", "Agent", helper),
+                result("a1", "Async agent launched successfully.\nagentId: a43531521f07132f1"),
+                AgentEvent::Text("The Billing helper is working on it in the background.".into()),
+                AgentEvent::TurnEnded { problem: None },
+            ] {
+                helping.agent_event(&session, event, &mut Vec::new());
+            }
+            helping.send("Those vertical lines in the bar: can we be more clever?", false, Vec::new(), &mut Vec::new());
+            let message = serde_json::json!({ "to": "a43531521f07132f1", "summary": "Add shell bar tweak to billing build",
+                "message": "One extra change for your build: remove the hairline before the person." });
+            for event in [
+                AgentEvent::Text(
+                    "The Billing helper is working in the client panel right now, so I'll give it this change too."
+                        .into(),
+                ),
+                call("m1", "SendMessage", message),
+                result("m1", "{\"success\":true,\"message\":\"Message queued for delivery to a43531521f07132f1\"}"),
+                AgentEvent::Text("I've passed this to the Billing helper.".into()),
+                AgentEvent::TurnEnded { problem: None },
+                AgentEvent::Activity { id: "a1".into(), text: "Editing CustomerForm.tsx · 40 tool calls".into() },
+                AgentEvent::Subagents(vec!["a1".into()]),
+                AgentEvent::Background { id: "b1".into(), what: "pnpm test".into(), ended: false },
+            ] {
+                helping.agent_event(&session, event, &mut Vec::new());
+            }
+            if let Some(thread) = helping.threads.get_mut(&session) {
+                thread.live = true;
+            }
+            helping
+        };
         // Claude Code was asked where the plan stands (Fable's week came along), then answered in a new way.
         let mut changed = delegate(None);
         let week = |name: &str, used: f64, label: &str| LimitWindow {
@@ -790,6 +848,7 @@ fn snapshots() {
             ("spotlight", spotlight),
             ("spotlight-typed", searching),
             ("stats", stats),
+            ("stats-providers", further),
             ("stats-loading", loading),
             ("panel", panel()),
             ("panel-no-git", plain),
@@ -797,6 +856,7 @@ fn snapshots() {
             ("panel-pull-draft", on_pull(PullState::Draft)),
             ("panel-pull-merged", on_pull(PullState::Merged)),
             ("subagents", delegating),
+            ("subagents-earlier", helping),
             ("plan-changed", changed),
             ("subagent-open", inside),
             ("question", asked),
@@ -936,6 +996,7 @@ fn ledger(agents: [&str; 2]) -> Ledger {
             records.push(Record {
                 provider: if (seed + turn) % 4 == 3 { "or" } else { "claude-agent" }.into(),
                 provider_name: String::new(),
+                provider_mark: String::new(),
                 day: today - back,
                 agent: agents[usize::from((seed + turn) % 3 == 0)].into(),
                 session: format!("s{}", back / 3 + turn),
@@ -954,6 +1015,27 @@ fn ledger(agents: [&str; 2]) -> Ledger {
                 part: false,
             });
         }
+    }
+    // Accounts since removed: one recorded before marks were kept, known by its models, and one with its mark.
+    for (provider, name, mark, model, input) in [
+        ("gone-sales", "Sales", "", "claude-opus-5-5", 2_400_000),
+        ("gone-codex", "Office Codex", "codex", "gpt-5.5-codex", 900_000),
+    ] {
+        records.push(Record {
+            provider: provider.into(),
+            provider_name: name.into(),
+            provider_mark: mark.into(),
+            day: today - 3,
+            agent: agents[0].into(),
+            session: "gone".into(),
+            model: model.into(),
+            input,
+            output: input / 40,
+            cached: input * 9 / 10,
+            cost: input as f64 * 2.5e-6,
+            tools: vec![("Bash".into(), false)],
+            ..Record::default()
+        });
     }
     Ledger { records }
 }

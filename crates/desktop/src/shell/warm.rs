@@ -264,12 +264,14 @@ mod tests {
 
     #[test]
     fn one_at_work_or_running_something_is_not_closed() {
-        let (mut shell, sessions, mut actions) = answered(3);
-        let (busy, watching, open) = (&sessions[0], &sessions[1], &sessions[2]);
+        let (mut shell, sessions, mut actions) = answered(4);
+        let (busy, watching, open, helped) = (&sessions[0], &sessions[1], &sessions[2], &sessions[3]);
         shell.open_session(busy, &mut actions);
         shell.send("Go on", false, Vec::new(), &mut actions);
         let watch = AgentEvent::Background { id: "b1".into(), what: "Watch the build".into(), ended: false };
         shell.agent_event(watching, watch, &mut actions);
+        // A subagent goes on after the turn that started it, whatever turn came after.
+        shell.agent_event(helped, AgentEvent::Subagents(vec!["a1".into()]), &mut actions);
         shell.open_session(open, &mut actions);
         actions.clear();
         shell.rest(10 * KEEP, &mut actions);
@@ -281,13 +283,14 @@ mod tests {
             AgentEvent::Background { id: "b1".into(), what: String::new(), ended: true },
             &mut actions,
         );
-        for session in [busy, watching] {
+        shell.agent_event(helped, AgentEvent::Subagents(Vec::new()), &mut actions);
+        for session in [busy, watching, helped] {
             shell.threads.get_mut(session).expect("open").session.updated = 10 * KEEP;
         }
         shell.rest(10 * KEEP + 1, &mut actions);
         assert!(closed(&actions).is_empty());
         shell.rest(11 * KEEP, &mut actions);
-        assert_eq!(closed(&actions).len(), 2);
+        assert_eq!(closed(&actions).len(), 3);
     }
 
     #[test]

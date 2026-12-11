@@ -136,6 +136,19 @@ pub(super) fn autonomy_glyph(level: Autonomy) -> char {
 /// What a provider's own picture is filed under in the user's `icons`
 /// folder: `claude`, `anthropic`, or the name in an API's address
 /// (`openrouter` of `openrouter.ai`).
+/// The kind of provider whose mark is filed under `key` (what [`icon_key`]
+/// gives): an API's where it is no account's.
+pub(super) fn kind_of_mark(key: &str) -> ConnectionKind {
+    match key {
+        "claude" => ConnectionKind::ClaudeAgent,
+        "codex" => ConnectionKind::Codex,
+        "antigravity" => ConnectionKind::Antigravity,
+        "grok" => ConnectionKind::Grok,
+        "anthropic" => ConnectionKind::ClaudeApi,
+        _ => ConnectionKind::OpenAi,
+    }
+}
+
 pub(super) fn icon_key(connection: &Connection) -> String {
     match connection.kind {
         ConnectionKind::ClaudeAgent => "claude".to_owned(),
@@ -274,23 +287,35 @@ impl Shell {
         size: f32,
         ink: Color,
     ) {
+        self.mark_of(p, (&icon_key(connection), connection.kind), center, size, ink);
+    }
+
+    /// [`Shell::provider_mark`] for a provider known only by the key its
+    /// mark is filed under (`claude`, `codex`, an API's host name) and
+    /// its kind: one that was removed, as its usage records keep it.
+    pub(super) fn mark_of(
+        &self,
+        p: &mut Painter,
+        (key, kind): (&str, ConnectionKind),
+        center: (f32, f32),
+        size: f32,
+        ink: Color,
+    ) {
         let rect = Rect::new(center.0 - size * 0.5, center.1 - size * 0.5, size, size);
-        let pictured = self
-            .icons
-            .get(&icon_key(connection))
-            .is_some_and(|path| matches!(p.image(path, rect, size * 0.22), Lookup::Ready(_)));
+        let pictured =
+            self.icons.get(key).is_some_and(|path| matches!(p.image(path, rect, size * 0.22), Lookup::Ready(_)));
         if pictured {
             return;
         }
         // Its platform's own picture, as faint as the ink it stands among.
-        if let Some(picture) = Picture::named(&icon_key(connection)) {
+        if let Some(picture) = Picture::named(key) {
             p.mark(picture, center, size, ink[3]);
             return;
         }
-        let ink = Self::provider_tint(connection).unwrap_or(ink);
-        match Logo::named(&icon_key(connection)) {
+        let ink = theme::provider_color(key).unwrap_or(ink);
+        match Logo::named(key) {
             Some(logo) => p.logo(logo, center, size, ink),
-            None => icon::draw(p, Self::provider_glyph(connection), center, size - 1.0, ink),
+            None => icon::draw(p, Self::preset_glyph(kind, key), center, size - 1.0, ink),
         }
     }
 

@@ -183,7 +183,27 @@ fn at_work(call: &ToolUse) -> bool {
     !ended && (call.output.is_none() || !call.activity.is_empty())
 }
 
-/// A subagent of the turn, as the side panel lists it.
+/// A subagent its Claude Code says is at work outside a turn's wait (sent to
+/// the background, or taken up again by a message to it), from whichever
+/// turn started it. It goes with the process: nothing of it is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Working {
+    /// The id of the call that started it.
+    pub id: String,
+    /// What it is listed as, read from its call once; empty when the call was not found.
+    pub label: String,
+}
+
+/// The call `id` among `blocks`, those of subagents included, the latest first.
+fn find_call<'a>(blocks: &'a [Block], id: &str) -> Option<&'a ToolUse> {
+    blocks.iter().rev().find_map(|block| match block {
+        Block::Tool(call) if call.id == id => Some(call),
+        Block::Tool(call) => find_call(&call.sub, id),
+        _ => None,
+    })
+}
+
+/// A subagent of the turn, or one still at work from an earlier turn, as the side panel lists it.
 pub(super) struct Subagent {
     /// The id of the call that started it.
     pub id: String,
@@ -412,6 +432,12 @@ pub(super) struct Thread {
     /// What its Claude Code runs in the background, oldest first: while
     /// there is any, the process is not closed by itself (`mod.rs`).
     pub background: Vec<Background>,
+    /// The subagents its process says are at work outside a turn's wait,
+    /// oldest first; `None` while the process has not said (it is none of
+    /// Claude Code's, or it has not run a turn), when what its subagents'
+    /// calls say is all there is to go by. While there is any, the process
+    /// is not closed by itself.
+    pub working: Option<Vec<Working>>,
     /// The commands and skills its agent's process offers in the session's
     /// folder (its project's own among them), each a name and a line on
     /// it; `None` until a process of it has said.
@@ -474,6 +500,7 @@ impl Thread {
             resume: None,
             tries: 0,
             background: Vec::new(),
+            working: None,
             commands: None,
         }
     }
@@ -509,7 +536,48 @@ impl Thread {
     pub fn at_work(&self) -> bool {
         self.busy
             || !self.background.is_empty()
-            || (self.live && turn_agents(&self.session.entries, None).into_iter().any(at_work))
+            || match &self.working {
+                Some(working) => !working.is_empty(),
+                None => self.live && turn_agents(&self.session.entries, None).into_iter().any(at_work),
+            }
+    }
+
+    /// Whether the subagent `call` started is at work. Where its process
+    /// says which subagents work outside a turn's wait, that and a turn's
+    /// own wait for its call decide, whichever turn started it, and nothing
+    /// a call kept from an earlier process does; elsewhere `otherwise`
+    /// (there is a turn or a process to work in) and what its call says.
+    fn running(&self, call: &ToolUse, otherwise: bool) -> bool {
+        match &self.working {
+            Some(working) => {
+                working.iter().any(|working| working.id == call.id)
+                    || (self.busy && call.output.is_none() && at_work(call))
+            }
+            None => otherwise && at_work(call),
+        }
+    }
+
+    /// The process said which subagents are at work outside a turn's wait:
+    /// `ids`, by the call that started each. One it names for the first
+    /// time is looked up once, for what it is listed as (again while its
+    /// call is not found: the messages may still be being read).
+    pub fn subagents_at_work(&mut self, ids: Vec<String>) {
+        let known = self.working.take().unwrap_or_default();
+        let working = ids
+            .into_iter()
+            .map(|id| {
+                if let Some(known) = known.iter().find(|known| known.id == id && !known.label.is_empty()) {
+                    return known.clone();
+                }
+                let call = self.session.entries.iter().rev().find_map(|entry| match entry {
+                    Entry::Reply(reply) => find_call(&reply.blocks, &id),
+                    _ => None,
+                });
+                let label = call.map(|call| self.brief(call).label().to_owned()).unwrap_or_default();
+                Working { id, label }
+            })
+            .collect();
+        self.working = Some(working);
     }
 
     /// A turn starts: the view follows it.
@@ -615,10 +683,23 @@ impl Thread {
     /// the session to be saved.
     pub fn background_lost(&mut self) -> bool {
         let lost = std::mem::take(&mut self.background);
+        let agents = self.working.take().unwrap_or_default();
         if self.busy {
             return false;
         }
         self.touch();
+        for agent in &agents {
+            // Its card says how it ended, not what it was doing then.
+            if let Some(call) = self.session.find_tool(&agent.id) {
+                "Stopped with the agent's process".clone_into(&mut call.activity);
+            }
+            let text = if agent.label.is_empty() {
+                "A subagent was stopped with the agent's process".to_owned()
+            } else {
+                format!("A subagent was stopped with the agent's process: {}", agent.label)
+            };
+            self.session.entries.push(Entry::Note { text });
+        }
         for task in &lost {
             let text = if task.what.is_empty() {
                 "A background task was stopped with the agent's process".to_owned()
@@ -627,7 +708,7 @@ impl Thread {
             };
             self.session.entries.push(Entry::Note { text });
         }
-        !lost.is_empty()
+        !lost.is_empty() || !agents.is_empty()
     }
 
     /// Opens the reasoning or tool row at (entry, block), as a click would.
@@ -1006,18 +1087,31 @@ impl Thread {
     }
 
     /// The subagents of the turn (the open one's, or the latest), in the
-    /// order they were started, for the side panel's list.
+    /// order they were started, for the side panel's list; before them, those
+    /// of earlier turns still at work (sent to the background, or taken up
+    /// again by a message to them), which go on whichever turn is shown.
     pub fn subagents(&self) -> Vec<Subagent> {
         let calls = turn_agents(&self.session.entries, self.sub.as_deref());
-        let listed = |call: &ToolUse| Subagent {
+        let open = |id: &str| self.sub.as_deref() == Some(id);
+        let earlier = self.working.iter().flatten().filter(|working| !calls.iter().any(|call| call.id == working.id));
+        let mut listed: Vec<Subagent> = earlier
+            .map(|working| Subagent {
+                id: working.id.clone(),
+                label: if working.label.is_empty() { "A subagent".to_owned() } else { working.label.clone() },
+                running: true,
+                failed: false,
+                open: open(&working.id),
+            })
+            .collect();
+        listed.extend(calls.into_iter().map(|call| Subagent {
             id: call.id.clone(),
             label: self.brief(call).label().to_owned(),
             // One sent to the background goes on after the turn, for as long as its process does.
-            running: (self.busy || self.live) && at_work(call),
+            running: self.running(call, self.busy || self.live),
             failed: call.is_error,
-            open: self.sub.as_deref() == Some(call.id.as_str()),
-        };
-        calls.into_iter().map(listed).collect()
+            open: open(&call.id),
+        }));
+        listed
     }
 
     /// The bar over an open subagent: the way back to the conversation,
@@ -1037,7 +1131,7 @@ impl Thread {
         icon::draw(p, icon::CHEVRON_LEFT, (chip.x + 14.0, chip.y + 14.0), 14.0, ink);
         p.text(&back, chip.x + 26.0, chip.y + (chip.h - back.height()) * 0.5, ink);
         let mark = (chip.right() + 19.0, chip.y + 14.0);
-        agent_mark(p, ui, mark, (self.busy && at_work(call), call.is_error), t.text_muted);
+        agent_mark(p, ui, mark, (self.running(call, self.busy), call.is_error), t.text_muted);
         let mut label = p.layout(self.brief(call).label(), theme::SMALL, None);
         label.truncate(p.fonts, (x + width + 16.0 - mark.0 - 11.0).max(0.0));
         p.text(&label, mark.0 + 11.0, chip.y + (chip.h - label.height()) * 0.5, t.text);
@@ -1091,7 +1185,7 @@ impl Thread {
         if !brief.trim().is_empty() {
             y = self.draw_prompt(p, ui, ((base, BRIEF_KEY), &brief, &[]), (x, y, width));
         }
-        let live = self.busy && at_work(call);
+        let live = self.running(call, self.busy);
         y = self.draw_blocks(p, ui, (base, &call.sub, live), (x, y, width), agent, actions);
         if live && call.sub.is_empty() {
             y = self.draw_working(p, ui, (x, y), agent.1);
@@ -1576,7 +1670,7 @@ impl Thread {
         let mut about = p.layout(&brief.description, theme::SMALL, None);
         about.truncate(p.fonts, (card.w - name_w - 104.0).max(0.0));
         p.text(&about, card.x + 44.0 + name_w + 10.0, card.y + 9.0, t.text_muted);
-        let running = live && at_work(call);
+        let running = self.running(call, live);
         let doing = match (call.activity.as_str(), running, &call.output) {
             ("", true, _) => "Working…",
             ("", false, Some(_)) => "Done",
@@ -1812,7 +1906,7 @@ fn tool_icon(name: &str) -> char {
         icon::SEARCH
     } else if has(&["read", "file"]) {
         icon::FILE
-    } else if has(&["task", "agent"]) {
+    } else if has(&["task", "agent", "sendmessage"]) {
         icon::BOT
     } else {
         icon::WRENCH
@@ -1914,6 +2008,85 @@ mod tests {
         thread.busy = false;
         assert!(thread.subagents().iter().all(|agent| !agent.running));
         assert!(Thread::new(Session::new("a")).subagents().is_empty());
+    }
+
+    #[test]
+    fn a_subagent_of_an_earlier_turn_still_at_work_is_listed_and_kept() {
+        let reply = |blocks: Vec<Block>| Entry::from(Reply { blocks, ..Reply::default() });
+        let call = |id: &str, name: &str, input: Value, output: &str, activity: &str| {
+            Block::Tool(ToolUse {
+                id: id.into(),
+                name: name.into(),
+                input: input.to_string(),
+                output: Some(output.into()),
+                activity: activity.into(),
+                ..ToolUse::default()
+            })
+        };
+        let mut thread = Thread::new(Session::new("a"));
+        // A session saved by an earlier process: a helper it lost says it was working, and is not.
+        thread.session.prompt("before", "");
+        let stale = serde_json::json!({ "description": "Old helper", "run_in_background": true });
+        thread.session.entries.push(reply(vec![call(
+            "old",
+            "Agent",
+            stale,
+            "Async agent launched",
+            "Editing · 3 tool calls",
+        )]));
+        thread.session.prompt("build billing", "");
+        let helper = serde_json::json!({ "description": "Billing helper", "run_in_background": true });
+        thread.session.entries.push(reply(vec![call(
+            "helper",
+            "Agent",
+            helper,
+            "Async agent launched",
+            "Editing CustomerForm.tsx · 40 tool calls",
+        )]));
+        thread.live = true;
+        thread.subagents_at_work(vec!["helper".into()]);
+        let listed = |thread: &Thread| -> Vec<(String, bool)> {
+            thread.subagents().into_iter().map(|agent| (agent.label, agent.running)).collect()
+        };
+        assert_eq!(listed(&thread), [("Billing helper".to_owned(), true)]);
+        assert!(thread.at_work());
+        // The user writes again and the agent only sends the helper a message: it is still listed, and at work.
+        thread.session.prompt("tweak the bar", "");
+        let message =
+            serde_json::json!({ "to": "a43531521f07132f1", "summary": "Add shell bar tweak to billing build" });
+        thread.session.entries.push(reply(vec![call("send", "SendMessage", message, "{\"success\":true}", "")]));
+        assert_eq!(listed(&thread), [("Billing helper".to_owned(), true)], "listed across turns");
+        assert!(thread.at_work(), "its process is not closed by itself");
+        // Opened from the list, it is the one shown; its own turn is listed with it.
+        thread.open_agent(Some("helper".into()));
+        let open: Vec<bool> = thread.subagents().iter().map(|agent| agent.open).collect();
+        assert_eq!(open, [true]);
+        thread.open_agent(None);
+        // Its card in the earlier turn knows it works; the stale one does not, though its process is up.
+        let card = |thread: &Thread, at: usize| match &thread.session.entries[at] {
+            Entry::Reply(reply) => match &reply.blocks[0] {
+                Block::Tool(call) => thread.running(call, false),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+        assert!(card(&thread, 3));
+        assert!(!card(&thread, 1), "what a lost process left says nothing of this one");
+        // It ends: nothing is at work any more.
+        thread.subagents_at_work(Vec::new());
+        assert!(listed(&thread).is_empty());
+        assert!(!thread.at_work());
+        // Its process goes while it works: the conversation says so, and its card how it ended.
+        thread.subagents_at_work(vec!["helper".into()]);
+        assert!(thread.background_lost());
+        assert!(thread.working.is_none() && !thread.at_work());
+        let Some(Entry::Note { text }) = thread.session.entries.last() else { panic!("no note") };
+        assert_eq!(text, "A subagent was stopped with the agent's process: Billing helper");
+        let Some(stopped) = thread.session.find_tool("helper") else { panic!("no call") };
+        assert!(!at_work(stopped));
+        // A process that never said goes by what calls say, as before: only a turn's own are listed.
+        thread.live = true;
+        assert_eq!(listed(&thread), Vec::<(String, bool)>::new());
     }
 
     #[test]

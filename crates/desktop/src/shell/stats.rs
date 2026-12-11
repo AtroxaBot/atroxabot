@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use atroxabot_core::stats::{Ledger, Summary, Tally, civil, day_of, weekday};
 use atroxabot_core::unix_now;
 
+use super::menu::kind_of_mark;
 use super::panel::limit_bars;
 use super::widgets::{Scroll, chip, field_label, modal};
 use super::{Account, Shell, ago, compact, money};
@@ -138,6 +139,12 @@ fn days(count: u64) -> String {
 }
 
 impl StatsView {
+    /// Scrolls the view `by` down at once, for a snapshot of what is under the first screen.
+    #[cfg(test)]
+    pub fn scroll_down(&mut self, by: f32) {
+        self.scroll.shift(by);
+    }
+
     /// The first day of the chosen period.
     fn from(range: Range, today: u64) -> u64 {
         range.days().map_or(0, |days| (today + 1).saturating_sub(days))
@@ -540,22 +547,29 @@ fn breakdown(p: &mut Painter, shell: &Shell, summary: &Summary, (x, y, w): (f32,
     field_label(p, icon::PLUG, "PROVIDERS", x, y);
     field_label(p, icon::SPARKLES, "MODELS", right, y);
     let top = y + 30.0;
-    let most = summary.providers.first().map_or(1, |(_, _, tally)| tally.tokens().max(1)) as f32;
-    for (index, (id, name, tally)) in summary.providers.iter().take(MOST_ROWS).enumerate() {
-        let row = top + index as f32 * pitch;
+    let most = summary.providers.first().map_or(1, |provider| provider.tally.tokens().max(1)) as f32;
+    for (index, provider) in summary.providers.iter().take(MOST_ROWS).enumerate() {
+        let (row, tally) = (top + index as f32 * pitch, &provider.tally);
         let share = tally.tokens() as f32 / most;
         // A provider that still exists wears its mark and its name of today.
-        if let Some(connection) = shell.config.connection(id) {
+        if let Some(connection) = shell.config.connection(&provider.id) {
             shell.provider_mark(p, &connection, (x + 8.0, row + 9.0), 15.0, t.text_muted);
             let said = (connection.name.as_str(), used(tally), about(tally));
             share_row(p, (x + 26.0, row, half - 26.0), (said.0, &said.1, &said.2), (share, ink));
-        } else {
-            let known = match (id.is_empty(), name.is_empty()) {
-                (true, _) => "Not recorded then",
-                (false, true) => "A provider since removed",
-                (false, false) => name,
-            };
+            continue;
+        }
+        let known = match (provider.id.is_empty(), provider.name.is_empty()) {
+            (true, _) => "Not recorded then",
+            (false, true) => "A provider since removed",
+            (false, false) => provider.name.as_str(),
+        };
+        // One since removed wears the mark it had, as its records keep or its models tell.
+        if provider.id.is_empty() || provider.mark.is_empty() {
             share_row(p, (x, row, half), (known, &used(tally), &about(tally)), (share, ink));
+        } else {
+            let mark = (provider.mark.as_str(), kind_of_mark(&provider.mark));
+            shell.mark_of(p, mark, (x + 8.0, row + 9.0), 15.0, t.text_muted);
+            share_row(p, (x + 26.0, row, half - 26.0), (known, &used(tally), &about(tally)), (share, ink));
         }
     }
     let most = summary.models.first().map_or(1, |(_, tally)| tally.tokens().max(1)) as f32;

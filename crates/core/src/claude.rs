@@ -564,6 +564,12 @@ fn compact(count: u64) -> String {
     }
 }
 
+/// Whether a task of the kind `task_type` is a subagent: `local_agent`, a teammate, and whatever kind of
+/// agent Claude Code adds; not a command or a monitor.
+fn is_subagent(task_type: &str) -> bool {
+    task_type.contains("agent") || task_type.contains("teammate")
+}
+
 /// One line on a subagent: what it is doing, or how it ended and what that took.
 fn activity(task: &sdk::Task) -> String {
     let calls = if task.tool_uses == 1 { "1 tool call".to_owned() } else { format!("{} tool calls", task.tool_uses) };
@@ -674,6 +680,22 @@ struct Mapper {
     elicitations: Arc<Mutex<HashMap<String, Option<Form>>>>,
     /// Claude Code's id of each task, by its call; shared with [`ClaudeAgent::stop_task`].
     task_ids: Arc<Mutex<HashMap<String, String>>>,
+    /// The call that started each task, by Claude Code's id of it. A subagent taken up again (a message
+    /// to it) keeps its id, and its news may then name another call or none: it is still the first call's.
+    calls: HashMap<String, String>,
+    /// The calls a later run of a task was named under, each with the call that first started the task:
+    /// what that run says and does goes inside the first.
+    aliases: HashMap<String, String>,
+    /// The subagents at work by their own news, by call, oldest first: what is said of them until Claude
+    /// Code lists what runs in the background (binaries before that list never do).
+    started: Vec<String>,
+    /// What Claude Code last listed as running in the background, once it has: the level that says which
+    /// subagents are at work, which a missed end cannot leave standing.
+    level: Option<Vec<sdk::BackgroundTask>>,
+    /// The commands and monitors the app was told run in the background, by call.
+    commands: HashSet<String>,
+    /// The subagents the app was last told are at work.
+    said: Option<Vec<String>>,
 }
 
 impl Mapper {
@@ -716,8 +738,79 @@ impl Mapper {
         }
     }
 
-    fn map(&mut self, event: sdk::Event) -> Vec<AgentEvent> {
+    /// The subagents at work outside a turn's wait, by the call that started each, oldest first: those
+    /// Claude Code lists as running in the background once it has listed them, else those whose news
+    /// said they started and not yet that they ended.
+    fn working(&self) -> Vec<String> {
+        let Some(level) = &self.level else { return self.started.clone() };
+        let mut working: Vec<String> = Vec::new();
+        for task in level.iter().filter(|task| !task.ambient && is_subagent(&task.task_type)) {
+            // One whose start was not told yet joins with its news, which says the call.
+            if let Some(call) = self.calls.get(&task.task_id)
+                && !working.contains(call)
+            {
+                working.push(call.clone());
+            }
+        }
+        working
+    }
+
+    /// Tells the app which subagents are at work, when that changed (or `always`).
+    fn tell_working(&mut self, always: bool, out: &mut Vec<AgentEvent>) {
+        let working = self.working();
+        if always || self.said.as_ref() != Some(&working) {
+            self.said = Some(working.clone());
+            out.push(AgentEvent::Subagents(working));
+        }
+    }
+
+    /// Claude Code listed what runs in the background now. A command that left the list ended, whether
+    /// or not its own news said so (a stop may say nothing else).
+    fn background_level(&mut self, tasks: Vec<sdk::BackgroundTask>, out: &mut Vec<AgentEvent>) {
+        if let Some(before) = &self.level {
+            let gone: Vec<String> = before
+                .iter()
+                .filter(|was| !tasks.iter().any(|task| task.task_id == was.task_id))
+                .filter_map(|was| self.calls.get(&was.task_id))
+                .filter(|call| self.commands.contains(*call))
+                .cloned()
+                .collect();
+            for call in gone {
+                self.commands.remove(&call);
+                self.tasks.remove(&call);
+                self.owned.remove(&call);
+                if let Ok(mut ids) = self.task_ids.lock() {
+                    ids.remove(&call);
+                }
+                out.push(AgentEvent::Background { id: call, what: String::new(), ended: true });
+            }
+        }
+        self.level = Some(tasks);
+        self.tell_working(false, out);
+    }
+
+    /// The call a message of a subagent says it belongs to, as the app knows that subagent: a later run
+    /// of it, named under another call, is still the first call's.
+    fn unalias(&self, event: &mut sdk::Event) {
+        let (sdk::Event::TextDelta { parent_tool_use_id: parent, .. }
+        | sdk::Event::ThinkingDelta { parent_tool_use_id: parent, .. }
+        | sdk::Event::MessageStart { parent_tool_use_id: parent }
+        | sdk::Event::ThinkingStarted { parent_tool_use_id: parent }
+        | sdk::Event::Assistant { parent_tool_use_id: parent, .. }
+        | sdk::Event::User { parent_tool_use_id: parent, .. }) = event
+        else {
+            return;
+        };
+        if let Some(first) = parent.as_deref().and_then(|parent| self.aliases.get(parent)) {
+            *parent = Some(first.clone());
+        }
+    }
+
+    fn map(&mut self, mut event: sdk::Event) -> Vec<AgentEvent> {
         let mut out = Vec::new();
+        if !self.aliases.is_empty() {
+            self.unalias(&mut event);
+        }
         // What the model writes ends its "Thinking…".
         if self.thinking
             && matches!(
@@ -736,6 +829,8 @@ impl Mapper {
                 let failed = init.plugin_errors();
                 out.push(AgentEvent::Remote(init.session_id));
                 out.extend(failed.into_iter().map(|(plugin, why)| AgentEvent::Warning(plugin_failed(&plugin, &why))));
+                // Said at each turn's start: the app knows from it that this process says which subagents work.
+                self.tell_working(true, &mut out);
             }
             // Claude Code says it runs a turn, at its very start, its own turns included.
             sdk::Event::SessionState(state) if state == "running" => out.push(AgentEvent::Working),
@@ -818,7 +913,22 @@ impl Mapper {
                     out.push(AgentEvent::Sub { parent: parent.clone(), event: Box::new(event) });
                 }
             }
-            sdk::Event::Task(mut task) if !task.tool_use_id.is_empty() => {
+            sdk::Event::BackgroundTasks(tasks) => self.background_level(tasks, &mut out),
+            sdk::Event::Task(mut task) if !task.tool_use_id.is_empty() || self.calls.contains_key(&task.task_id) => {
+                // A task is the call that first started it: a later run may name another call, or none.
+                match self.calls.get(&task.task_id) {
+                    Some(first) if *first != task.tool_use_id => {
+                        if !task.tool_use_id.is_empty() {
+                            self.aliases.insert(task.tool_use_id.clone(), first.clone());
+                        }
+                        task.tool_use_id.clone_from(first);
+                    }
+                    Some(_) => {}
+                    None if task.task_id.is_empty() => {}
+                    None => {
+                        self.calls.insert(task.task_id.clone(), task.tool_use_id.clone());
+                    }
+                }
                 // A command's description may be the whole script it runs.
                 task.description = headline(&task.description);
                 if let Ok(mut ids) = self.task_ids.lock() {
@@ -831,8 +941,7 @@ impl Mapper {
                     }
                 }
                 // A task of a subagent's kind is one, whatever its call is named.
-                let kind = task.task_type.as_str();
-                if kind.contains("agent") || kind.contains("teammate") {
+                if is_subagent(&task.task_type) {
                     self.agents.insert(task.tool_use_id.clone());
                 }
                 if task.state == sdk::TaskState::Started && !task.description.is_empty() {
@@ -849,11 +958,25 @@ impl Mapper {
                 if let Some(note) = self.woken_by(&task).filter(|_| !owned) {
                     out.push(AgentEvent::Note(note));
                 }
+                let at_work = matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running);
                 if self.agents.contains(&task.tool_use_id) {
+                    let call = task.tool_use_id.clone();
                     out.push(AgentEvent::Activity { text: activity(&task), id: task.tool_use_id });
+                    if !at_work {
+                        self.started.retain(|started| *started != call);
+                    } else if !self.started.contains(&call) {
+                        self.started.push(call);
+                    }
+                    // Its start may be what names the call of a subagent Claude Code listed already.
+                    self.tell_working(false, &mut out);
                 } else if task.state != sdk::TaskState::Running {
                     // A command or a monitor: the app lists it while it runs.
                     let ended = task.state != sdk::TaskState::Started;
+                    if ended {
+                        self.commands.remove(&task.tool_use_id);
+                    } else {
+                        self.commands.insert(task.tool_use_id.clone());
+                    }
                     let what = if ended { String::new() } else { task.description };
                     out.push(AgentEvent::Background { id: task.tool_use_id, what, ended });
                 }
@@ -1309,6 +1432,125 @@ mod tests {
     }
 
     #[test]
+    fn subagents_at_work_follow_claude_codes_list_across_turns() {
+        let mut mapper = Mapper::default();
+        let news = |call: &str, task_id: &str, kind: &str, state| {
+            sdk::Event::Task(sdk::Task {
+                tool_use_id: call.into(),
+                task_id: task_id.into(),
+                state,
+                description: "Billing helper".into(),
+                task_type: kind.into(),
+                ..sdk::Task::default()
+            })
+        };
+        let level = |ids: &[(&str, &str)]| {
+            sdk::Event::BackgroundTasks(
+                ids.iter()
+                    .map(|(task_id, kind)| sdk::BackgroundTask {
+                        task_id: (*task_id).into(),
+                        task_type: (*kind).into(),
+                        description: String::new(),
+                        ambient: false,
+                    })
+                    .collect(),
+            )
+        };
+        let working = |out: &[AgentEvent]| {
+            out.iter().rev().find_map(|event| match event {
+                AgentEvent::Subagents(ids) => Some(ids.clone()),
+                _ => None,
+            })
+        };
+        // Before Claude Code lists anything, a subagent's own news says it works, and its end that it no longer does.
+        let out = mapper.map(news("toolu_a", "a1", "local_agent", sdk::TaskState::Started));
+        assert_eq!(working(&out), Some(vec!["toolu_a".to_owned()]));
+        assert_eq!(working(&mapper.map(news("toolu_a", "a1", "", sdk::TaskState::Running))), None, "no change");
+        // The list is told at each turn's start, so the app knows this process says it.
+        let init = mapper.map(sdk::Event::Init(sdk::Init {
+            session_id: "s".into(),
+            model: String::new(),
+            cwd: String::new(),
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            permission_mode: String::new(),
+            api_key_source: String::new(),
+            claude_code_version: String::new(),
+            raw: Value::Null,
+        }));
+        assert_eq!(working(&init), Some(vec!["toolu_a".to_owned()]));
+        // Once Claude Code lists what runs in the background, the list decides: a missed end leaves nothing standing.
+        assert_eq!(working(&mapper.map(level(&[("a1", "local_agent")]))), None, "the same");
+        assert_eq!(working(&mapper.map(level(&[]))), Some(Vec::new()));
+        // A subagent listed before its start is told joins with its start, which names its call.
+        assert_eq!(working(&mapper.map(level(&[("a2", "local_agent"), ("b1", "local_bash")]))), None);
+        let out = mapper.map(news("toolu_b", "a2", "local_agent", sdk::TaskState::Started));
+        assert_eq!(working(&out), Some(vec!["toolu_b".to_owned()]));
+        // It ends, and a message to it takes it up again: the later run names the message's call, or none,
+        // and is still the first call's, whose card it goes into.
+        mapper.map(news("toolu_b", "a2", "", sdk::TaskState::Completed));
+        assert_eq!(working(&mapper.map(level(&[]))), Some(Vec::new()));
+        let resumed = mapper.map(news("toolu_send", "a2", "local_agent", sdk::TaskState::Started));
+        assert!(resumed.iter().any(|e| matches!(e, AgentEvent::Activity { id, .. } if id == "toolu_b")), "{resumed:?}");
+        assert_eq!(working(&mapper.map(level(&[("a2", "local_agent")]))), Some(vec!["toolu_b".to_owned()]));
+        let quiet = mapper.map(news("", "a2", "", sdk::TaskState::Running));
+        assert!(quiet.iter().any(|e| matches!(e, AgentEvent::Activity { id, .. } if id == "toolu_b")), "{quiet:?}");
+        let said = sdk::Event::TextDelta { text: "on it".into(), parent_tool_use_id: Some("toolu_send".into()) };
+        let out = mapper.map(said);
+        assert!(
+            matches!(&out[..], [AgentEvent::Sub { parent, .. }] if parent == "toolu_b"),
+            "what it says goes inside the first call: {out:?}"
+        );
+        // News of a task no call was ever named for has nowhere to go.
+        assert!(mapper.map(news("", "zz", "local_agent", sdk::TaskState::Started)).is_empty());
+        // Housekeeping is no work, and a command is listed apart.
+        let mut quiet = level(&[("a2", "local_agent"), ("b9", "local_bash")]);
+        if let sdk::Event::BackgroundTasks(tasks) = &mut quiet {
+            tasks.push(sdk::BackgroundTask {
+                task_id: "w".into(),
+                task_type: "local_agent".into(),
+                ambient: true,
+                ..sdk::BackgroundTask::default()
+            });
+        }
+        assert_eq!(working(&mapper.map(quiet)), None);
+    }
+
+    #[test]
+    fn a_command_that_leaves_claude_codes_list_has_ended() {
+        let mut mapper = Mapper::default();
+        let started = sdk::Event::Task(sdk::Task {
+            tool_use_id: "toolu_c".into(),
+            task_id: "b1".into(),
+            state: sdk::TaskState::Started,
+            description: "pnpm test".into(),
+            task_type: "local_bash".into(),
+            ..sdk::Task::default()
+        });
+        let listed = |ids: &[&str]| {
+            sdk::Event::BackgroundTasks(
+                ids.iter()
+                    .map(|id| sdk::BackgroundTask {
+                        task_id: (*id).into(),
+                        task_type: "local_bash".into(),
+                        ..sdk::BackgroundTask::default()
+                    })
+                    .collect(),
+            )
+        };
+        // Not listed yet (the order of the two is not promised): it is not taken for ended.
+        assert!(mapper.map(listed(&[])).iter().all(|e| !matches!(e, AgentEvent::Background { .. })));
+        let out = mapper.map(started);
+        assert_eq!(out, [AgentEvent::Background { id: "toolu_c".into(), what: "pnpm test".into(), ended: false }]);
+        mapper.map(listed(&["b1"]));
+        // Stopped with nothing but its leaving the list: it ended, once.
+        let ended = AgentEvent::Background { id: "toolu_c".into(), what: String::new(), ended: true };
+        assert!(mapper.map(listed(&[])).contains(&ended));
+        assert!(!mapper.map(listed(&[])).contains(&ended));
+        assert!(mapper.task_ids.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn plan_checks() {
         let w = |name: &str, used: f64| sdk::RateWindow {
             name: name.into(),
@@ -1501,9 +1743,13 @@ mod tests {
             tool_uses: 1,
             ..sdk::Task::default()
         };
+        // Its news says what it does, and that it is at work.
         assert_eq!(
             mapper.map(sdk::Event::Task(task.clone())),
-            [AgentEvent::Activity { id: "a1".into(), text: "Finding * · 1 tool call".into() }]
+            [
+                AgentEvent::Activity { id: "a1".into(), text: "Finding * · 1 tool call".into() },
+                AgentEvent::Subagents(vec!["a1".into()])
+            ]
         );
         let done = sdk::Task {
             state: sdk::TaskState::Completed,

@@ -296,9 +296,21 @@ pub fn risk(name: &str, input: &Value, workspace: &Workspace) -> Risk {
 #[must_use]
 pub fn summary(input: &Value) -> String {
     let field = |key: &str| input.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
-    let text = ["command", "path", "file_path", "url", "pattern", "text", "query", "subject", "description", "prompt"]
-        .iter()
-        .find_map(|key| field(key));
+    // A message to a subagent (Claude Code's `SendMessage`) says in its `summary` what the message is about.
+    let keys = [
+        "command",
+        "path",
+        "file_path",
+        "url",
+        "pattern",
+        "text",
+        "query",
+        "subject",
+        "description",
+        "prompt",
+        "summary",
+    ];
+    let text = keys.iter().find_map(|key| field(key));
     let line = text.unwrap_or_default().lines().next().unwrap_or_default();
     line.chars().take(160).collect()
 }
@@ -1794,6 +1806,8 @@ mod tests {
         assert_eq!(summary(&json!({ "command": "ls -la\nsecond" })), "ls -la");
         assert_eq!(summary(&json!({ "path": "src/a.rs", "content": "..." })), "src/a.rs");
         assert_eq!(summary(&json!({})), "");
+        let message = json!({ "to": "a4353", "summary": "Add the bar tweak", "message": "One extra change…" });
+        assert_eq!(summary(&message), "Add the bar tweak");
         let long = "é".repeat(OUTPUT_CHARS + 10);
         let cut = bounded(&long);
         assert!(cut.contains("[10 characters left out here]") && cut.chars().count() < long.chars().count() + 60);

@@ -377,11 +377,15 @@ page lists every worktree on disk, with what it holds and how much room it takes
   every question is answered; Tab moves between questions; Esc dismisses.
 - **Subagents.** An agent that delegates shows each subagent as a card in the conversation (what it is
   for, what it is doing, and what it took), and the side panel lists the turn's subagents under the tasks,
-  each with how it is doing. A click on either opens the subagent's own conversation in the session's
+  each with how it is doing; above them, on a Claude account, those of earlier turns still at work (a
+  helper sent to the background keeps working after you write again, and the agent may only send it a
+  message, whose row says what about), for as long as Claude Code lists them as running in the
+  background. A click on either opens the subagent's own conversation in the session's
   place (what it was asked, what it said and thought, and every tool it called), under a bar that leads
   back. Sending a message takes you back to the conversation too. On a Claude account a subagent at work
   can be stopped on its own: its row in the side panel shows a stop under the mouse; the turn and the
-  other subagents go on.
+  other subagents go on. A subagent taken up again by a message to it stays the same card: what it then
+  says and does goes on in it.
   An agent on an API starts its own with its `agent` tool. Each works on its brief in a conversation of
   its own with the agent's tools (it cannot ask you anything, keep a task list or start subagents), on the
   same system prompt and tool list, so the provider's cache serves them all. Several started in one reply
@@ -617,10 +621,10 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   - The tasks and subagents (see above), and the plan's limits (see *Plan limits*).
   - What Claude Code runs in the background (a command, a monitor), while it runs; its row shows a stop
     under the mouse. The session's Claude Code process stays up for it (and for a subagent still at
-    work) when you open another session (the sidebar shows a still dot by the session), so it can finish
-    and the agent can answer it. Should the process end anyway (it
+    work, whichever turn started it) when you open another session (the sidebar shows a still dot by the
+    session), so it can finish and the agent can answer it. Should the process end anyway (it
     stopped, or the session's next message goes with another account), a line in the conversation says
-    which task was stopped with it. What a subagent runs in the background is the subagent's: it shows in
+    which task or subagent was stopped with it, and that subagent's card says it was. What a subagent runs in the background is the subagent's: it shows in
     the subagent, not as lines in your conversation. Nothing of it outlives the app.
   - The git repository of the session's folder: the branch (a click switches it), how far it is from what
     it tracks, and the changed files with their added and removed lines (a click opens the diff).
@@ -639,7 +643,9 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   active days, streaks and the busiest day, over the last 7, 30 or 90 days, a year or all time; a year of
   days as a grid that is brighter the more was used (by tokens, cost or tool calls); the period day by
   day; where the tokens went (output, new input, written to and read from the cache); what each provider,
-  model, agent and tool used; and where each account's plan limits stand (kept between runs; opening the
+  model, agent and tool used (a provider since removed under the name and mark it had: logged after
+  version 0.1.18 as it was; before, as the models it answered with tell, a Claude model an account's and, where
+  the app's own tools were called, the API's); and where each account's plan limits stand (kept between runs; opening the
   statistics asks each signed-in account, as the side panel does). They are counted from a
   usage log of their own, so deleting a session does not lose what it used. Tokens are counted by
   request: a turn of an account counts every step it took and what its subagents used, each under the
@@ -769,7 +775,11 @@ nothing).
 As the official SDK does for a host that offers them, `initialize` tells Claude Code that the app stops
 tasks one at a time (`perTaskStopAffordance`: an interrupt then ends only the turn, and `stop_task` stops a
 subagent or a command) and wants what subagents write and think (`forwardSubagentText`, which only passes
-on what Claude Code already has; nothing more is asked of the model). An MCP server's `elicitation` is
+on what Claude Code already has; nothing more is asked of the model). Which subagents and commands run in
+the background is Claude Code's own list (`background_tasks_changed`, the level the SDK tells hosts to
+prefer over pairing starts and ends, so that a missed end leaves nothing shown as running); before a
+binary has sent it, and on binaries that never do, each task's start and end say it. A subagent taken up
+again keeps its `task_id`, by which its news and messages go to the call that first started it. An MCP server's `elicitation` is
 answered from the cards above. The app also follows what Claude Code reports by itself: a model that
 declined a request and the one that answered instead (`model_refusal_fallback`; when the session goes on
 with it, so does the session's model, and a line in the conversation says so), a request declined with no
@@ -1156,7 +1166,7 @@ Everything lives in `~/.atroxabot/`:
 | `sessions/<id>.json` | A session: its folder (and worktree, if any), the provider, model and effort it keeps, for an API session the system prompt it began with, what its account's engine has counted for it by model, and what was said and done in its latest turn (its replies as they arrived and the pictures its tools showed), with a count of the entries before those. |
 | `sessions/<id>.log` | The session's earlier entries, a line of JSON each, as many as its `.json` counts. A session with only one turn has none. |
 | `sessions/.index.json` | What the sidebar and an opening session need: titles, and each session's provider, model and effort. |
-| `usage.jsonl` | What every reply used (when, which agent and session, the provider its turn ran on, the model, its tokens, cost and tool calls), a line each; where the requests of a turn were counted by model, a line for each model. The statistics are counted from it; it is started once from the saved sessions and only added to after that. |
+| `usage.jsonl` | What every reply used (when, which agent and session, the provider its turn ran on with its name and mark then, the model, its tokens, cost and tool calls), a line each; where the requests of a turn were counted by model, a line for each model. The statistics are counted from it; it is started once from the saved sessions and only added to after that. |
 | `limits.json` | Each account's plan limits as last reported or checked, with the model a week of its own counts. |
 | `icons/` | Your own pictures of providers (see *Provider marks*). The app only reads it. |
 | `attachments/` | Pictures you pasted into a message, one PNG each. |
