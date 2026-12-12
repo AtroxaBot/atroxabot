@@ -85,12 +85,6 @@ pub(super) struct Resume {
     pub all_out: bool,
 }
 
-/// What the tray's row of a waiting session does when clicked.
-enum Pick {
-    Now,
-    Cancel,
-}
-
 impl Shell {
     /// What the settings say happens when a usage limit stops a turn.
     pub(super) fn out_of_limits(&self) -> OutOfLimits {
@@ -505,10 +499,9 @@ impl Shell {
         p.bordered(tray, t.surface, theme::RADIUS, 1.0, t.border);
         let mid = tray.y + tray.h * 0.5;
         icon::draw(p, icon::HISTORY, (tray.x + 18.0, mid), 13.0, t.text_faint);
-        let mut pick = None;
         let close = Rect::new(tray.right() - 34.0, mid - 13.0, 26.0, 26.0);
         if icon_button(p, ui, close, icon::X, true) {
-            pick = Some(Pick::Cancel);
+            self.cancel_resume(&session);
         }
         let now_label = p.layout("Continue now", theme::TINY, None);
         let button = Rect::new(close.x - now_label.width() - 16.0, mid - 12.0, now_label.width() + 12.0, 24.0);
@@ -519,7 +512,7 @@ impl Shell {
         if hovered {
             ui.cursor = winit::window::CursorIcon::Pointer;
             if ui.clicked(button) {
-                pick = Some(Pick::Now);
+                self.go_on(&session, actions);
             }
         }
         // When the limit lifts; it goes on a moment after.
@@ -532,11 +525,6 @@ impl Shell {
         let mut words = p.layout(&said, theme::SMALL, None);
         words.truncate(p.fonts, button.x - tray.x - 44.0);
         p.text(&words, tray.x + 34.0, mid - words.height() * 0.5, t.text_muted);
-        match pick {
-            Some(Pick::Now) => self.go_on(&session, actions),
-            Some(Pick::Cancel) => self.cancel_resume(&session),
-            None => {}
-        }
         tray.y - 8.0
     }
 }
