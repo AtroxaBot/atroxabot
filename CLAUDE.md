@@ -58,8 +58,8 @@ cargo fmt --all --check
   Google's own installer (`ANTIGRAVITY_INSTALL`), the same way; no update is offered, since Google documents
   no command for one. The app gives an extra account a folder
   of its own (`--gemini-dir`, with `SSH_CONNECTION` so that Antigravity keeps the sign-in there); in an
-  account's folder it only puts copies of the user's global `AGENTS.md` and `GEMINI.md` (`share_rules`)
-  and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
+  account's folder it only puts copies of the user's global `AGENTS.md` and `GEMINI.md`, with a note of
+  which files are its copies (`share_rules`, `.atroxabot-rules.json`), and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
   every start: never start it only to ask what an account offers when that is kept already
   (`antigravity_info`, `antigravity.json`).
 - **Grok Build accounts, by xAI's terms**, which are not settled: the README's "What xAI's terms allow" is
