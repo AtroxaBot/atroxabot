@@ -1308,9 +1308,6 @@ impl ApiEngine {
             tool: QUESTION_TOOL.to_owned(),
             input: call.arguments.clone(),
             summary: asked.first().cloned().unwrap_or_default(),
-            reason: String::new(),
-            call: String::new(),
-            always: false,
             ..Ask::default()
         };
         emit(session, AgentEvent::Permission(ask));
@@ -1339,7 +1336,6 @@ impl ApiEngine {
             tool: call.name.clone(),
             input: call.arguments.clone(),
             summary: tools::summary(input),
-            reason: String::new(),
             call: call.call_id.clone(),
             always: true,
             ..Ask::default()

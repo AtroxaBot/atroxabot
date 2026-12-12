@@ -1048,23 +1048,13 @@ fn shell_description() -> &'static str {
 /// console window on Windows, and leading a process group of its own on
 /// Unix, so that whatever it starts can be ended with it ([`kill_tree`]).
 fn command(line: &str, dir: &Path) -> Command {
-    let mut process = match shell_kind() {
-        ShellKind::Bash(bash) => {
-            let mut process = Command::new(bash);
-            process.args(["-c", line]);
-            process
-        }
-        ShellKind::PowerShell(exe) => {
-            let mut process = Command::new(exe);
-            process.args(["-NoProfile", "-NonInteractive", "-Command", line]);
-            process
-        }
-        ShellKind::Sh => {
-            let mut process = Command::new("sh");
-            process.args(["-c", line]);
-            process
-        }
+    let (program, flags): (&Path, &[&str]) = match shell_kind() {
+        ShellKind::Bash(bash) => (bash, &["-c"]),
+        ShellKind::PowerShell(exe) => (exe, &["-NoProfile", "-NonInteractive", "-Command"]),
+        ShellKind::Sh => (Path::new("sh"), &["-c"]),
     };
+    let mut process = Command::new(program);
+    process.args(flags).arg(line);
     process.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -1635,16 +1625,7 @@ mod tests {
         );
         let note = cut.find("characters left out here").unwrap();
         assert!(note < OUTPUT_CHARS / 3, "most of what is kept is the end");
-        assert!(
-            cut[note..]
-                .split_once(
-                    "]
-
-"
-                )
-                .is_some_and(|(_, tail)| tail.starts_with("line ")),
-            "cut at a line"
-        );
+        assert!(cut[note..].split_once("]\n\n").is_some_and(|(_, tail)| tail.starts_with("line ")), "cut at a line");
         // All of it is in a file the agent may read and search, and nothing else may be done there.
         let path = cut.split("the whole output is in ").nth(1).and_then(|rest| rest.split(", which").next()).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), output);

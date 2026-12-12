@@ -15,9 +15,7 @@ use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::error::{Error, Result};
-use crate::responses::{
-    Completion, InputItem, MAX_CALLS, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events,
-};
+use crate::responses::{Completion, InputItem, MAX_CALLS, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
 
 /// Most output items one reply may keep for replaying.
 const MAX_ITEMS: usize = 512;
@@ -62,10 +60,7 @@ fn body(request: &ResponseRequest<'_>) -> Value {
     for item in request.input {
         match item {
             InputItem::Message { text, .. } if text.trim().is_empty() => {}
-            InputItem::Message { role: Role::User, text } => input.push(json!({ "role": "user", "content": text })),
-            InputItem::Message { role: Role::Assistant, text } => {
-                input.push(json!({ "role": "assistant", "content": text }));
-            }
+            InputItem::Message { role, text } => input.push(json!({ "role": role, "content": text })),
             InputItem::Image { media_type, data } => {
                 let part = json!({ "type": "input_image", "image_url": format!("data:{media_type};base64,{data}"), "detail": "auto" });
                 input.push(json!({ "role": "user", "content": [part] }));
@@ -270,7 +265,7 @@ fn failure(error: &Value) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::responses::{Picture, ToolSpec};
+    use crate::responses::{Picture, Role, ToolSpec};
 
     #[test]
     fn reasoning_models_are_known_by_name() {
