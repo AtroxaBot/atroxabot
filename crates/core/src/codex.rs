@@ -864,9 +864,6 @@ impl Mapper {
                     tool: "AskUserQuestion".to_owned(),
                     input: json!({ "questions": questions }).to_string(),
                     summary,
-                    reason: String::new(),
-                    call: String::new(),
-                    always: false,
                     ..Ask::default()
                 }));
             }

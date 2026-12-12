@@ -937,8 +937,9 @@ impl Mapper {
                 }
                 // A command's description may be the whole script it runs.
                 task.description = headline(&task.description);
+                let at_work = matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running);
                 if let Ok(mut ids) = self.task_ids.lock() {
-                    if matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running) {
+                    if at_work {
                         if !task.task_id.is_empty() {
                             ids.insert(task.tool_use_id.clone(), task.task_id.clone());
                         }
@@ -956,15 +957,11 @@ impl Mapper {
                 if task.owned_by_subagent {
                     self.owned.insert(task.tool_use_id.clone());
                 }
-                let owned = if matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running) {
-                    self.owned.contains(&task.tool_use_id)
-                } else {
-                    self.owned.remove(&task.tool_use_id)
-                };
+                let owned =
+                    if at_work { self.owned.contains(&task.tool_use_id) } else { self.owned.remove(&task.tool_use_id) };
                 if let Some(note) = self.woken_by(&task).filter(|_| !owned) {
                     out.push(AgentEvent::Note(note));
                 }
-                let at_work = matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running);
                 if self.agents.contains(&task.tool_use_id) {
                     let call = task.tool_use_id.clone();
                     out.push(AgentEvent::Activity { text: activity(&task), id: task.tool_use_id });

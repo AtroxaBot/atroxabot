@@ -686,12 +686,7 @@ impl Mapper {
         }
         let (held, size) = self.context;
         // What the context holds is what the next request reads: the turn's own count where it says none.
-        let usage = Usage {
-            input_tokens: if held > 0 { held } else { spent.input },
-            output_tokens: spent.output,
-            cached_tokens: spent.cached_input,
-            cache_write_tokens: spent.cache_write_input,
-        };
+        let usage = Usage { input_tokens: if held > 0 { held } else { spent.input }, ..turn };
         out.push(AgentEvent::ReplyEnded {
             wire: crate::Wire::Messages,
             raw: Vec::new(),
