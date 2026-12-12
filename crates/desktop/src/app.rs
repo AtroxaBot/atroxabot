@@ -1114,6 +1114,11 @@ impl App {
                 self.approved.remove(&session);
                 self.skill_sets.remove(&session);
                 self.stop_jobs(&session);
+                // No engine answers it again. A turn that was only told to stop still has its end to say,
+                // which lets go of it and of its worktree: that one is heard out.
+                if !self.turns.contains_key(&session) {
+                    self.generations.remove(&session);
+                }
                 self.writer.send(Job::DeleteSession(session));
             }
             Action::SaveAgent(agent) => {
