@@ -379,7 +379,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
 - **Questions.** When an agent asks you something (Claude's `AskUserQuestion`, or an API agent's `ask`:
   say "interview me"), a card over the message box shows one question at a time with its options. Click
   or press an option's number to pick it, or type an answer of your own. Enter goes on, and sends once
-  every question is answered; Tab moves between questions; Esc dismisses.
+  every question is answered; Tab moves between questions; Esc dismisses. An answer Codex asks for as a
+  secret shows as stars while you type it, and is neither shown in the conversation nor saved with it.
 - **Subagents.** An agent that delegates shows each subagent as a card in the conversation (what it is
   for, what it is doing, and what it took), and the side panel lists the turn's subagents under the tasks,
   each with how it is doing; above them, on a Claude account, those of earlier turns still at work (a
@@ -1344,7 +1345,8 @@ Deliberate, for now.
 - **Calls**: no echo cancellation; one text-to-speech request at a time; the speech filter's two spoken
   phrases ("I've put the code on screen", "a link") are English.
 - **Text**: no complex-script shaping (Arabic joining, Indic reordering) and no bidi.
-- **Secrets on screen**: an API key shows as stars while it is typed and is never shown again once saved;
+- **Secrets on screen**: an API key shows as stars while it is typed and is never shown again once saved
+  (so does an answer Codex asks for as a secret);
   the headers and variables of an MCP server are shown as typed.
 - **An agent's picture** is used from where it is on disk; move the file and the drawn face comes back.
 - **Notifications**: while the window is in the tray (or hidden on macOS) nothing says that an agent

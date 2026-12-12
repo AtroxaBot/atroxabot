@@ -9,7 +9,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
-use crate::editor::Editor;
+use crate::editor::{Editor, stars};
 use crate::paint::{Painter, Rect, mix};
 use crate::text::TextLayout;
 use crate::theme;
@@ -129,8 +129,7 @@ impl Fields {
         let wrap = self.multiline[index].then_some(width - 2.0 * FIELD_PAD.0);
         let text = self.editors[index].text();
         if self.secret == Some(index) {
-            // A star per byte, so the caret and the mouse land where they would in the text itself.
-            return p.layout(&"*".repeat(text.len()), theme::BODY, wrap);
+            return p.layout(&stars(text), theme::BODY, wrap);
         }
         p.layout(text, theme::BODY, wrap)
     }

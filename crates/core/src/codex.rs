@@ -868,8 +868,9 @@ impl Mapper {
                             .iter()
                             .map(|(label, description)| json!({ "label": label, "description": description }))
                             .collect();
+                        // `secret` is the card's to keep: what is typed for it is not shown.
                         json!({ "question": asked.question, "header": asked.header, "options": options,
-                                "multiSelect": false })
+                                "multiSelect": false, "secret": asked.is_secret })
                     })
                     .collect();
                 let summary = asked.first().map(|(_, words)| words.clone()).unwrap_or_default();
@@ -1181,6 +1182,24 @@ mod tests {
         let input: Value = serde_json::from_str(&ask.input).unwrap();
         assert_eq!(input["questions"][0]["options"][0]["label"], "JSON");
         assert_eq!(lock(&mapper.shared).questions["9"], [("q1".to_owned(), "Which format?".to_owned())]);
+        assert_eq!(input["questions"][0]["secret"], false);
+        // An answer Codex wants kept secret is asked as one: the card does not show what is typed.
+        let secret = sdk::Question {
+            id: "q2".into(),
+            question: "The token?".into(),
+            is_secret: true,
+            ..sdk::Question::default()
+        };
+        let request = sdk::QuestionRequest {
+            request_id: "10".into(),
+            item_id: "i".into(),
+            thread_id: "th".into(),
+            questions: vec![secret],
+        };
+        let asked = mapper.map(sdk::Event::Question(request));
+        let [AgentEvent::Permission(ask)] = &asked[..] else { panic!("a question") };
+        let input: Value = serde_json::from_str(&ask.input).unwrap();
+        assert_eq!(input["questions"][0]["secret"], true);
 
         // Retries are a passing note; what ends the turn is its problem, in words the user can act on.
         let error = |message: &str, will_retry, http_status| sdk::Event::Error {
