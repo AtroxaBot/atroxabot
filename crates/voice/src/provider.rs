@@ -113,11 +113,6 @@ pub(crate) fn require_key(config: &VoiceConfig) -> Result<(), Error> {
     if config.api_key.is_empty() { Err(Error::MissingKey(config.provider)) } else { Ok(()) }
 }
 
-/// `value`, or `default` when it is empty.
-fn or_default<'a>(value: &'a str, default: &'a str) -> &'a str {
-    if value.is_empty() { default } else { value }
-}
-
 fn auth(config: &VoiceConfig) -> (&'static str, String) {
     match config.provider {
         Provider::Fish => ("Authorization", format!("Bearer {}", config.api_key)),
@@ -178,7 +173,8 @@ pub(crate) fn tts_request(config: &VoiceConfig, text: &str) -> Request {
             if let Some(speed) = speed(config) {
                 body.insert("voice_settings".to_owned(), serde_json::json!({ "speed": speed }));
             }
-            let voice = encode_path_segment(or_default(&config.voice_id, ELEVENLABS_DEFAULT_VOICE));
+            let voice = if config.voice_id.is_empty() { ELEVENLABS_DEFAULT_VOICE } else { &config.voice_id };
+            let voice = encode_path_segment(voice);
             format!("{ELEVENLABS}/v1/text-to-speech/{voice}/stream?output_format=pcm_{PLAYBACK_RATE}")
         }
     };
@@ -247,12 +243,9 @@ pub(crate) fn multipart(fields: &[(&str, &str)], file: (&str, &str, &str), data:
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
-fn parse_json(provider: Provider, body: &str) -> Result<Value, Error> {
-    serde_json::from_str(body).map_err(|error| Error::Response { provider, message: error.to_string() })
-}
-
 pub(crate) fn parse_transcript(provider: Provider, body: &str) -> Result<String, Error> {
-    let json = parse_json(provider, body)?;
+    let json: Value =
+        serde_json::from_str(body).map_err(|error| Error::Response { provider, message: error.to_string() })?;
     let text = json
         .get("text")
         .and_then(Value::as_str)
