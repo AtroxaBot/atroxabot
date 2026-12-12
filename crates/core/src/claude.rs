@@ -981,13 +981,7 @@ impl Mapper {
                     out.push(AgentEvent::Background { id: task.tool_use_id, what, ended });
                 }
             }
-            sdk::Event::ContextUsage(usage) => {
-                // What is in the context; deferred tools, the summary buffer and free space are not.
-                let used = usage.categories.into_iter().filter(|part| part.kind == "used" && part.tokens > 0);
-                out.push(AgentEvent::Context(
-                    used.map(|part| ContextPart { name: part.name, tokens: part.tokens }).collect(),
-                ));
-            }
+            sdk::Event::ContextUsage(usage) => out.push(AgentEvent::Context(context_of(usage))),
             sdk::Event::RateLimit(limit) => {
                 let window = |w: sdk::RateWindow| LimitWindow {
                     name: w.name,
@@ -1307,11 +1301,115 @@ fn plugin_failed(plugin: &str, why: &str) -> String {
     }
 }
 
+/// What Claude Code says its context holds, as the session keeps it: the kinds that are in it, each
+/// with what it is made of where that was said, and the room kept free for summarising. Tools that
+/// are loaded only when searched for, and free space, are not in it.
+fn context_of(usage: sdk::ContextUsage) -> Vec<ContextPart> {
+    let sdk::ContextUsage { categories, details, .. } = usage;
+    let made_of = |category: &str| -> Vec<ContextPart> {
+        let mut parts: Vec<ContextPart> = Vec::new();
+        for detail in details.iter().filter(|detail| detail.category == category) {
+            let name = match category {
+                "messages" => match detail.name.as_str() {
+                    "tool_calls" => "Tool calls",
+                    "tool_results" => "Tool results",
+                    "attachments" => "Attachments",
+                    "assistant" => "Replies",
+                    "user" => "Your messages",
+                    other => other,
+                }
+                .to_owned(),
+                // A memory file by its name and the folder it is in: enough to tell two apart.
+                "memory_files" => {
+                    let mut last: Vec<&str> =
+                        detail.name.rsplit(['/', '\\']).filter(|part| !part.is_empty()).take(2).collect();
+                    last.reverse();
+                    last.join("/")
+                }
+                _ => detail.name.clone(),
+            };
+            // An MCP server's tools count as one.
+            match parts.iter_mut().find(|part| category == "mcp_tools" && part.name == name) {
+                Some(part) => part.tokens += detail.tokens,
+                None => parts.push(ContextPart::new(name, detail.tokens)),
+            }
+        }
+        parts
+    };
+    let held = categories.into_iter().filter(|part| part.tokens > 0 && matches!(part.kind.as_str(), "used" | "buffer"));
+    held.map(|part| ContextPart {
+        parts: made_of(&part.id),
+        reserved: part.kind == "buffer",
+        ..ContextPart::new(part.name, part.tokens)
+    })
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_context_keeps_what_its_kinds_are_made_of() {
+        let category = |id: &str, name: &str, tokens: u64, kind: &str| sdk::ContextCategory {
+            id: id.into(),
+            name: name.into(),
+            tokens,
+            kind: kind.into(),
+        };
+        let detail = |category: &str, name: &str, tokens: u64| sdk::ContextDetail {
+            category: category.into(),
+            name: name.into(),
+            tokens,
+        };
+        let usage = sdk::ContextUsage {
+            categories: vec![
+                category("system_prompt", "System prompt", 3_000, "used"),
+                category("mcp_tools", "MCP tools", 720, "used"),
+                category("mcp_tools_deferred", "MCP tools (deferred)", 9_000, "deferred"),
+                category("memory_files", "Memory files", 800, "used"),
+                category("skills", "Skills", 200, "used"),
+                category("messages", "Messages", 50_000, "used"),
+                category("agents", "Custom agents", 0, "used"),
+                category("autocompact_buffer", "Autocompact buffer", 33_000, "buffer"),
+                category("free_space", "Free space", 900_000, "free"),
+            ],
+            total: 54_720,
+            max: 1_000_000,
+            details: vec![
+                detail("skills", "pdf", 120),
+                detail("skills", "fstack:four-mode", 80),
+                detail("memory_files", "/home/u/work/CLAUDE.md", 800),
+                detail("mcp_tools", "github", 310),
+                detail("mcp_tools", "docs", 120),
+                detail("mcp_tools", "github", 290),
+                detail("messages", "tool_results", 40_000),
+                detail("messages", "assistant", 6_000),
+                detail("messages", "user", 4_000),
+            ],
+        };
+        let parts = context_of(usage);
+        let names: Vec<_> = parts.iter().map(|part| (part.name.as_str(), part.tokens, part.reserved)).collect();
+        let kept = [
+            ("System prompt", 3_000, false),
+            ("MCP tools", 720, false),
+            ("Memory files", 800, false),
+            ("Skills", 200, false),
+            ("Messages", 50_000, false),
+            ("Autocompact buffer", 33_000, true),
+        ];
+        assert_eq!(names, kept, "what is deferred, empty or free is not in the context");
+        let made_of = |at: usize| -> Vec<(&str, u64)> {
+            parts[at].parts.iter().map(|part| (part.name.as_str(), part.tokens)).collect()
+        };
+        assert_eq!(made_of(1), [("github", 600), ("docs", 120)], "a server's tools count as one");
+        assert_eq!(made_of(2), [("work/CLAUDE.md", 800)]);
+        assert_eq!(made_of(3), [("pdf", 120), ("fstack:four-mode", 80)]);
+        assert_eq!(made_of(4), [("Tool results", 40_000), ("Replies", 6_000), ("Your messages", 4_000)]);
+        assert_eq!(parts[3].name, ContextPart::SKILLS, "which is how a message that starts a skill is told");
+    }
 
     /// The installers run as their makers publish them, in the system's own shell, with no account's folder.
     #[test]

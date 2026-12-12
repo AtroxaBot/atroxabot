@@ -1074,6 +1074,9 @@ impl Shell {
             self.clear_session(session, actions);
             return true;
         }
+        // A skill named without the plugin it is of goes by its full name, as the list of commands writes it.
+        let named = if self.current.as_deref() == Some(session) { self.full_command(text) } else { None };
+        let text = named.as_deref().unwrap_or(text);
         // Nothing is sent in a session whose messages are not in memory: it would be saved without them.
         let Some(thread) = self.threads.get(session).filter(|thread| thread.loaded) else { return false };
         // A session that names no agent is the selected one's.
@@ -1426,7 +1429,14 @@ impl Shell {
             AgentEvent::Queued(count) => thread.more = count,
             AgentEvent::Background { id, what, ended } => thread.background_task(id, what, ended),
             AgentEvent::Subagents(ids) => thread.subagents_at_work(ids),
-            AgentEvent::Commands(commands) => thread.commands = Some(commands),
+            AgentEvent::Commands(commands) => {
+                thread.commands = Some(commands);
+                // A process that has not said which skills it lists is asked: a message that
+                // starts with one of them is told from any other by that (`skills::loaded`).
+                if atroxabot_core::skills::listed(&thread.session).next().is_none() {
+                    actions.push(Action::AskContext(session.to_owned()));
+                }
+            }
             // Claude Code's list of models changes while the app runs (it fetches more of them after it
             // starts, and updates itself): the newest word on an account's is its latest session's.
             AgentEvent::Offer { models, version } => {
@@ -1678,7 +1688,7 @@ impl Shell {
         self.draw_menu(p, ui, actions);
         self.draw_notices(p, ui, canvas);
         // A tooltip lies over everything.
-        crate::ui::draw_tip(p, ui, view);
+        crate::tip::draw(p, ui, view);
     }
 
     /// The open modal, over the screen.

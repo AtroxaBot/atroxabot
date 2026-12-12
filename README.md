@@ -277,8 +277,13 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
     goes until the next message names it).
   - `/compact` has a Claude account summarise its context. On an API the app summarises it, as a turn of
     its own that adds no message.
-  - Every command and skill Claude Code offers (yours included) is there by name. On an API the library's
-    skills are, and `/<skill>` tells the agent to load that one.
+  - Every command and skill Claude Code offers (yours included) is there by name, and the library's
+    skills before its process has listed them. On an API the library's skills are, and `/<skill>` tells
+    the agent to load that one.
+  - The closest comes first: the name itself, then what starts with what you typed, then a plugin's
+    skill whose own name does (`/clean` finds `fstack-extras:cleanup`), then what only holds it. A
+    plugin's skill sent by its own name (`/cleanup`) goes by its full one, when no command is called
+    that and only one plugin has it.
 
 ### Worktrees
 
@@ -584,7 +589,9 @@ server-side compaction on its own API, by a request of the app's elsewhere.
     `SKILL.md` files. GitHub repositories come as GitHub's own archive and need no Git (a private one is
     fetched with your Git and its sign-in, over HTTPS or SSH); other repositories need Git.
   - *Install* copies a skill into the library; when its repository changed it since, the skill offers
-    *Update*.
+    *Update*. An update replaces the skill's folder, so a file its repository dropped goes with it, and
+    a skill its repository renamed or moved is replaced by the new one rather than kept beside it. One
+    its repository no longer has says so (*No longer in its repository*) and stays until you remove it.
   - A Claude account gets the library as a plugin for the session (`--plugin-dir`), so its skills are
     also listed as `library:<name>` there. An API agent gets a `skill` tool that lists them and loads one,
     and may read a skill's files. A change reaches an agent's next session (an API session keeps the
@@ -618,6 +625,19 @@ server-side compaction on its own API, by a request of the app's elsewhere.
     (`get_context_usage`, as `/context` shows it, which uses nothing); for an API provider the app sizes
     each part of its request and gives the conversation the rest of the tokens the provider counted. The
     session keeps the latest breakdown.
+  - Each number opens into a card when the mouse rests on it, drawn in greys by size. *Context*: a
+    hundred cells, one per hundredth of the window, and each part with what it is made of (the memory
+    files by name, the tools by MCP server, the skills listed, the messages as tool calls, tool results,
+    replies and yours); what is held back for compacting is drawn hollow. *Tokens* and *From cache*: new
+    input, what was written to and read from the cache, and the output. *Tool calls*: a ring by tool,
+    with how many failed and how many were a subagent's. *Cost*: by model. The cards are worked out when
+    they are looked at, not while the agent works.
+  - *Skills*: the skill the conversation loaded last, and how many more it holds. The card names each
+    with what it is for, who loaded it (you, with `/<skill>`, or the agent) and how many turns ago; the
+    row lights up for a moment when one is loaded. It is read from the conversation itself: Claude
+    Code's `Skill` call or a `/<skill>` you sent, an API agent's `skill` tool, and on Codex a `SKILL.md`
+    it read. A summary of the conversation or `/clear` lets them go. A loaded skill also shows in the
+    conversation as a row of its own, by name.
   - The tasks and subagents (see above), and the plan's limits (see *Plan limits*).
   - What Claude Code runs in the background (a command, a monitor), while it runs; its row shows a stop
     under the mouse. The session's Claude Code process stays up for it (and for a subagent still at
@@ -1100,7 +1120,7 @@ save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn
 | `crates/antigravity` (`atroxabot-antigravity`) | Drives the installed Antigravity CLI through `agy acp`, on `crates/acp`: finding `agy`, its command line and its account folders (`cli.rs`). |
 | `crates/grok` (`atroxabot-grok`) | Drives the installed Grok Build CLI through `grok agent stdio`, on `crates/acp`: finding `grok`, its command line, its account folders (`GROK_HOME`) and what `grok models` says. |
 | `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
-| `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers). No GUI. |
+| `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers, `loaded.rs` which skills a conversation holds). No GUI. |
 | `crates/voice` (`atroxabot-voice`) | Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
 | `crates/desktop` | The app (`atroxabot`): winit window, wgpu renderer, text engine, immediate-mode UI. |
 
@@ -1112,7 +1132,8 @@ session and an API session the same way.
 
 - `gpu.rs` + `shader.wgsl`: one instanced pipeline, one draw call per frame.
 - `text.rs`, `font.rs`, `raster.rs`: text. `markdown.rs` → `doc.rs`: laid-out Markdown.
-- `paint.rs`, `ui.rs`: drawing and widgets. `orb.rs`: the agents' faces.
+- `paint.rs`, `ui.rs`: drawing and widgets. `tip.rs`: what shows when the mouse rests on something, a
+  line or a card with a figure (cells, a bar, a ring). `orb.rs`: the agents' faces.
 - `logo.rs`: the app's own mark (three bodies in a line) and the platforms' marks, from the outlines in
   `assets/logos/`.
 - `tray.rs`: what closing the window does, and the Windows tray icon, through Win32 directly.

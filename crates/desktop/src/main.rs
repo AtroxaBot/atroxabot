@@ -29,6 +29,7 @@ mod shell;
 mod sight;
 mod text;
 mod theme;
+mod tip;
 mod titlebar;
 mod tray;
 mod ui;

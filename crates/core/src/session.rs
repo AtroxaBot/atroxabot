@@ -234,6 +234,25 @@ pub struct ContextPart {
     pub name: String,
     /// The tokens it takes.
     pub tokens: u64,
+    /// What it is made of, where the engine said: the kinds of messages, each memory file, each
+    /// skill it lists to the model (which is how a message that starts with a skill's name is told
+    /// from any other, see [`crate::skills::loaded`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<ContextPart>,
+    /// Kept free rather than held: the room Claude Code leaves for summarising the conversation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reserved: bool,
+}
+
+impl ContextPart {
+    /// The name the engines give the part that lists the skills to the model.
+    pub const SKILLS: &'static str = "Skills";
+
+    /// A part called `name` that holds `tokens`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, tokens: u64) -> Self {
+        Self { name: name.into(), tokens, ..Self::default() }
+    }
 }
 
 /// One step of a conversation.

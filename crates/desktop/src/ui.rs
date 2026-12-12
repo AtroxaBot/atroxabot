@@ -12,6 +12,7 @@ use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::text::TextLayout;
 use crate::theme;
+use crate::tip::Tip;
 
 /// Input and bookkeeping shared by every widget during a frame.
 #[derive(Default)]
@@ -68,23 +69,6 @@ pub struct Ui {
 
 /// How long the mouse rests on something before its tooltip shows, in seconds.
 const TIP_DELAY: f32 = 0.45;
-
-/// What a tooltip says: a paragraph, then rows of a name and a value.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Tip {
-    /// The words, wrapped; empty for none.
-    pub text: String,
-    /// Rows under them, the value at the right.
-    pub rows: Vec<(String, String)>,
-}
-
-impl Tip {
-    /// A tooltip of just `text`.
-    #[must_use]
-    pub fn text(text: impl Into<String>) -> Self {
-        Self { text: text.into(), rows: Vec::new() }
-    }
-}
 
 impl Ui {
     /// Prepares for a new frame.
@@ -158,11 +142,22 @@ impl Ui {
         self.ease(id, 1.0, 0.0)
     }
 
+    /// Follows the value stored under `id` to `target` slowly, over about a second, and returns
+    /// it: how far it still lags says that `target` just changed, for what should be noticed.
+    pub fn drift(&mut self, id: u64, target: f32) -> f32 {
+        self.ease_at(id, (target, target), 3.0)
+    }
+
     /// Eases the value under `id` (starting at `initial`) towards `target`.
     fn ease(&mut self, id: u64, target: f32, initial: f32) -> f32 {
+        self.ease_at(id, (target, initial), 16.0)
+    }
+
+    /// Eases the value under `id` (starting at `initial`) towards `target`, `rate` times a second.
+    fn ease_at(&mut self, id: u64, (target, initial): (f32, f32), rate: f32) -> f32 {
         let (value, used) = self.anims.entry(id).or_insert((initial, self.frame));
         *used = self.frame;
-        let t = 1.0 - (-self.dt * 16.0).exp();
+        let t = 1.0 - (-self.dt * rate).exp();
         *value += (target - *value) * t;
         if (target - *value).abs() < 0.002 {
             *value = target;
@@ -173,7 +168,7 @@ impl Ui {
     }
 
     /// Offers `tip` for `anchor` (under the key `key`): once the mouse has
-    /// rested on it a moment, [`draw_tip`] shows it over everything.
+    /// rested on it a moment, [`crate::tip::draw`] shows it over everything.
     pub fn tip(&mut self, key: u64, anchor: Rect, tip: impl FnOnce() -> Tip) {
         if !self.hovered(anchor) || self.down {
             return;
@@ -189,6 +184,14 @@ impl Ui {
         if self.time - since >= TIP_DELAY {
             self.tip = Some((key, anchor, tip()));
         }
+    }
+
+    /// The tooltip offered this frame, taken to be drawn: what it is of (its key and where it is),
+    /// what it says, and for how many seconds it has shown.
+    pub fn take_tip(&mut self) -> Option<(u64, Rect, Tip, f32)> {
+        let (key, anchor, tip) = self.tip.take()?;
+        let since = self.resting.map_or(0.0, |(_, since)| self.time - since - TIP_DELAY);
+        Some((key, anchor, tip, since.max(0.0)))
     }
 
     /// Seconds until the tooltip the mouse rests on shows, if one is coming.
@@ -211,43 +214,6 @@ impl Ui {
         let phase = (self.time - self.last_edit).rem_euclid(1.0);
         if phase < 0.55 { 0.55 - phase } else { 1.0 - phase }
     }
-}
-
-/// Draws the tooltip offered this frame, if any, below what it is of (or
-/// above it, where there is no room below), inside `view`. Call last, so it
-/// lies over everything.
-pub fn draw_tip(p: &mut Painter, ui: &mut Ui, view: Rect) {
-    let Some((key, anchor, tip)) = ui.tip.take() else { return };
-    let t = p.theme;
-    let (pad, row_h) = (12.0, 22.0);
-    let width = 300.0_f32.min(view.w - 24.0);
-    let inner = width - 2.0 * pad;
-    let text = (!tip.text.is_empty()).then(|| p.layout(&tip.text, theme::SMALL, Some(inner)));
-    let text_h = text.as_ref().map_or(0.0, TextLayout::height);
-    let gap = if text.is_some() && !tip.rows.is_empty() { 8.0 } else { 0.0 };
-    let height = 2.0 * pad - 2.0 + text_h + gap + tip.rows.len() as f32 * row_h;
-    let below = anchor.bottom() + 6.0;
-    let y = if below + height <= view.bottom() - 8.0 { below } else { (anchor.y - 6.0 - height).max(view.y + 8.0) };
-    let x = anchor.x.min(view.right() - width - 12.0).max(view.x + 12.0);
-    let card = Rect::new(x, y, width, height);
-    let appear = ui.appear(id(("tip", key)));
-    let clip = p.push_clip(view);
-    p.shadow(Rect::new(card.x, card.y + 6.0, card.w, card.h), fade(t.shadow, appear), theme::RADIUS, 20.0);
-    p.bordered(card, fade(t.surface, appear), theme::RADIUS, 1.0, fade(t.border_strong, appear));
-    let mut top = card.y + pad - 1.0;
-    if let Some(text) = &text {
-        p.text(text, card.x + pad, top, fade(t.text, appear));
-        top += text_h + gap;
-    }
-    for (name, value) in &tip.rows {
-        let mut name = p.layout(name, theme::SMALL, None);
-        let value = p.layout(value, theme::SMALL, None);
-        name.truncate(p.fonts, inner - value.width() - 12.0);
-        p.text(&name, card.x + pad, top + 2.0, fade(t.text_muted, appear));
-        p.text(&value, card.right() - pad - value.width(), top + 2.0, fade(t.text, appear));
-        top += row_h;
-    }
-    p.set_clip(clip);
 }
 
 /// Stable widget identity from any hashable key.
@@ -333,6 +299,8 @@ pub mod icon {
     pub const FOLDER: char = '\u{e0d7}';
     /// A robot: a helper agent.
     pub const BOT: char = '\u{e1bb}';
+    /// A person: the user.
+    pub const USER: char = '\u{e19f}';
     /// Sparkles: the model.
     pub const SPARKLES: char = '\u{e412}';
     /// A shield: an approval.
@@ -573,6 +541,7 @@ mod tests {
             icon::FILE,
             icon::FOLDER,
             icon::BOT,
+            icon::USER,
             icon::SPARKLES,
             icon::SHIELD,
             icon::ZAP,

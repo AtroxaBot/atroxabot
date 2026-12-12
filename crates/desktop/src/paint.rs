@@ -90,6 +90,7 @@ const KIND_SHAPE: f32 = 0.0;
 const KIND_GLYPH: f32 = 1.0;
 const KIND_IMAGE: f32 = 2.0;
 const KIND_GRADIENT: f32 = 3.0;
+const KIND_ARC: f32 = 4.0;
 
 /// Records draw calls for one frame.
 pub struct Painter<'a> {
@@ -262,6 +263,29 @@ impl<'a> Painter<'a> {
     /// fading out at a scroll edge.
     pub fn gradient(&mut self, rect: Rect, top: Color, bottom: Color, radius: f32) {
         self.push(rect, top, bottom, [radius, 0.0, 0.0, KIND_GRADIENT], [0.0; 4]);
+    }
+
+    /// A sector of a ring around `center`, `radius` to its outer edge and
+    /// `thickness` wide: from `start` over `sweep`, both in turns (1 is the
+    /// whole ring), clockwise from the top. `gap` logical pixels are cut
+    /// off each of its ends, so that two sectors that meet part by a
+    /// straight gap twice that wide. The parts of a ring chart.
+    pub fn arc(
+        &mut self,
+        center: (f32, f32),
+        (radius, thickness): (f32, f32),
+        (start, sweep): (f32, f32),
+        gap: f32,
+        color: Color,
+    ) {
+        if sweep <= 0.0 || radius <= 0.0 {
+            return;
+        }
+        let rect = Rect::new(center.0 - radius, center.1 - radius, 2.0 * radius, 2.0 * radius);
+        let turn = std::f32::consts::TAU;
+        // The second colour's place carries the angles: a sector has one colour.
+        let angles = [start * turn, sweep.min(1.0) * turn, 0.0, 0.0];
+        self.push(rect, color, angles, [thickness, gap.max(0.0), 0.0, KIND_ARC], [0.0; 4]);
     }
 
     /// Soft shadow or glow: `rect` blurred by `blur` logical pixels.

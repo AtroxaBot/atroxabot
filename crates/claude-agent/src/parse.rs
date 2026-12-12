@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use crate::cli::preview;
 use crate::{
-    Account, BackgroundTask, Block, ContextCategory, ContextUsage, Elicitation, Event, Info, Init, McpServerStatus,
-    ModelInfo, ModelUsage, PermissionRequest, PlanLimits, PlanUsage, RateLimit, RateWindow, SlashCommand, Task,
-    TaskState, TurnResult, Usage,
+    Account, BackgroundTask, Block, ContextCategory, ContextDetail, ContextUsage, Elicitation, Event, Info, Init,
+    McpServerStatus, ModelInfo, ModelUsage, PermissionRequest, PlanLimits, PlanUsage, RateLimit, RateWindow,
+    SlashCommand, Task, TaskState, TurnResult, Usage,
 };
 
 /// How a control request of ours that failed is reported: [`Event::Error`] with this before its id.
@@ -188,6 +188,7 @@ fn control_answer(data: Value) -> Parsed {
             categories: categories.iter().take(64).filter_map(context_category).collect(),
             total: number(answer, "totalTokens"),
             max: number(answer, "maxTokens"),
+            details: context_details(answer),
         })
     } else if answer.get("rate_limits_available").is_some() || answer.get("rate_limits").is_some() {
         Event::PlanUsage(plan_usage(answer))
@@ -309,6 +310,40 @@ fn context_category(category: &Value) -> Option<ContextCategory> {
         tokens: number(category, "tokens"),
         kind: text(category, "kind"),
     })
+}
+
+/// Most details of one kind kept of an answer to `get_context_usage`.
+const MOST_DETAILS: usize = 512;
+
+/// What the categories of an answer to `get_context_usage` are made of, where it says: the skills it
+/// lists, the memory files, the MCP tools that are loaded (by their server), and the kinds of messages.
+/// What takes nothing, or has no name, is left out.
+fn context_details(answer: &Value) -> Vec<ContextDetail> {
+    fn list(value: &Value) -> impl Iterator<Item = &Value> {
+        value.as_array().map(Vec::as_slice).unwrap_or_default().iter().take(MOST_DETAILS)
+    }
+    let detail = |category: &str, name: String, tokens: u64| {
+        (!name.is_empty() && tokens > 0).then(|| ContextDetail { category: category.to_owned(), name, tokens })
+    };
+    let mut details = Vec::new();
+    let skills = list(field(field(answer, "skills"), "skillFrontmatter"));
+    // A skill is listed even where its line takes next to nothing: its name is what is asked for.
+    details.extend(skills.filter_map(|skill| detail("skills", text(skill, "name"), number(skill, "tokens").max(1))));
+    let files = list(field(answer, "memoryFiles"));
+    details.extend(files.filter_map(|file| detail("memory_files", text(file, "path"), number(file, "tokens"))));
+    let loaded = list(field(answer, "mcpTools")).filter(|tool| field(tool, "isLoaded").as_bool() != Some(false));
+    details.extend(loaded.filter_map(|tool| detail("mcp_tools", text(tool, "serverName"), number(tool, "tokens"))));
+    let messages = field(answer, "messageBreakdown");
+    let kinds = [
+        ("tool_calls", "toolCallTokens"),
+        ("tool_results", "toolResultTokens"),
+        ("attachments", "attachmentTokens"),
+        ("assistant", "assistantMessageTokens"),
+        ("user", "userMessageTokens"),
+    ];
+    details
+        .extend(kinds.iter().filter_map(|(kind, key)| detail("messages", (*kind).to_owned(), number(messages, key))));
+    details
 }
 
 /// One server of the answer to `mcp_status`; `None` without a name.
@@ -1132,6 +1167,37 @@ mod tests {
             [("system_prompt", 3213, "used"), ("mcp_tools_deferred", 32_959, "deferred"), ("messages", 0, "used")]
         );
         assert_eq!(usage.categories[0].name, "System prompt");
+        assert_eq!(usage.details, [], "none said");
+
+        // What the categories are made of, as the same version says it (shortened likewise).
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req_4","response":{
+            "categories":[{"id":"skills","name":"Skills","tokens":7822,"kind":"used"}],"totalTokens":26003,
+            "maxTokens":1000000,"memoryFiles":[{"path":"/work/CLAUDE.md","type":"Project","tokens":812},{"tokens":4}],
+            "mcpTools":[{"name":"create_issue","serverName":"github","tokens":310,"isLoaded":true},
+            {"name":"list_issues","serverName":"github","tokens":290},
+            {"name":"search","serverName":"docs","tokens":120,"isLoaded":false}],
+            "skills":{"totalSkills":2,"includedSkills":2,"tokens":7822,"skillFrontmatter":[
+            {"name":"fstack:four-mode","source":"syncedSkills","path":"/p/four-mode/SKILL.md","tokens":105},
+            {"name":"pdf","source":"userSettings","tokens":0},{"source":"built-in","tokens":9},"junk"]},
+            "messageBreakdown":{"toolCallTokens":1200,"toolResultTokens":40100,"attachmentTokens":0,
+            "assistantMessageTokens":5100,"userMessageTokens":-3,"unattributedTokens":1644,"toolCallsByType":[]}}}}"#;
+        let Event::ContextUsage(usage) = event(&line.replace('\n', " ")) else { panic!("not a context usage") };
+        let seen: Vec<_> = usage.details.iter().map(|d| (d.category.as_str(), d.name.as_str(), d.tokens)).collect();
+        let said = [
+            ("skills", "fstack:four-mode", 105),
+            ("skills", "pdf", 1),
+            ("memory_files", "/work/CLAUDE.md", 812),
+            ("mcp_tools", "github", 310),
+            ("mcp_tools", "github", 290),
+            ("messages", "tool_calls", 1200),
+            ("messages", "tool_results", 40_100),
+            ("messages", "assistant", 5100),
+        ];
+        assert_eq!(seen, said, "nameless, empty and unloaded ones are left out");
+        let hostile = r#"{"type":"control_response","response":{"subtype":"success","response":{"categories":[],
+            "skills":"many","memoryFiles":{"path":"x"},"mcpTools":[7,null],"messageBreakdown":[1,2]}}}"#;
+        let Event::ContextUsage(usage) = event(&hostile.replace('\n', " ")) else { panic!("not a context usage") };
+        assert_eq!(usage.details, []);
     }
 
     #[test]

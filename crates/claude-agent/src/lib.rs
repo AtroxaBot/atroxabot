@@ -530,6 +530,21 @@ pub struct ContextUsage {
     pub total: u64,
     /// How many the window takes.
     pub max: u64,
+    /// What some of the categories are made of, in Claude Code's order: each skill it lists to the
+    /// model, each memory file, each MCP tool in the context, and the kinds of messages.
+    pub details: Vec<ContextDetail>,
+}
+
+/// One thing a [`ContextCategory`] holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextDetail {
+    /// The [`ContextCategory::id`] it is part of: `skills`, `memory_files`, `mcp_tools` or `messages`.
+    pub category: String,
+    /// What it is: a skill's name, a memory file's path, an MCP tool's server, or a kind of message
+    /// (`tool_calls`, `tool_results`, `attachments`, `assistant`, `user`).
+    pub name: String,
+    /// The tokens it takes.
+    pub tokens: u64,
 }
 
 /// One kind of thing the context window holds.
