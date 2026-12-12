@@ -356,8 +356,8 @@ impl AgentForm {
     }
 }
 
-/// What `level` means with the provider `connection`: auto mode is Claude
-/// Code's, so elsewhere it can only edit freely.
+/// What `level` means with the provider `connection`: auto mode is the doing
+/// of an account's own tool, so with an API provider it can only edit freely.
 pub(super) fn autonomy_hint(level: Autonomy, connection: Option<&Connection>) -> &'static str {
     match (level, connection.map(|connection| connection.kind)) {
         (_, Some(ConnectionKind::ClaudeAgent)) => level.hint(),

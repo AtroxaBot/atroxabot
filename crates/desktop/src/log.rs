@@ -4,7 +4,7 @@
 //! manager lose stderr, so problems are also appended to `desktop.log`
 //! (a previous one over [`MAX_LOG`] is kept as `desktop.log.old`). Lines are
 //! written by a thread of their own, never the UI thread; they never hold
-//! the token, which nothing logs.
+//! an API key, which nothing logs.
 //!
 //! A panic aborts the process (`panic = "abort"` in release), so the panic
 //! hook writes `desktop-crash.log` itself, at once, and tells the user where
@@ -64,7 +64,7 @@ pub fn error(message: impl Into<String>) {
 }
 
 /// Creates `dir` if needed, readable only by the user on Unix (it holds the
-/// config, with its token).
+/// config, with its API keys).
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

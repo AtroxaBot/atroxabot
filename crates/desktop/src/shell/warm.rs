@@ -12,7 +12,6 @@
 //! Closing one costs time, not tokens: Claude Code and Codex take up a
 //! conversation under the system prompt it began with
 //! (`Session::account_prompt`), so the provider's cache still serves it.
-
 //!
 //! The messages of a session outlive its process, but not for good: an
 //! opened session holds everything its agent and its subagents read and

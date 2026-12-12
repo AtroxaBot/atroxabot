@@ -1,5 +1,5 @@
 //! Operating-system integration through the tools each platform ships with:
-//! opening URLs and folders and the native file pickers (open and save).
+//! opening URLs and folders and the native file pickers.
 //! No shell is involved: every argument is passed to the program directly,
 //! and text that is not ours never becomes part of a script.
 //!
@@ -389,7 +389,7 @@ const PS_PRELUDE: &str = "Add-Type -AssemblyName System.Windows.Forms; \
     $owner.Show(); $owner.Activate();";
 
 /// Runs `script` in PowerShell with `vars` in its environment. Text that is
-/// not ours (a story's title) goes in as a variable, never into the script.
+/// not ours goes in as a variable, never into the script.
 fn powershell(script: &str, vars: &[(&str, &str)]) -> io::Result<Vec<String>> {
     // Windows PowerShell 5 is always present as a fallback for PowerShell 7.
     let run = |program: &str| {

@@ -1,7 +1,7 @@
 //! Application state, event routing and background work.
 //!
 //! Threading model: the winit thread owns all state and renders. Model
-//! requests, tools, the Claude Agent's process, voice calls, dialogs and
+//! requests, tools, the agents' processes, voice calls, dialogs and
 //! file reads run on other threads that report back through
 //! [`WorkerEvent`]s posted to the event loop, and every file the app writes
 //! goes through one [`Writer`] thread, so the UI never blocks.
@@ -228,7 +228,7 @@ pub enum Action {
         model: Option<Box<Model>>,
         /// The session, with the prompt already in it.
         session: Box<Session>,
-        /// The prompt as the Claude Agent is sent it.
+        /// The prompt as an account's process is sent it.
         text: String,
     },
     /// Stop the turn of this session, with what was sent to it meanwhile.
