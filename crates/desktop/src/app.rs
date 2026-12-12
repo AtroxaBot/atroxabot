@@ -2385,19 +2385,20 @@ mod tests {
         assert_eq!(frame_interval(None, BUSY_FPS), Duration::from_secs_f64(1.0 / 30.0), "unknown: by the clock");
         assert_eq!(frame_interval(Some(0), STREAM_FPS), Duration::from_secs_f64(1.0 / 60.0));
         // A face at work asks for its next frame at every frame.
-        assert_eq!(frames_drawn(165, 1, frame_interval(Some(165_000), BUSY_FPS), 4), 33);
-        assert_eq!(frames_drawn(60, 1, frame_interval(Some(60_000), BUSY_FPS), 4), 30);
-        assert_eq!(frames_drawn(144, 1, frame_interval(Some(144_000), BUSY_FPS), 4), 36);
+        assert_eq!(frames_drawn(165, 1, frame_interval(Some(165_000), BUSY_FPS)), 33);
+        assert_eq!(frames_drawn(60, 1, frame_interval(Some(60_000), BUSY_FPS)), 30);
+        assert_eq!(frames_drawn(144, 1, frame_interval(Some(144_000), BUSY_FPS)), 36);
     }
 
-    /// The frames drawn in `seconds` of an agent's words arriving every `every` milliseconds on a screen
-    /// refreshing `hz` times a second, when each arrival asks for a frame `gap` after the last one.
-    fn frames_drawn(hz: u64, every: u64, gap: Duration, seconds: u64) -> u64 {
+    /// The frames drawn a second in `SECONDS` of an agent's words arriving every `every` milliseconds on a
+    /// screen refreshing `hz` times a second, when each arrival asks for a frame `gap` after the last one.
+    fn frames_drawn(hz: u64, every: u64, gap: Duration) -> u64 {
+        const SECONDS: u64 = 4;
         let start = Instant::now();
         let at = |micros: u64| start + Duration::from_micros(micros);
         let (mut last, mut wanted, mut frames) = (start, None::<Instant>, 0);
         // The screen's refreshes, one after the other: a frame asked for is drawn at the next.
-        for refresh in 1..=hz * seconds {
+        for refresh in 1..=hz * SECONDS {
             let (from, now) = ((refresh - 1) * 1_000_000 / hz, refresh * 1_000_000 / hz);
             for arrival in (from / (every * 1000) + 1)..=(now / (every * 1000)) {
                 let asked = at(arrival * every * 1000);
@@ -2408,20 +2409,20 @@ mod tests {
                 (last, wanted, frames) = (at(now), None, frames + 1);
             }
         }
-        frames / seconds
+        frames / SECONDS
     }
 
     #[test]
     fn words_arriving_often_are_not_each_a_frame() {
         // Words every four milliseconds (a few subagents at work), on a screen at 165 Hz.
-        let each = frames_drawn(165, 4, Duration::ZERO, 4);
+        let each = frames_drawn(165, 4, Duration::ZERO);
         assert_eq!(each, 165, "a frame for each arrival is a frame at every refresh");
-        let shown = frames_drawn(165, 4, frame_interval(Some(165_000), STREAM_FPS), 4);
+        let shown = frames_drawn(165, 4, frame_interval(Some(165_000), STREAM_FPS));
         assert!((80..=83).contains(&shown), "the session that is shown: {shown} frames a second");
-        let other = frames_drawn(165, 4, frame_interval(Some(165_000), BUSY_FPS), 4);
+        let other = frames_drawn(165, 4, frame_interval(Some(165_000), BUSY_FPS));
         assert!((32..=33).contains(&other), "a session in the sidebar: {other} frames a second");
         // Words that come slowly are drawn as they come.
-        assert_eq!(frames_drawn(165, 100, frame_interval(Some(165_000), STREAM_FPS), 4), 10);
+        assert_eq!(frames_drawn(165, 100, frame_interval(Some(165_000), STREAM_FPS)), 10);
         // The time has come: no waiting.
         let now = Instant::now();
         assert_eq!(due(now, now + Duration::from_millis(20), Duration::from_millis(12)), None);
