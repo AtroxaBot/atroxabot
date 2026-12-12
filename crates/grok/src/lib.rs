@@ -285,7 +285,8 @@ mod tests {
         assert_eq!(strings(&launch.args)[1], "auto");
         assert_eq!(launch.authenticate.as_deref(), Some(CACHED_SIGN_IN));
         assert_eq!((launch.mode, launch.temp), (None, None));
-        assert_eq!(Options::default().launch().map(|launch| launch.authenticate).ok().flatten(), None);
+        let unasked = Options { authenticate: false, ..options };
+        assert_eq!(unasked.launch().unwrap().authenticate, None);
     }
 
     #[test]
