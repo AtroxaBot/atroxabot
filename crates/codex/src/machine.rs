@@ -282,10 +282,7 @@ impl Machine {
             self.start_turn(message, lines);
             return None;
         };
-        let mut params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": message.input});
-        if let Some(client_id) = &message.client_id {
-            params["clientUserMessageId"] = client_id.as_str().into();
-        }
+        let params = self.steer_params(&turn, &message);
         lines.push(self.request("turn/steer", params, Awaiting::Steer(message)));
         None
     }
@@ -294,11 +291,17 @@ impl Machine {
     /// input, the message is dropped: the caller sees no [`Event::UserMessage`] for it and sends it again.
     fn steer(&mut self, message: &Message, lines: &mut Vec<Value>) {
         let Some(turn) = self.active.clone().filter(|_| !self.unsteerable && self.stop == Stop::No) else { return };
+        let params = self.steer_params(&turn, message);
+        lines.push(self.request("turn/steer", params, Awaiting::Steered));
+    }
+
+    /// The parameters of the `turn/steer` that puts `message` into the running turn `turn`.
+    fn steer_params(&self, turn: &str, message: &Message) -> Value {
         let mut params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": message.input});
         if let Some(client_id) = &message.client_id {
             params["clientUserMessageId"] = client_id.as_str().into();
         }
-        lines.push(self.request("turn/steer", params, Awaiting::Steered));
+        params
     }
 
     /// Starts a turn with `message`. Sent while a turn runs, Codex adds the message to that turn instead.

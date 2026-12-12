@@ -182,8 +182,7 @@ mod tests {
 
         /// Creates the file `relative` (and its folders) and returns its path.
         fn file(&self, relative: &str) -> PathBuf {
-            let mut path = self.0.clone();
-            path.extend(relative.split('/'));
+            let path = self.dir(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "x").unwrap();
             path

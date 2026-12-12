@@ -494,6 +494,7 @@ pub(crate) fn request(request_id: String, method: &str, params: Value) -> Asked 
 
 #[cfg(test)]
 mod tests {
+    use atroxabot_cli::preview;
     use serde_json::json;
 
     use super::*;
@@ -575,10 +576,6 @@ mod tests {
         // Ids that are neither text nor a number make a notification, which takes no answer.
         assert!(matches!(parse_line(r#"{"method":"x","id":null}"#), Incoming::Notification { .. }));
         assert!(matches!(parse_line(r#"{"method":"x","id":[1]}"#), Incoming::Notification { .. }));
-    }
-
-    fn preview(line: &str) -> String {
-        line.chars().take(60).collect()
     }
 
     #[test]
