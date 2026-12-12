@@ -1,6 +1,8 @@
 //! What the transports that drive an installed agent CLI share, whatever protocol each speaks with its binary
 //! (`atroxabot-claude-agent`, `atroxabot-codex`, `atroxabot-acp`): starting the binary exactly as published,
-//! never through `cmd.exe`, and asking it something on its command line.
+//! never through `cmd.exe`, and asking it something on its command line ([`command`], [`run`]); writing to a
+//! running one, reading its lines and ending it ([`send`], [`read_line`], [`stop`], [`reap`]); and saying why
+//! it stopped, from the end of what it wrote to its standard error ([`keep_said`], [`exit_error`]).
 //!
 //! Nothing here knows a protocol or a binary by name. Each transport has an `Error` of its own, which it makes
 //! from this crate's [`Error`].
@@ -8,6 +10,8 @@
 //! Blocking I/O and std threads only; no dependencies.
 
 mod launch;
+mod process;
+mod stderr;
 
 use std::fmt;
 use std::io;
@@ -15,8 +19,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use launch::{command, parse_version, preview, run, under};
+pub use process::{Line, dismiss, lock, read_line, reap, send, stop, write_line};
+pub use stderr::{exit_error, keep_said, strip_ansi};
 
-/// Why a binary could not be started or asked.
+/// Why a binary could not be started, asked or written to.
 #[derive(Debug)]
 pub enum Error {
     /// The path names a `.cmd`/`.bat` script. Windows runs those through `cmd.exe`, which cannot be given
@@ -24,8 +30,10 @@ pub enum Error {
     BatchScript(PathBuf),
     /// The binary could not be started.
     Spawn(io::Error),
-    /// A reader thread could not be started.
+    /// Writing to the binary, or starting a reader thread, failed.
     Io(io::Error),
+    /// The binary's input is closed.
+    Closed,
     /// The binary did not answer within this long.
     Timeout(Duration),
 }
@@ -38,6 +46,7 @@ impl fmt::Display for Error {
             }
             Self::Spawn(error) => write!(f, "failed to start the binary: {error}"),
             Self::Io(error) => write!(f, "failed to talk to the binary: {error}"),
+            Self::Closed => f.write_str("the binary's input is closed"),
             Self::Timeout(limit) => write!(f, "no answer within {} seconds", limit.as_secs()),
         }
     }

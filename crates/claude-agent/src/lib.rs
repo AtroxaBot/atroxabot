@@ -772,6 +772,7 @@ impl Error {
             atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
             atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
             atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Closed => Self::Closed,
             atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
         }
     }

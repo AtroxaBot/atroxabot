@@ -521,6 +521,7 @@ impl Error {
             atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
             atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
             atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Closed => Self::Closed,
             atroxabot_cli::Error::Timeout(limit) => {
                 Self::Version(format!("no answer within {} seconds", limit.as_secs()))
             }

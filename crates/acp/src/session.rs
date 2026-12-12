@@ -1,15 +1,16 @@
 //! A running agent process: its pipes, its reader threads and what the caller asks of it.
 
 use std::collections::VecDeque;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line};
 use serde_json::{Value, json};
 
 use crate::machine::{Command, Machine, Message, Output, Part, initialize_params, not_signed_in, request_line};
@@ -22,8 +23,8 @@ const MAX_LINE: usize = 16 * 1024 * 1024;
 /// How long [`Session::close`] waits at each step: the binary needs a moment after end of input to save its
 /// conversation.
 const GRACE: Duration = Duration::from_secs(5);
-/// Interval for polling the process and a busy input lock.
-const POLL: Duration = Duration::from_millis(20);
+/// What explains nothing of an exit among the binary's stderr lines: lines of a stack trace.
+const UNTELLING: [&str; 3] = ["at ", "File \"", "goroutine "];
 /// The largest picture sent along with a message, in bytes; the binary takes no larger.
 const MAX_PICTURE: u64 = 10 * 1024 * 1024;
 /// The models [`info`] asks for their levels of thinking, at most.
@@ -64,11 +65,6 @@ struct Shared {
     temp: Mutex<Option<PathBuf>>,
     /// Which agent it is, for what is said of it.
     dialect: Dialect,
-}
-
-/// Locks `mutex`; a panic in the caller's callback must not take the session down with it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A started agent: the process, the folder its session works in, and its own temporary folder.
@@ -243,26 +239,7 @@ impl Session {
     pub fn close(&self) {
         let shared = &self.shared;
         shared.closed.store(true, Ordering::Relaxed);
-        // A writer stuck on a full pipe holds the lock; give up on it after the grace period, the kill frees it.
-        let start = Instant::now();
-        loop {
-            match shared.stdin.try_lock() {
-                Ok(mut stdin) => *stdin = None,
-                Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = None,
-                Err(TryLockError::WouldBlock) if start.elapsed() < GRACE => {
-                    thread::sleep(POLL);
-                    continue;
-                }
-                Err(TryLockError::WouldBlock) => {}
-            }
-            break;
-        }
-        if !shared.wait_exit(GRACE) {
-            // std has no SIGTERM, so Unix goes from end-of-input straight to SIGKILL (on Windows terminate and
-            // kill are the same call).
-            let _ = lock(&shared.child).kill();
-            shared.wait_exit(GRACE);
-        }
+        stop(&shared.stdin, &shared.child, GRACE);
     }
 }
 
@@ -275,15 +252,7 @@ impl Drop for Session {
 impl Shared {
     /// Writes one message as a line to the binary's input.
     fn write(&self, message: &Value) -> Result<(), Error> {
-        let mut guard = lock(&self.stdin);
-        let Some(stdin) = guard.as_mut() else { return Err(Error::Closed) };
-        let mut line = message.to_string();
-        line.push('\n');
-        if let Err(error) = stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()) {
-            *guard = None;
-            return Err(Error::Io(error));
-        }
-        Ok(())
+        send(&self.stdin, message).map_err(Error::from_cli)
     }
 
     /// Carries out what the machine made of a line or a command: writes its lines and queues its events.
@@ -413,12 +382,7 @@ impl Shared {
 
     /// Runs on the output thread once the output ended: reaps the process and reports [`Event::Closed`].
     fn finish(&self, pipe_error: Option<String>, stderr_closed: &mpsc::Receiver<()>) {
-        if pipe_error.is_some() {
-            // Without its output the process is of no use, and it may never exit by itself.
-            let _ = lock(&self.child).kill();
-        }
-        while !self.wait_exit(Duration::MAX) {}
-        let exit_code = lock(&self.child).try_wait().ok().flatten().and_then(|status| status.code());
+        let exit_code = reap(&self.child, pipe_error.is_some());
         // It is gone: so is what it unpacked, which a killed one leaves behind.
         if let Some(temp) = lock(&self.temp).take() {
             reclaim(&temp);
@@ -426,35 +390,12 @@ impl Shared {
         // Let the last error lines through first; bounded, because a grandchild may keep that pipe open.
         let _ = stderr_closed.recv_timeout(Duration::from_secs(1));
         let failure = lock(&self.failure).take();
-        let name = self.dialect.name();
-        let pipe_error = pipe_error.map(|error| format!("reading from {name} failed: {error}"));
-        let error = failure.or(pipe_error).or_else(|| match exit_code {
-            Some(0) => None,
-            Some(code) => Some(match explanation(&lock(&self.said)) {
-                Some(said) => format!("{name} exited with code {code} ({said})"),
-                None => format!("{name} exited with code {code}"),
-            }),
-            None => Some(format!("{name} was terminated by a signal")),
-        });
+        let error = failure.or_else(|| exit_error(self.dialect.name(), pipe_error, exit_code, &self.said, &UNTELLING));
         self.closed.store(true, Ordering::Relaxed);
         *lock(&self.stdin) = None;
         lock(&self.machine).close();
         lock(&self.queue).push_back(Event::Closed { exit_code, error });
         self.deliver();
-    }
-
-    /// Polls until the process has exited (or can no longer be queried); `false` when `limit` passes first.
-    fn wait_exit(&self, limit: Duration) -> bool {
-        let start = Instant::now();
-        loop {
-            if !matches!(lock(&self.child).try_wait(), Ok(None)) {
-                return true;
-            }
-            if start.elapsed() >= limit {
-                return false;
-            }
-            thread::sleep(POLL);
-        }
     }
 }
 
@@ -656,9 +597,7 @@ impl Probe {
 
     fn write(&mut self, message: &Value) -> Result<(), String> {
         let stdin = self.stdin.as_mut().ok_or("it stopped before answering")?;
-        let mut line = message.to_string();
-        line.push('\n');
-        stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).map_err(|error| error.to_string())
+        write_line(stdin, message).map_err(|error| error.to_string())
     }
 
     /// Sends a request and waits for its answer. A refusal of code zero is none of the binary's: it did not
@@ -690,106 +629,15 @@ impl Probe {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        // End of input is its cue to leave; it has nothing to save, so it is not given long.
-        self.stdin = None;
-        let start = Instant::now();
-        while matches!(self.child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(1) {
-            thread::sleep(POLL);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        dismiss(&mut self.child, &mut self.stdin);
         if let Some(temp) = self.temp.take() {
             reclaim(&temp);
         }
     }
 }
 
-/// How many of the binary's last stderr lines are kept to explain an exit.
-const SAID_LINES: usize = 40;
-/// Longest stderr line kept, in bytes; the rest of a longer one is dropped.
-const SAID_LINE: usize = 400;
-
-/// Keeps `line` among the last [`SAID_LINES`] of `said`, cut to [`SAID_LINE`] bytes.
-fn keep_said(said: &mut VecDeque<String>, line: &str) {
-    let mut end = line.len().min(SAID_LINE);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    if said.len() == SAID_LINES {
-        said.pop_front();
-    }
-    said.push_back(line.get(..end).unwrap_or_default().to_owned());
-}
-
-/// What the binary said about why it stopped: the last of its stderr lines that names an error, else its last
-/// line. Lines of a stack trace explain nothing.
-fn explanation(said: &VecDeque<String>) -> Option<&str> {
-    let telling = |line: &&String| {
-        let line = line.trim();
-        !line.is_empty() && !line.starts_with("at ") && !line.starts_with("File \"") && !line.starts_with("goroutine ")
-    };
-    let names_error = |line: &&String| {
-        let lower = line.to_ascii_lowercase();
-        ["error", "exception", "panic", "fatal"].iter().any(|word| lower.contains(word))
-    };
-    let mut lines = said.iter().rev().filter(telling);
-    let last = lines.clone().next();
-    lines.find(names_error).or(last).map(|line| line.trim())
-}
-
-/// `line` without the escape sequences that colour a terminal, which the binary's log lines carry.
-fn strip_ansi(line: &str) -> String {
-    const ESCAPE: char = '\x1b';
-    let mut plain = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c != ESCAPE {
-            plain.push(c);
-        } else if chars.next() == Some('[') {
-            // A control sequence runs up to its final byte, a letter or the like.
-            chars.by_ref().find(|c| ('\x40'..='\x7e').contains(c));
-        }
-    }
-    plain
-}
-
-/// One read from a line-delimited stream.
-#[derive(Debug, PartialEq)]
-enum Line {
-    /// A line, with its newline if it had one. Invalid UTF-8 is replaced, not rejected.
-    Text(String),
-    /// A line longer than the cap; it has been skipped.
-    TooLong,
-    /// End of input.
-    End,
-}
-
-/// Reads one line of at most `cap` bytes (newline not counted), never buffering more than that.
-fn read_line(reader: &mut impl BufRead, cap: usize) -> io::Result<Line> {
-    let mut line = Vec::new();
-    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
-    reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Ok(Line::End);
-    }
-    if line.len() <= cap || line.ends_with(b"\n") {
-        return Ok(Line::Text(String::from_utf8_lossy(&line).into_owned()));
-    }
-    // Skip the rest of the line without keeping it.
-    loop {
-        let chunk = reader.fill_buf()?;
-        let newline = chunk.iter().position(|&byte| byte == b'\n');
-        let used = newline.map_or(chunk.len(), |at| at + 1);
-        reader.consume(used);
-        if newline.is_some() || used == 0 {
-            return Ok(Line::TooLong);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
     use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
 
@@ -921,63 +769,6 @@ mod tests {
         }
         assert_eq!(count.load(Ordering::SeqCst), 4000);
         assert!(lock(&shared.queue).is_empty());
-    }
-
-    #[test]
-    fn an_exit_is_explained_by_the_error_line_not_the_stack() {
-        let mut said = VecDeque::new();
-        for line in ["starting", "RuntimeError: no route to host", "  File \"main.py\", line 3", "    at run (x:1)", ""]
-        {
-            keep_said(&mut said, line);
-        }
-        assert_eq!(explanation(&said), Some("RuntimeError: no route to host"));
-        let mut quiet = VecDeque::new();
-        keep_said(&mut quiet, "shutting down");
-        assert_eq!(explanation(&quiet), Some("shutting down"));
-        assert_eq!(explanation(&VecDeque::new()), None);
-    }
-
-    #[test]
-    fn only_the_end_of_stderr_is_kept_and_long_lines_are_cut_whole_characters() {
-        let mut said = VecDeque::new();
-        for n in 0..SAID_LINES + 5 {
-            keep_said(&mut said, &format!("line {n}"));
-        }
-        assert_eq!(said.len(), SAID_LINES);
-        assert_eq!(said.front().map(String::as_str), Some("line 5"));
-        keep_said(&mut said, &"é".repeat(SAID_LINE));
-        assert_eq!(said.back().map(String::len), Some(SAID_LINE));
-    }
-
-    #[test]
-    fn lines_are_capped() {
-        let input = format!("short\n{}\nexact\r\n{}\nlast", "x".repeat(11), "y".repeat(5000));
-        // A tiny buffer, so that both the read and the skip span several refills.
-        let mut reader = BufReader::with_capacity(4, Cursor::new(input));
-        let mut read = || read_line(&mut reader, 10).unwrap();
-        assert_eq!(read(), Line::Text("short\n".into()));
-        assert_eq!(read(), Line::TooLong);
-        assert_eq!(read(), Line::Text("exact\r\n".into()));
-        assert_eq!(read(), Line::TooLong);
-        assert_eq!(read(), Line::Text("last".into()));
-        assert_eq!(read(), Line::End);
-        assert_eq!(read(), Line::End);
-    }
-
-    #[test]
-    fn invalid_utf8_is_replaced() {
-        let mut reader = Cursor::new(b"{\"a\":\"\xff\"}\n".to_vec());
-        let Line::Text(line) = read_line(&mut reader, 100).unwrap() else { panic!("a line") };
-        assert!(line.starts_with("{\"a\":\"") && line.ends_with("\"}\n") && line.chars().count() == 10);
-    }
-
-    #[test]
-    fn colours_are_stripped_from_log_lines() {
-        let line = "\x1b[2m2026-11-11T17:05:14Z\x1b[0m \x1b[31mERROR\x1b[0m failed to connect";
-        assert_eq!(strip_ansi(line), "2026-11-11T17:05:14Z ERROR failed to connect");
-        assert_eq!(strip_ansi("plain [text]"), "plain [text]");
-        assert_eq!(strip_ansi("cut \x1b[3"), "cut ");
-        assert_eq!(strip_ansi("lone \x1b"), "lone ");
     }
 
     #[test]
