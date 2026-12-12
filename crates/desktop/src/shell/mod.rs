@@ -910,11 +910,10 @@ impl Shell {
             None if text == "/clear" => return,
             None => {
                 let Some(agent) = self.selected_agent().cloned() else { return };
-                let owner = agent.id.clone();
                 if self.ready(agent.clone()).is_none() {
                     return;
                 }
-                let mut session = Session::new(&owner);
+                let mut session = Session::new(&agent.id);
                 session.workdir.clone_from(&self.pending_folder);
                 // Asked for here, made when the message goes.
                 session.worktree = self.pending_worktree.then(atroxabot_core::Worktree::default);
@@ -1310,8 +1309,7 @@ impl Shell {
             }
             return;
         }
-        let on_call = self.call.as_ref().is_some_and(|call| call.session == session);
-        let speaking = on_call && self.call.as_ref().is_some_and(|call| !call.hold);
+        let speaking = self.call.as_ref().is_some_and(|call| call.session == session && !call.hold);
         let suggesting = self.suggesting();
         let Some(thread) = self.threads.get_mut(session) else { return };
         thread.session.apply(&event);
@@ -2178,8 +2176,7 @@ impl Shell {
                     }
                 }
                 None if finding => {
-                    let open = self.current.as_deref().and_then(|id| self.threads.get_mut(id));
-                    if let Some(find) = open.and_then(|thread| thread.find.as_mut()) {
+                    if let Some(find) = self.thread_mut().and_then(|thread| thread.find.as_mut()) {
                         find.editor.insert(text);
                     }
                 }

@@ -251,9 +251,7 @@ impl Shell {
     /// taken, so it does not come back once the box is emptied.
     pub(super) fn take_suggestion(&mut self) {
         let Some(guess) = self.suggestion_shown().map(str::to_owned) else { return };
-        if let Some(thread) = self.thread_mut() {
-            thread.suggestion = None;
-        }
+        self.drop_suggestion();
         self.composer.editor.insert(&guess);
     }
 
