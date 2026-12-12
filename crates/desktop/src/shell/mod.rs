@@ -165,13 +165,6 @@ pub(super) enum Standing {
     Unknown,
 }
 
-/// Something the user is told, on a card under the top bar, until they dismiss it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Notice {
-    /// What it says.
-    text: String,
-}
-
 /// The whole user interface.
 pub struct Shell {
     /// The user's settings; the app saves them when asked to.
@@ -212,8 +205,8 @@ pub struct Shell {
     found: HashMap<Cli, bool>,
     /// The tools whose updater was opened: their accounts are asked again when the user comes back.
     updated: HashSet<Cli>,
-    /// Problems to tell the user about, oldest first.
-    notices: Vec<Notice>,
+    /// Problems to tell the user about, each on a card under the top bar until they dismiss it; oldest first.
+    notices: Vec<String>,
     /// Warnings from the agents' processes already told this run: each process says them again as it starts.
     warned: HashSet<String>,
     call: Option<CallView>,
@@ -581,8 +574,8 @@ impl Shell {
     /// so, and the tray above its message box says when it goes on.
     pub fn notify(&mut self, text: String) {
         // Said again, it is the same card.
-        self.notices.retain(|notice| notice.text != text);
-        self.notices.push(Notice { text });
+        self.notices.retain(|notice| *notice != text);
+        self.notices.push(text);
         // Old ones make way: three are plenty to read.
         let extra = self.notices.len().saturating_sub(3);
         self.notices.drain(..extra);
@@ -1931,7 +1924,7 @@ impl Shell {
         let mut y = canvas.y + theme::HEADER_HEIGHT + 8.0;
         let mut close = None;
         for (index, notice) in self.notices.iter().enumerate() {
-            let text = p.layout(&notice.text, theme::SMALL, Some(width - 60.0));
+            let text = p.layout(notice, theme::SMALL, Some(width - 60.0));
             let card = Rect::new(x, y, width, text.height() + 24.0);
             p.shadow(Rect::new(card.x, card.y + 4.0, card.w, card.h), t.shadow, theme::RADIUS, 14.0);
             p.bordered(card, t.surface, theme::RADIUS, 1.0, fade(t.danger, 0.5));
@@ -3712,7 +3705,7 @@ mod tests {
         actions.clear();
         shell.send("Hello", false, Vec::new(), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })) && shell.current.is_none());
-        assert!(shell.notices.last().is_some_and(|notice| notice.text.contains("is not signed in")));
+        assert!(shell.notices.last().is_some_and(|notice| notice.contains("is not signed in")));
 
         // Signed in (with where the plan's limits stand): it goes, with Codex's default model at its effort.
         let CodexAccount::Ready(info) = shell.codex[&account.id].clone() else { panic!("known") };
@@ -3811,7 +3804,7 @@ mod tests {
         assert_eq!(shell.standing(&account), Standing::Missing);
         shell.send("Hello", false, Vec::new(), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })));
-        assert!(shell.notices.iter().any(|notice| notice.text.contains("Antigravity is not installed")));
+        assert!(shell.notices.iter().any(|notice| notice.contains("Antigravity is not installed")));
 
         // Back in the window with the settings open, it is looked for again, once however often.
         shell.modal = Some(Modal::Settings(Box::new(settings::Settings::new(settings::Tab::Providers))));

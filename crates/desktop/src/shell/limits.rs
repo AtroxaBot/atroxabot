@@ -1031,7 +1031,7 @@ mod tests {
         }
         run_out(&mut shell, &session, unix_now() + 600, &mut actions);
         assert!(shell.threads[&session].resume.is_none());
-        assert!(shell.notices.iter().any(|notice| notice.text.contains("no longer goes on by itself")));
+        assert!(shell.notices.iter().any(|notice| notice.contains("no longer goes on by itself")));
         // A turn that ends well starts the count over.
         shell.send("Try again", false, Vec::new(), &mut actions);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
