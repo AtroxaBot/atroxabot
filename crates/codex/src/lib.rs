@@ -120,8 +120,6 @@ pub enum Decision {
     AcceptForSession,
     /// Do not; the agent carries on and may try something else.
     Decline,
-    /// Do not, and stop the turn.
-    Cancel,
 }
 
 /// What Codex offers for an account, from [`info`].
@@ -481,28 +479,6 @@ pub enum Item {
         /// The whole item.
         raw: Value,
     },
-}
-
-impl Item {
-    /// The item's id, which its deltas name.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        match self {
-            Self::AgentMessage { id, .. }
-            | Self::Reasoning { id, .. }
-            | Self::Command { id, .. }
-            | Self::FileChange { id, .. }
-            | Self::McpToolCall { id, .. }
-            | Self::ToolCall { id, .. }
-            | Self::WebSearch { id, .. }
-            | Self::Collab { id, .. }
-            | Self::Plan { id, .. }
-            | Self::ImageView { id, .. }
-            | Self::Compaction { id }
-            | Self::UserMessage { id, .. }
-            | Self::Other { id, .. } => id,
-        }
-    }
 }
 
 /// How an item is doing.

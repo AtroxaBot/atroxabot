@@ -199,13 +199,11 @@ impl Machine {
                 Decision::Accept => "accept",
                 Decision::AcceptForSession => "acceptForSession",
                 Decision::Decline => "decline",
-                Decision::Cancel => "cancel",
             }}),
             Reply::Review => json!({"decision": match decision {
                 Decision::Accept => json!("approved"),
                 Decision::AcceptForSession => json!("approved_for_session"),
                 Decision::Decline => json!({"denied": {"rejection": "The user declined."}}),
-                Decision::Cancel => json!("abort"),
             }}),
             Reply::Permissions(wanted) => permissions_granted(wanted, decision),
             Reply::Answers => return Err(unknown()),
@@ -579,7 +577,7 @@ fn permissions_granted(wanted: &Value, decision: Decision) -> Value {
     let scope = match decision {
         Decision::Accept => "turn",
         Decision::AcceptForSession => "session",
-        Decision::Decline | Decision::Cancel => return json!({"permissions": {}, "scope": "turn"}),
+        Decision::Decline => return json!({"permissions": {}, "scope": "turn"}),
     };
     // Only the parts asked for: a `null` part is not a grant Codex accepts.
     let granted: Map<String, Value> = ["network", "fileSystem"]
@@ -1154,17 +1152,14 @@ mod tests {
         let line = machine.respond("srv-8", Decision::AcceptForSession).unwrap();
         assert_eq!(line, json!({"id": "srv-8", "result": {"decision": "acceptForSession"}}));
 
-        for (id, decision, word) in [(9, Decision::Decline, "decline"), (10, Decision::Cancel, "cancel")] {
-            ask(&mut machine, json!(id), "item/commandExecution/requestApproval");
-            let line = machine.respond(&id.to_string(), decision).unwrap();
-            assert_eq!(line, json!({"id": id, "result": {"decision": word}}));
-        }
+        ask(&mut machine, json!(9), "item/commandExecution/requestApproval");
+        let line = machine.respond("9", Decision::Decline).unwrap();
+        assert_eq!(line, json!({"id": 9, "result": {"decision": "decline"}}));
 
         let legacy = [
             (Decision::Accept, json!("approved")),
             (Decision::AcceptForSession, json!("approved_for_session")),
             (Decision::Decline, json!({"denied": {"rejection": "The user declined."}})),
-            (Decision::Cancel, json!("abort")),
         ];
         for (decision, word) in legacy {
             for method in ["execCommandApproval", "applyPatchApproval"] {
@@ -1195,11 +1190,9 @@ mod tests {
         let line = machine.respond("12", Decision::AcceptForSession).unwrap();
         assert_eq!(line, json!({"id": 12, "result": {"permissions": both, "scope": "session"}}));
 
-        for decision in [Decision::Decline, Decision::Cancel] {
-            ask(&mut machine, network.clone());
-            let line = machine.respond("12", decision).unwrap();
-            assert_eq!(line, json!({"id": 12, "result": {"permissions": {}, "scope": "turn"}}));
-        }
+        ask(&mut machine, network);
+        let line = machine.respond("12", Decision::Decline).unwrap();
+        assert_eq!(line, json!({"id": 12, "result": {"permissions": {}, "scope": "turn"}}));
         // A request that names no permissions grants none.
         ask(&mut machine, json!("junk"));
         let line = machine.respond("12", Decision::Accept).unwrap();

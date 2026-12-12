@@ -872,7 +872,6 @@ mod tests {
         let item = || Item::Compaction { id: "k1".into() };
         assert_eq!(note(&line("item/started")), (Some("t1".into()), Event::ItemStarted(item())));
         assert_eq!(note(&line("item/completed")), (Some("t1".into()), Event::ItemCompleted(item())));
-        assert_eq!(item().id(), "k1");
     }
 
     #[test]
