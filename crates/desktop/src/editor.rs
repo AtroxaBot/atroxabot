@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use crate::font::{is_emoji_joiner, is_regional_indicator};
+
 /// An editable string with a caret and an optional selection.
 #[derive(Debug, Clone, Default)]
 pub struct Editor {
@@ -219,14 +221,13 @@ fn cluster_end(text: &str, i: usize) -> usize {
     let Some((_, first)) = chars.next() else {
         return i;
     };
-    let regional = |c: char| matches!(c as u32, 0x1F1E6..=0x1F1FF);
     let mut end = i + first.len_utf8();
     let mut prev = first;
     while let Some(&(j, c)) = chars.peek() {
-        let joins = crate::font::is_emoji_joiner(c)
+        let joins = is_emoji_joiner(c)
             || is_combining(c)
             || prev == '\u{200D}'
-            || (regional(prev) && regional(c) && j == i + first.len_utf8());
+            || (is_regional_indicator(prev) && is_regional_indicator(c) && j == i + first.len_utf8());
         if !joins {
             break;
         }

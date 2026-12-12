@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::atlas::{NO_SHELF, Shelves};
 pub use crate::font::{FontId, Fonts};
-use crate::font::{Layer, is_cjk, is_emoji_joiner, is_invisible};
+use crate::font::{Layer, is_cjk, is_emoji_joiner, is_invisible, is_regional_indicator};
 use crate::raster::Bitmap;
 
 /// Side length of the square R8 glyph atlas texture. 2048 is the largest
@@ -149,10 +149,6 @@ pub struct Decoration {
     pub baseline: f32,
     /// The run's styling.
     pub run: Run,
-}
-
-fn is_regional_indicator(c: char) -> bool {
-    matches!(c as u32, 0x1F1E6..=0x1F1FF)
 }
 
 /// Mutable state of a layout pass.

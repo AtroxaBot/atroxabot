@@ -225,6 +225,8 @@ fn outline(data: &str, sink: &mut dyn OutlineBuilder) {
             let (x, y) = (reader.number()?, reader.number()?);
             Some(if relative { (from.0 + x, from.1 + y) } else { (x, y) })
         };
+        // `S` and `T` mirror the last curve's control point.
+        let mirrored = control.map_or(pen, |last| (2.0 * pen.0 - last.0, 2.0 * pen.1 - last.1));
         let mut next_control = None;
         match command.to_ascii_uppercase() {
             b'M' => {
@@ -249,22 +251,13 @@ fn outline(data: &str, sink: &mut dyn OutlineBuilder) {
                 pen = to;
             }
             kind @ (b'C' | b'S') => {
-                // `S` mirrors the last curve's second control point.
-                let first = if kind == b'C' {
-                    point(&mut reader)
-                } else {
-                    Some(control.map_or(pen, |last| (2.0 * pen.0 - last.0, 2.0 * pen.1 - last.1)))
-                };
+                let first = if kind == b'C' { point(&mut reader) } else { Some(mirrored) };
                 let (Some(c1), Some(c2), Some(to)) = (first, point(&mut reader), point(&mut reader)) else { return };
                 sink.curve_to(up(c1).0, up(c1).1, up(c2).0, up(c2).1, up(to).0, up(to).1);
                 (pen, next_control) = (to, Some(c2));
             }
             kind @ (b'Q' | b'T') => {
-                let first = if kind == b'Q' {
-                    point(&mut reader)
-                } else {
-                    Some(control.map_or(pen, |last| (2.0 * pen.0 - last.0, 2.0 * pen.1 - last.1)))
-                };
+                let first = if kind == b'Q' { point(&mut reader) } else { Some(mirrored) };
                 let (Some(c), Some(to)) = (first, point(&mut reader)) else { return };
                 sink.quad_to(up(c).0, up(c).1, up(to).0, up(to).1);
                 (pen, next_control) = (to, Some(c));
