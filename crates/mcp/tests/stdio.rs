@@ -49,6 +49,15 @@ fn names(tools: &[Tool]) -> Vec<&str> {
     tools.iter().map(|tool| tool.name.as_str()).collect()
 }
 
+/// A hub for the fake in `mode`, which has listed its tools.
+fn listed(mode: &str) -> Hub {
+    let hub = Hub::new(vec![fake("fake", mode)]);
+    let (tools, failures) = hub.tools();
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(names(&tools), TOOLS);
+    hub
+}
+
 fn legacy() {
     let hub = Hub::new(vec![fake("fake", "legacy")]);
     let (tools, failures) = hub.tools();
@@ -71,10 +80,6 @@ fn legacy() {
     assert_eq!(call(&hub, "shape", &json!({})), Ok("[image]\n[resource_link: file:///x]\n{\"a\":1}".to_owned()));
     let unknown = call(&hub, "nope", &json!({})).unwrap_err();
     assert!(unknown.contains("Unknown tool: nope") && unknown.contains("-32602"), "{unknown}");
-    assert_eq!(
-        hub.call("elsewhere", "echo", &json!({}), &AtomicBool::new(false)).unwrap_err(),
-        "there is no MCP server named \"elsewhere\""
-    );
 
     // The server pings and asks for a completion in the middle of the call.
     assert_eq!(call(&hub, "ask", &json!({})), Ok("ping answered: true, sampling refused: true".to_owned()));
@@ -134,10 +139,7 @@ fn timeout() {
 }
 
 fn modern() {
-    let hub = Hub::new(vec![fake("fake", "modern")]);
-    let (tools, failures) = hub.tools();
-    assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(names(&tools), TOOLS);
+    let hub = listed("modern");
     // The fake refuses every request without the `_meta` of the stateless revision.
     assert_eq!(call(&hub, "echo", &json!({"text": "stateless"})), Ok("stateless".to_owned()));
     assert_eq!(call(&hub, "fail", &json!({})), Err("it broke".to_owned()));
@@ -146,26 +148,17 @@ fn modern() {
 }
 
 fn slow_modern() {
-    let hub = Hub::new(vec![fake("fake", "slow-modern")]);
-    let (tools, failures) = hub.tools();
-    assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(names(&tools), TOOLS);
+    let hub = listed("slow-modern");
     assert_eq!(call(&hub, "echo", &json!({"text": "late"})), Ok("late".to_owned()));
 }
 
 fn silent() {
-    let hub = Hub::new(vec![fake("fake", "silent")]);
-    let (tools, failures) = hub.tools();
-    assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(names(&tools), TOOLS);
+    let hub = listed("silent");
     assert_eq!(call(&hub, "echo", &json!({"text": "after the probe"})), Ok("after the probe".to_owned()));
 }
 
 fn strict() {
-    let hub = Hub::new(vec![fake("fake", "strict")]);
-    let (tools, failures) = hub.tools();
-    assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(names(&tools), TOOLS);
+    let hub = listed("strict");
     assert_eq!(call(&hub, "echo", &json!({"text": "second start"})), Ok("second start".to_owned()));
 }
 

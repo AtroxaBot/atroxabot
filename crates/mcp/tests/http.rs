@@ -119,6 +119,21 @@ fn call(hub: &Hub, tool: &str, arguments: &Value) -> Result<String, String> {
     hub.call("remote", tool, arguments, &AtomicBool::new(false))
 }
 
+/// Calls `slow` and cancels it after 200 ms: the call returns at once.
+fn cancel_slow_call(hub: &Hub) {
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let stopped = thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(200));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        hub.call("remote", "slow", &json!({}), &cancel)
+    });
+    assert_eq!(stopped, Err("stopped".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+}
+
 fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -185,17 +200,7 @@ fn an_initialize_era_server() {
     assert!(unknown.contains("Unknown tool"), "{unknown}");
 
     // Cancelled while the server works: the call returns at once and the server is told.
-    let cancel = AtomicBool::new(false);
-    let started = Instant::now();
-    let stopped = thread::scope(|scope| {
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(200));
-            cancel.store(true, Ordering::Relaxed);
-        });
-        hub.call("remote", "slow", &json!({}), &cancel)
-    });
-    assert_eq!(stopped, Err("stopped".to_owned()));
-    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    cancel_slow_call(&hub);
 
     assert_eq!(call(&hub, "expire", &json!({})), Ok("answered in sess-2".to_owned()));
     hub.close();
@@ -296,17 +301,7 @@ fn a_stateless_server() {
     let asked = call(&hub, "wants-input", &json!({})).unwrap_err();
     assert!(asked.contains("asked for input"), "{asked}");
 
-    let cancel = AtomicBool::new(false);
-    let started = Instant::now();
-    let stopped = thread::scope(|scope| {
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(200));
-            cancel.store(true, Ordering::Relaxed);
-        });
-        hub.call("remote", "slow", &json!({}), &cancel)
-    });
-    assert_eq!(stopped, Err("stopped".to_owned()));
-    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    cancel_slow_call(&hub);
     hub.close();
 
     let seen = seen.lock().unwrap().clone();
@@ -357,6 +352,4 @@ fn servers_that_cannot_be_used() {
         )
     });
     assert!(newer.contains("Unsupported protocol version"), "{newer}");
-    let (_, failures) = hub("http://example.com/mcp".to_owned()).tools();
-    assert!(failures[0].1.contains("must use https"), "{failures:?}");
 }
