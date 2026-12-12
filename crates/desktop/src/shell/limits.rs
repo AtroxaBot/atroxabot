@@ -641,6 +641,17 @@ mod tests {
         LimitWindow { name: name.into(), used, resets, label: String::new() }
     }
 
+    /// What an account reports once its 5 hours are used up, until `resets`.
+    fn spent(resets: u64) -> Limits {
+        Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets,
+            kind: String::new(),
+            windows: vec![window("five_hour", 1.0, resets)],
+        }
+    }
+
     /// Two Claude accounts, both signed in, and a session at work on the
     /// first (with Opus at high effort) when the settings say `out`.
     fn two_accounts(out: OutOfLimits) -> (Shell, String, Vec<Action>) {
@@ -671,10 +682,7 @@ mod tests {
 
     /// The account the turn runs on is refused until `resets`, and Claude Code ends the turn on it.
     fn run_out(shell: &mut Shell, session: &str, resets: u64, actions: &mut Vec<Action>) {
-        let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets, label: String::new() };
-        let limits =
-            Limits { at: unix_now(), status: "rejected".into(), resets, kind: String::new(), windows: vec![window] };
-        shell.agent_event(session, AgentEvent::Limits(limits), actions);
+        shell.agent_event(session, AgentEvent::Limits(spent(resets)), actions);
         shell.agent_event(session, AgentEvent::ReplyStarted, actions);
         shell.agent_event(session, AgentEvent::Text("You've hit your limit · resets 7pm".into()), actions);
         shell.agent_event(session, AgentEvent::LimitReached, actions);
@@ -750,17 +758,8 @@ mod tests {
 
     /// The models Claude Code lists for an account, by the name each is chosen by.
     fn lists(shell: &mut Shell, account: &str, models: &[&str]) {
-        let mut info = ClaudeInfo::default();
-        info.account.email = "me@example.com".into();
-        info.models = models
-            .iter()
-            .map(|value| atroxabot_core::ClaudeModel {
-                value: (*value).to_owned(),
-                efforts: vec!["low".into(), "medium".into(), "high".into()],
-                ..atroxabot_core::ClaudeModel::default()
-            })
-            .collect();
-        shell.claude_info(account, Ok(info));
+        let models: Vec<(&str, &str)> = models.iter().map(|value| (*value, "")).collect();
+        resolves(shell, account, &models);
     }
 
     #[test]
@@ -893,15 +892,7 @@ mod tests {
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Wait);
         shell.choose(Menu::Provider, "work", &mut actions);
         let later = unix_now() + 7_200;
-        let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: later, label: String::new() };
-        let limits = Limits {
-            at: unix_now(),
-            status: "rejected".into(),
-            resets: later,
-            kind: String::new(),
-            windows: vec![window],
-        };
-        shell.limits.insert("work".into(), limits);
+        shell.limits.insert("work".into(), spent(later));
         actions.clear();
         run_out(&mut shell, &session, unix_now() + 3_600, &mut actions);
         assert!(sent(&actions).is_empty());
@@ -1016,15 +1007,7 @@ mod tests {
     fn with_every_account_out_it_waits_for_the_first_to_lift() {
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Switch);
         let soon = unix_now() + 900;
-        let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: soon, label: String::new() };
-        let work = Limits {
-            at: unix_now(),
-            status: "rejected".into(),
-            resets: soon,
-            kind: String::new(),
-            windows: vec![window],
-        };
-        shell.limits.insert("work".into(), work);
+        shell.limits.insert("work".into(), spent(soon));
         run_out(&mut shell, &session, unix_now() + 7_200, &mut actions);
         assert!(sent(&actions).is_empty());
         let resume = shell.threads[&session].resume.clone().expect("it waits");
