@@ -136,7 +136,7 @@ impl Source {
 }
 
 impl fmt::Display for Source {
-    /// How it is shown: `owner/name@ref/folder`, an address, or a path.
+    /// How it is shown: `owner/name@ref · folder`, an address, or a path.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (place, reference, folder) = match self {
             Self::GitHub { repo, reference, folder } => (repo, reference, folder),

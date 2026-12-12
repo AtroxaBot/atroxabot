@@ -459,7 +459,6 @@ impl Ledger {
             longest = longest.max(run);
             previous = Some(*day);
         }
-        // The run that ends today, or yesterday while today is still open.
         let current = match previous {
             Some(last) if last == today || last + 1 == today => run,
             _ => 0,
@@ -496,7 +495,7 @@ fn records_of(session: &Session, reply: &Reply, prompts: u64) -> Vec<Record> {
         day: at / DAY,
         agent: session.agent.clone(),
         session: session.id.clone(),
-        // Only a Claude account is on record in a session.
+        // Only an account is on record in a session.
         provider: session.account.clone(),
         provider_name: String::new(),
         provider_mark: String::new(),

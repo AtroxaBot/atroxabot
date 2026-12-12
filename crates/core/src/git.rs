@@ -1,7 +1,7 @@
 //! What the app shows and does about a folder's git repository, through the
-//! user's own `git`: the branch, what changed, a file's diff, committing,
-//! pushing and switching branch; and, through the user's own `gh`, the pull
-//! request the branch is on. Every call blocks; run it off the UI thread.
+//! user's own `git`: the branch, what changed, a file's diff and switching
+//! branch; and, through the user's own `gh`, the pull request the branch is
+//! on. Every call blocks; run it off the UI thread.
 
 use std::path::Path;
 use std::process::{Command, Stdio};

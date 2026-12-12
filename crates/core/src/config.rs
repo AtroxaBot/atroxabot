@@ -304,7 +304,7 @@ impl std::fmt::Debug for VoiceSettings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Saved API connections; the Claude Agent one is built in, not listed.
+    /// Saved connections; the Claude Agent one is built in, not listed.
     pub connections: Vec<Connection>,
     /// Voice providers and devices.
     pub voice: VoiceSettings,

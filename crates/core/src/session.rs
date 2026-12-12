@@ -155,10 +155,10 @@ pub struct Session {
     pub updated: u64,
     /// The folder it works in; empty for the user's home directory.
     pub workdir: String,
-    /// The Claude Agent's own session id, to resume its context; empty for
+    /// The account engine's own session id, to resume its context; empty for
     /// API engines, whose context is rebuilt from `entries`.
     pub remote: String,
-    /// The Claude account (a connection's id) `remote` belongs to: another
+    /// The account (a connection's id) `remote` belongs to: another
     /// account keeps its own history and cannot resume it.
     pub account: String,
     /// How many tokens the model's context holds, as the engine last said; 0 when unknown.
@@ -187,7 +187,7 @@ pub struct Session {
     /// over without it. Empty until then, and for the account engines.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub system: String,
-    /// What an account engine (Claude Code, Codex) was told of the agent's
+    /// What an account engine was told of the agent's
     /// notes when it first started the session ([`Agent::memory_section`]):
     /// every later start says the same, whatever the notes hold by then,
     /// so the engine resumes the conversation under the system prompt it
@@ -488,7 +488,6 @@ impl Session {
             let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
             let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
             match call.name.as_str() {
-                // An API agent's `todo` takes the same list.
                 "TodoWrite" | "todo" => {
                     let listed = input.get("todos").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
                     todos = (1..)
@@ -619,7 +618,7 @@ impl Session {
         )
     }
 
-    /// The agent's own prompt for an account engine (Claude Code, Codex)
+    /// The agent's own prompt for an account engine
     /// that starts or resumes this session: its instructions as they are
     /// now, where it works, and its notes as the session first saw them.
     /// The second value is what it says of the notes when that was made

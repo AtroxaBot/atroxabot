@@ -343,7 +343,6 @@ fn create(root: &Path, folder: &Path, id: &str, title: &str) -> Result<(Worktree
     let start = out(folder, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .filter(|start| !start.is_empty())
         .ok_or("This repository has no commit yet: commit something first, then a worktree can be made.")?;
-    // The branch it is on; a commit when it is on none.
     let base = checked_out(folder).filter(|base| !base.is_empty()).unwrap_or_else(|| start.clone());
     // Where in the repository the session works: the same place in the worktree.
     let inside = out(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
