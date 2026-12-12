@@ -241,10 +241,10 @@ fn outline(data: &str, sink: &mut dyn OutlineBuilder) {
             }
             b'H' | b'V' => {
                 let Some(value) = reader.number() else { return };
-                let to = match (command, relative) {
-                    (b'H', _) => (value, pen.1),
-                    (b'h', _) => (pen.0 + value, pen.1),
-                    (b'V', _) => (pen.0, value),
+                let to = match command {
+                    b'H' => (value, pen.1),
+                    b'h' => (pen.0 + value, pen.1),
+                    b'V' => (pen.0, value),
                     _ => (pen.0, pen.1 + value),
                 };
                 sink.line_to(up(to).0, up(to).1);

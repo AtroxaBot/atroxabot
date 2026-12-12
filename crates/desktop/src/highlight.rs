@@ -656,7 +656,7 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
                 continue;
             }
         }
-        if c.is_ascii_digit() && !code[..i].ends_with(|p: char| ident_char(p)) {
+        if c.is_ascii_digit() && !code[..i].ends_with(ident_char) {
             let len = tail.find(|x: char| !(x.is_ascii_alphanumeric() || x == '_' || x == '.')).unwrap_or(tail.len());
             out.push((i..i + len, Token::Number));
             i += len;
