@@ -227,15 +227,6 @@ fn usual_dirs() -> Vec<PathBuf> {
     dirs.into_iter().flatten().collect()
 }
 
-/// Runs `grok --version` and returns the version number, e.g. `2.0.3`. Waits at most half a minute.
-///
-/// # Errors
-/// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
-/// [`Error::Version`] when it does not answer in time or prints something else.
-pub fn cli_version(path: &Path) -> Result<String, Error> {
-    atroxabot_acp::cli_version(path, ASK_TIMEOUT)
-}
-
 /// The environment that selects another account's folder (`home`): where the binary keeps that account's
 /// sign-in, settings and sessions, instead of the user's own `~/.grok`. What it keeps there stays its own:
 /// nothing here reads or writes it.
@@ -315,9 +306,8 @@ mod tests {
     #[test]
     fn a_missing_binary_is_a_spawn_error() {
         let missing = env::temp_dir().join("atroxabot-no-such-dir").join("grok.exe");
-        let options = Options { cli_path: Some(missing.clone()), ..Options::default() };
+        let options = Options { cli_path: Some(missing), ..Options::default() };
         assert!(matches!(connect(&options, |_| {}), Err(Error::Spawn(_))));
         assert!(matches!(info(&options), Err(Error::Spawn(_))));
-        assert!(matches!(cli_version(&missing), Err(Error::Spawn(_))));
     }
 }

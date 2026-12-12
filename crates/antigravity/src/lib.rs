@@ -23,7 +23,7 @@ pub use atroxabot_acp::{
     PlanStatus, PlanStep, Question, QuestionRequest, Session, SlashCommand, TokenUsage, Tool, ToolKind, ToolStatus,
     TurnStatus, Value,
 };
-pub use cli::{cli_version, find_cli, login_args, profile_env};
+pub use cli::{find_cli, login_args, profile_env};
 
 /// How to launch the Antigravity binary. `Options::default()` is a plain session in the current directory.
 #[derive(Debug, Clone, Default)]
