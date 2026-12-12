@@ -1,0 +1,11 @@
+[package]
+name = "atroxabot-cli"
+description = "What the transports of the installed agent CLIs share: starting a binary as it was published and asking it on its command line."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

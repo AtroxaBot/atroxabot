@@ -10,7 +10,8 @@
 //! and is signed in however the user set it up with `codex login`. A request of the binary for fresh tokens is
 //! refused.
 //!
-//! Blocking I/O and std threads only; the single dependency is `serde_json`.
+//! Blocking I/O and std threads only; the dependencies are `serde_json` and `atroxabot-cli` (what the
+//! transports of the installed CLIs share).
 
 mod cli;
 mod machine;
@@ -683,6 +684,18 @@ pub enum Error {
     Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
+}
+
+impl Error {
+    /// This crate's error for one of what it shares with the other transports (`atroxabot-cli`).
+    pub(crate) fn from_cli(error: atroxabot_cli::Error) -> Self {
+        match error {
+            atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
+            atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
+            atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
+        }
+    }
 }
 
 impl fmt::Display for Error {

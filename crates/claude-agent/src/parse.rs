@@ -3,9 +3,9 @@
 //! Nothing here trusts the input: missing or mistyped fields fall back to empty values, unknown messages pass
 //! through as [`Event::Other`], and `serde_json` bounds the nesting depth.
 
+use atroxabot_cli::preview;
 use serde_json::Value;
 
-use crate::cli::preview;
 use crate::{
     Account, BackgroundTask, Block, ContextCategory, ContextDetail, ContextUsage, Elicitation, Event, Info, Init,
     McpServerStatus, ModelInfo, ModelUsage, PermissionRequest, PlanLimits, PlanUsage, RateLimit, RateWindow,

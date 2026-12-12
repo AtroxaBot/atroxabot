@@ -2,17 +2,18 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
+
+use atroxabot_cli::{preview, run};
 
 use crate::{Error, Options, SystemPrompt};
 
 /// How long `claude --version` may take; a cold start of the binary takes a second or two.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How much of what `claude --version` prints is read, in bytes.
+const VERSION_OUTPUT: u64 = 4096;
 
 /// Finds the installed Claude Code binary: every `PATH` directory first, then the installers' usual locations.
 ///
@@ -50,28 +51,7 @@ pub fn find_cli() -> Option<PathBuf> {
 /// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
 /// [`Error::Version`] when it does not answer in time or prints something else.
 pub fn cli_version(path: &Path) -> Result<String, Error> {
-    let mut child = command(path)?
-        .arg("-v")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(Error::Spawn)?;
-    let stdout = child.stdout.take();
-    let (sender, receiver) = mpsc::channel();
-    // A thread, so that a binary that hangs (or a grandchild holding the pipe) cannot block the caller.
-    let reader = thread::Builder::new().name("claude-agent-version".into()).spawn(move || {
-        let mut output = String::new();
-        if let Some(stdout) = stdout {
-            let _ = stdout.take(4096).read_to_string(&mut output);
-        }
-        let _ = sender.send(output);
-    });
-    let output = receiver.recv_timeout(VERSION_TIMEOUT);
-    let _ = child.kill();
-    let _ = child.wait();
-    reader.map_err(Error::Io)?;
-    let output = output.map_err(|_| Error::Version("no answer within ten seconds".into()))?;
+    let output = run(path, &["-v"], &[], VERSION_TIMEOUT, VERSION_OUTPUT).map_err(Error::from_cli)?;
     parse_version(&output).ok_or_else(|| Error::Version(format!("unexpected output {:?}", preview(&output))))
 }
 
@@ -83,41 +63,9 @@ fn parse_version(output: &str) -> Option<String> {
     (!major.is_empty() && !minor.is_empty() && !patch.is_empty()).then(|| format!("{major}.{minor}.{patch}"))
 }
 
-/// The first 200 characters of `text`, for error messages.
-pub(crate) fn preview(text: &str) -> String {
-    text.chars().take(200).collect()
-}
-
 /// A `Command` for the binary at `path`, run directly and without a console window.
 pub(crate) fn command(path: &Path) -> Result<Command, Error> {
-    if cfg!(windows) && is_batch_script(&path.to_string_lossy()) {
-        return Err(Error::BatchScript(path.to_owned()));
-    }
-    let mut command = Command::new(path);
-    hide_console(&mut command);
-    Ok(command)
-}
-
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    /// `CREATE_NO_WINDOW`: a GUI parent must not flash a console.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
-
-/// Whether any component of `path` names a `.bat`/`.cmd` script, as Windows would resolve it (trailing dots and
-/// spaces stripped, drive prefixes and stream names split off). Windows runs those through `cmd.exe`, which
-/// re-parses the command line, so arguments could inject commands.
-fn is_batch_script(path: &str) -> bool {
-    path.split(['/', '\\']).flat_map(|component| component.split(':')).any(|segment| {
-        // Not `Path::extension`: Windows counts a bare `.cmd` as a batch script, `Path` sees no extension in it.
-        let extension = segment.trim_end_matches(['.', ' ']).rsplit_once('.').map(|(_, extension)| extension);
-        extension.is_some_and(|extension| ["bat", "cmd"].iter().any(|batch| extension.eq_ignore_ascii_case(batch)))
-    })
+    atroxabot_cli::command(path).map_err(Error::from_cli)
 }
 
 /// Whether `value` holds characters `cmd.exe` interprets. Refused in values that often come from outside
@@ -355,25 +303,6 @@ mod tests {
         assert!(matches!(command(Path::new("C:\\npm\\claude.cmd")), Err(Error::BatchScript(_))));
         assert!(matches!(cli_version(Path::new("claude.bat")), Err(Error::BatchScript(_))));
         assert!(command(Path::new("C:\\bin\\claude.exe")).is_ok());
-    }
-
-    #[test]
-    fn batch_scripts_are_recognised_however_they_are_spelled() {
-        for script in [
-            "claude.cmd",
-            "C:\\x\\claude.CMD",
-            "a/claude.bat",
-            "claude.cmd. ",
-            "claude.cmd:stream",
-            "C:claude.bat",
-            ".cmd",
-        ] {
-            assert!(is_batch_script(script), "{script}");
-        }
-        assert!(is_batch_script("claude.cmd\\...\\.."), "a batch component anywhere counts");
-        for native in ["claude.exe", "C:\\Users\\cmd\\claude.exe", "/usr/local/bin/claude", "claude.cmdx"] {
-            assert!(!is_batch_script(native), "{native}");
-        }
     }
 
     #[test]

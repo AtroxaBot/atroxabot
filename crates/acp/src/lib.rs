@@ -16,7 +16,8 @@
 //! [`Event::SignInRequired`]; signing in is the binary's own command, started by the caller in a terminal the
 //! user sees.
 //!
-//! Blocking I/O and std threads only; the single dependency is `serde_json`.
+//! Blocking I/O and std threads only; the dependencies are `serde_json` and `atroxabot-cli` (what the
+//! transports of the installed CLIs share).
 
 mod machine;
 mod parse;
@@ -27,7 +28,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use process::{cli_version, command, find_binary, parse_version, run, under};
+pub use atroxabot_cli::{parse_version, under};
+pub use process::{cli_version, command, find_binary, run};
 pub use serde_json::Value;
 pub use session::{Session, info};
 
@@ -510,6 +512,20 @@ pub enum Error {
     Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
+}
+
+impl Error {
+    /// This crate's error for one of what it shares with the other transports (`atroxabot-cli`).
+    pub(crate) fn from_cli(error: atroxabot_cli::Error) -> Self {
+        match error {
+            atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
+            atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
+            atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Timeout(limit) => {
+                Self::Version(format!("no answer within {} seconds", limit.as_secs()))
+            }
+        }
+    }
 }
 
 impl fmt::Display for Error {

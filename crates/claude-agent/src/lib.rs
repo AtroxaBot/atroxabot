@@ -9,7 +9,8 @@
 //! session the caller was started from hands on, its label among them, so the binary labels itself; plus
 //! [`Options::env`]) and signs in however the user set it up.
 //!
-//! Blocking I/O and std threads only; the single dependency is `serde_json`.
+//! Blocking I/O and std threads only; the dependencies are `serde_json` and `atroxabot-cli` (what the
+//! transports of the installed CLIs share).
 
 mod cli;
 mod parse;
@@ -762,6 +763,18 @@ pub enum Error {
     /// The binary refused a request of this crate's, or answered it in a shape this crate does not know: a
     /// version that dropped or changed it. The text says which.
     Unsupported(String),
+}
+
+impl Error {
+    /// This crate's error for one of what it shares with the other transports (`atroxabot-cli`).
+    pub(crate) fn from_cli(error: atroxabot_cli::Error) -> Self {
+        match error {
+            atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
+            atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
+            atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
+        }
+    }
 }
 
 impl fmt::Display for Error {

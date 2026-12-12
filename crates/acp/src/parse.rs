@@ -186,7 +186,7 @@ pub(crate) fn abilities(answer: &Value) -> Abilities {
     let flag = |value: &Value, key: &str| field(value, key).as_bool() == Some(true);
     let prompt = field(field(field(can, "_meta"), "antigravity"), "systemPrompt");
     Abilities {
-        version: crate::process::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
+        version: atroxabot_cli::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
         resume: !field(field(can, "sessionCapabilities"), "resume").is_null(),
         load: flag(can, "loadSession"),
         images: flag(field(can, "promptCapabilities"), "image"),

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/claude-agent", "crates/codex", "crates/acp", "crates/antigravity", "crates/grok", "crates/mcp", "crates/core", "crates/voice", "crates/desktop"]
+members = ["crates/cli", "crates/claude-agent", "crates/codex", "crates/acp", "crates/antigravity", "crates/grok", "crates/mcp", "crates/core", "crates/voice", "crates/desktop"]
 
 [workspace.package]
 version = "0.1.19"
@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/Atroxabot/atroxabot"
 
 [workspace.dependencies]
+atroxabot-cli = { path = "crates/cli" }
 atroxabot-claude-agent = { path = "crates/claude-agent" }
 atroxabot-acp = { path = "crates/acp" }
 atroxabot-antigravity = { path = "crates/antigravity" }
