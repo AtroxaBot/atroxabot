@@ -211,7 +211,7 @@ impl Shell {
 
     /// Opens `menu` at `anchor`, or closes it if it is the one open.
     pub(super) fn toggle_menu(&mut self, menu: Menu, anchor: Rect) {
-        if self.menu.as_ref().is_some_and(|state| state.menu == menu) {
+        if self.menu_open(menu) {
             self.menu = None;
         } else {
             self.open_menu(menu, anchor);

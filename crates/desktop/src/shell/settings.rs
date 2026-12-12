@@ -272,7 +272,7 @@ impl Settings {
                 let width = p.layout(name, theme::LABEL, None).width().min(rect.w - 60.0 - room);
                 let hit = Rect::new(rect.x + 54.0, rect.y + 9.0, width + 8.0, 22.0);
                 if ui.hovered(hit) {
-                    ui.cursor = winit::window::CursorIcon::Text;
+                    ui.cursor = CursorIcon::Text;
                     if ui.clicked(hit) {
                         let mut editor = Editor::default();
                         editor.insert(name);
@@ -395,7 +395,13 @@ impl Settings {
 
     /// A section's heading with, at its right, a button to add to it.
     /// Returns whether the button was clicked.
-    fn heading(p: &mut Painter, ui: &mut Ui, (x, y, w): (f32, f32, f32), title: &str, add: Option<&str>) -> bool {
+    pub(super) fn heading(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        title: &str,
+        add: Option<&str>,
+    ) -> bool {
         let t = p.theme;
         p.label(title, theme::LABEL, x, y + 6.0, t.text);
         let Some(add) = add else { return false };
@@ -417,6 +423,15 @@ impl Settings {
         let note = p.layout(text, theme::TINY, Some(w));
         p.text(&note, x, y, p.theme.text_faint);
         y + note.height()
+    }
+
+    /// What stands in a list's place while nothing is on it. Returns where what follows starts.
+    pub(super) fn empty(p: &mut Painter, (x, y, w): (f32, f32, f32), text: &str) -> f32 {
+        let t = p.theme;
+        let empty = Rect::new(x, y, w, 58.0);
+        p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
+        p.label_centered(text, theme::SMALL, empty, t.text_faint);
+        y + 66.0
     }
 
     fn general(
@@ -620,10 +635,7 @@ impl Settings {
             changed = true;
         }
         if installed && accounts.is_empty() && !adding {
-            let empty = Rect::new(x, y, w, 58.0);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered(&format!("No {family} account yet."), theme::SMALL, empty, t.text_faint);
-            y += 66.0;
+            y = Self::empty(p, (x, y, w), &format!("No {family} account yet."));
         }
         match self.adding {
             // Which one: the account the tool has in the user's terminal, or one kept apart.
@@ -914,10 +926,7 @@ impl Settings {
             y += 66.0;
         }
         if missing.len() == VOICE_PROVIDERS.len() && !adding {
-            let empty = Rect::new(x, y, w, 58.0);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered("No voice provider yet. Add one to call your agents.", theme::SMALL, empty, t.text_faint);
-            y += 66.0;
+            y = Self::empty(p, (x, y, w), "No voice provider yet. Add one to call your agents.");
         }
         match self.adding {
             Adding::PickVoice => {
@@ -1015,10 +1024,7 @@ impl Settings {
             changed = true;
         }
         if shell.config.mcp.is_empty() && !adding {
-            let empty = Rect::new(x, y, w, 58.0);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered("No servers yet.", theme::SMALL, empty, t.text_faint);
-            y += 66.0;
+            y = Self::empty(p, (x, y, w), "No servers yet.");
         }
         if let Adding::Mcp(remote) = self.adding {
             let card = Rect::new(x, y, w, 330.0);

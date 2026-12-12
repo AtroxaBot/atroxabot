@@ -470,18 +470,24 @@ fn bars(
     area.bottom() + 46.0
 }
 
+/// Where the tokens of `total` went, in four parts: each with its name, its tokens and how strongly
+/// it is drawn.
+pub(super) fn token_parts(total: &Tally) -> [(&'static str, u64, f32); 4] {
+    let fresh = total.input.saturating_sub(total.cached + total.written);
+    [
+        ("Output", total.output, 1.0),
+        ("New input", fresh, 0.62),
+        ("Written to cache", total.written, 0.36),
+        ("Read from cache", total.cached, 0.17),
+    ]
+}
+
 /// Where the period's tokens went, as one bar in four parts. Returns where
 /// the next section starts.
 fn composition(p: &mut Painter, total: &Tally, (x, y, w): (f32, f32, f32)) -> f32 {
     let t = p.theme;
     field_label(p, icon::LAYERS, "WHERE THE TOKENS WENT", x, y);
-    let fresh = total.input.saturating_sub(total.cached + total.written);
-    let parts = [
-        ("Output", total.output, 1.0),
-        ("New input", fresh, 0.62),
-        ("Written to cache", total.written, 0.36),
-        ("Read from cache", total.cached, 0.17),
-    ];
+    let parts = token_parts(total);
     let all = total.tokens().max(1) as f32;
     let bar = Rect::new(x, y + 30.0, w, 10.0);
     let mut left = bar.x;

@@ -17,6 +17,7 @@ use winit::window::CursorIcon;
 use super::change::Touched;
 use super::menu::Menu;
 use super::plan;
+use super::stats::token_parts;
 use super::thread::{Thread, agent_mark};
 use super::widgets::{Scroll, dropdown_frame, field_label, modal};
 use super::{Modal, Shell, ago, compact, money, ran_on, until};
@@ -180,6 +181,18 @@ fn cells(held: &[(u64, Mark)], reserved: u64, whole: u64) -> Vec<Mark> {
     grid.resize(CELLS - kept.min(CELLS), Mark::Free);
     grid.resize(CELLS, Mark::Reserved);
     grid
+}
+
+/// The start of a section of the panel, under a line across it: its caption, and `count` at the
+/// right. Returns where its rows start.
+fn section(p: &mut Painter, (x, y, w): (f32, f32, f32), (glyph, caption): (char, &str), count: &str) -> f32 {
+    let t = p.theme;
+    p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
+    let y = y + 18.0;
+    field_label(p, glyph, caption, x, y);
+    let count = p.layout(count, theme::TINY, None);
+    p.text(&count, x + w - count.width(), y + 1.0, t.text_faint);
+    y + 26.0
 }
 
 /// The repository of the folder the open session works in.
@@ -653,13 +666,8 @@ impl Shell {
         if todos.is_empty() {
             return y;
         }
-        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-        y += 18.0;
-        field_label(p, icon::LIST, "TASKS", x, y);
         let done = todos.iter().filter(|todo| todo.state == TodoState::Done).count();
-        let count = p.layout(&format!("{done} of {}", todos.len()), theme::TINY, None);
-        p.text(&count, x + w - count.width(), y + 1.0, t.text_faint);
-        y += 26.0;
+        y = section(p, (x, y, w), (icon::LIST, "TASKS"), &format!("{done} of {}", todos.len()));
         let current = todos.iter().position(|todo| todo.state != TodoState::Done).unwrap_or(0);
         let first = current.saturating_sub(2).min(todos.len().saturating_sub(TASKS_SHOWN));
         for todo in todos.iter().skip(first).take(TASKS_SHOWN) {
@@ -714,13 +722,8 @@ impl Shell {
         if agents.is_empty() {
             return y;
         }
-        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-        y += 18.0;
-        field_label(p, icon::BOT, "SUBAGENTS", x, y);
         let done = agents.iter().filter(|agent| !agent.running).count();
-        let count = p.layout(&format!("{done} of {}", agents.len()), theme::TINY, None);
-        p.text(&count, x + w - count.width(), y + 1.0, t.text_faint);
-        y += 26.0;
+        y = section(p, (x, y, w), (icon::BOT, "SUBAGENTS"), &format!("{done} of {}", agents.len()));
         let working = agents.iter().position(|agent| agent.running).unwrap_or(agents.len());
         let first = working.min(agents.len().saturating_sub(AGENTS_SHOWN));
         let mut pick = None;
@@ -780,12 +783,7 @@ impl Shell {
             return y;
         };
         let stops = self.stops_tasks() || self.stops_commands();
-        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-        y += 18.0;
-        field_label(p, icon::TERMINAL, "IN THE BACKGROUND", x, y);
-        let count = p.layout(&tasks.len().to_string(), theme::TINY, None);
-        p.text(&count, x + w - count.width(), y + 1.0, t.text_faint);
-        y += 26.0;
+        y = section(p, (x, y, w), (icon::TERMINAL, "IN THE BACKGROUND"), &tasks.len().to_string());
         for task in tasks.iter().take(AGENTS_SHOWN) {
             let row = Rect::new(x - 8.0, y - 4.0, w + 16.0, 24.0);
             p.rect(Rect::new(x + 4.0, y + 6.0, 6.0, 6.0), t.text_muted, 3.0);
@@ -1146,13 +1144,7 @@ fn context_tip(parts: &[ContextPart], window: u64) -> Tip {
 /// Where the session's tokens went, as a card: one bar in four parts, as the statistics draw a
 /// period's, and each part with its tokens and its share.
 fn tokens_tip(total: &Tally) -> Tip {
-    let fresh = total.input.saturating_sub(total.cached + total.written);
-    let parts = [
-        ("Output", total.output, 1.0),
-        ("New input", fresh, 0.62),
-        ("Written to cache", total.written, 0.36),
-        ("Read from cache", total.cached, 0.17),
-    ];
+    let parts = token_parts(total);
     let all = total.tokens().max(1);
     let bar = parts.iter().map(|(_, tokens, shade)| (*tokens as f32 / all as f32, Mark::Held(*shade))).collect();
     let rows = parts
