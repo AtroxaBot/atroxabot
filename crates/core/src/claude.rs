@@ -859,7 +859,6 @@ impl Mapper {
                 self.streamed = true;
                 out.push(AgentEvent::Thinking(text));
             }
-            // What a subagent says stays inside its tool call.
             sdk::Event::Assistant { blocks, model, parent_tool_use_id: None, usage, error } => {
                 self.begin(&mut out);
                 self.model = model;

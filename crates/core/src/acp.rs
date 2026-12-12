@@ -572,7 +572,7 @@ struct Mapper {
     product: Product,
     /// Whether a reply is being written.
     replying: bool,
-    /// The session asked to continue a conversation Antigravity has.
+    /// The session asked to continue a conversation the agent has.
     asked_resume: bool,
     /// The session is open.
     ready: bool,
