@@ -33,6 +33,8 @@ static LINES: OnceLock<Sender<String>> = OnceLock::new();
 
 /// Starts the logging thread and installs the panic hook. Call it first.
 pub fn init() {
+    // Whatever comes of the log: with no folder for it, a crash is still told to the user.
+    install_panic_hook();
     let Ok(dir) = Config::dir() else { return };
     let (lines, inbox) = mpsc::channel::<String>();
     let log = dir.join(LOG_FILE);
@@ -51,7 +53,6 @@ pub fn init() {
     if spawned.is_ok() {
         let _ = LINES.set(lines);
     }
-    install_panic_hook();
 }
 
 /// Records a problem: on stderr, and in the log file.
