@@ -1153,6 +1153,15 @@ impl Shell {
             thread.session.remote.clear();
             thread.session.account.clone_from(&connection.id);
         }
+        // A turn elsewhere is one the account's own conversation misses: the account takes the session over
+        // again when it comes back, and a process still there (it was at work when the session left) goes.
+        if !connection.kind.is_account() && !thread.session.remote.is_empty() {
+            thread.session.remote.clear();
+            if thread.live {
+                thread.background_lost();
+                actions.push(Action::CloseLive(session.to_owned()));
+            }
+        }
         // A session that kept no provider (or whose provider is gone) keeps what it answers with now.
         if thread.session.provider != chosen.connection {
             thread.session.keep_choice(&chosen);
@@ -3534,6 +3543,29 @@ mod tests {
         shell.config.connections.retain(|connection| connection.id != "work");
         shell.open_session(&second, &mut actions);
         assert_eq!(shell.agent_in_use().unwrap().connection, Connection::CLAUDE_AGENT);
+    }
+
+    #[test]
+    fn an_account_takes_a_session_over_again_after_a_turn_elsewhere() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        let api = Connection { id: "api".into(), kind: ConnectionKind::ClaudeApi, ..Connection::default() };
+        shell.config.connections.push(api);
+        shell.send("One", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::Text("Answer one.".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        // A turn through an API, which the account's own conversation never sees.
+        shell.choose(Menu::Provider, "api", &mut actions);
+        shell.send("Two", false, Vec::new(), &mut actions);
+        assert_eq!(sent_to(&actions).len(), 2);
+        shell.agent_event(&session, AgentEvent::Text("Answer two.".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        shell.choose(Menu::Provider, Connection::CLAUDE_AGENT, &mut actions);
+        actions.clear();
+        shell.send("Three", false, Vec::new(), &mut actions);
+        let taken_over = (Connection::CLAUDE_AGENT.to_owned(), String::new(), true);
+        assert_eq!(sent_to(&actions), [taken_over], "told what was said, not resumed where it missed a turn");
     }
 
     #[test]
