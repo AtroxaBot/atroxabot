@@ -244,9 +244,9 @@ struct Builder<'a> {
     codes: usize,
     /// Ink of emphasised (italic) text.
     emphasis_ink: u8,
-    /// The folder a picture's relative path is from; without one, only
-    /// pictures named from the root are shown.
-    folder: Option<&'a Path>,
+    /// The folder a picture's relative path is from; an empty one finds
+    /// only pictures named from the root.
+    folder: &'a Path,
 }
 
 impl Doc {
@@ -341,14 +341,6 @@ impl Doc {
         }
     }
 
-    /// [`Doc::markdown_in`] with no folder: only pictures named from the
-    /// root of the disk are shown.
-    #[cfg(test)]
-    #[must_use]
-    pub fn markdown(fonts: &Fonts, src: &str, width: f32, scale: f32, base_ink: u8, previous: Option<Self>) -> Self {
-        Self::build(fonts, src, (width, scale), base_ink, None, previous)
-    }
-
     /// Lays out Markdown `src` at `width`. `previous`, when laid out at the
     /// same width and scale, donates every leading block that is unchanged.
     /// `base_ink` colours plain text (e.g. [`INK_MUTED`] for reasoning). It
@@ -361,18 +353,6 @@ impl Doc {
         (width, scale): (f32, f32),
         base_ink: u8,
         folder: &Path,
-        previous: Option<Self>,
-    ) -> Self {
-        Self::build(fonts, src, (width, scale), base_ink, Some(folder), previous)
-    }
-
-    /// [`Doc::markdown_in`] with pictures found from `folder`, if there is one.
-    fn build(
-        fonts: &Fonts,
-        src: &str,
-        (width, scale): (f32, f32),
-        base_ink: u8,
-        folder: Option<&Path>,
         mut previous: Option<Self>,
     ) -> Self {
         let blocks = markdown::parse(src);
@@ -687,14 +667,13 @@ impl Builder<'_> {
     /// is looked for once, as the block is laid out; a link's target is the
     /// whole path, so a click needs no folder to find it.
     fn with_files(&self, inline: &Inline) -> Option<Inline> {
-        let folder = self.folder?;
         let mut linked: Option<Inline> = None;
         for (i, (range, mark)) in inline.spans.iter().enumerate() {
             if !mark.code || mark.link != 0 {
                 continue;
             }
             let Some(text) = inline.text.get(range.clone()).filter(|text| names_file(text)) else { continue };
-            let Some(path) = local_file(text, folder) else { continue };
+            let Some(path) = local_file(text, self.folder) else { continue };
             let out = linked.get_or_insert_with(|| inline.clone());
             out.links.push(path.to_string_lossy().into_owned());
             out.spans[i].1.link = u16::try_from(out.links.len()).unwrap_or(u16::MAX);
@@ -827,7 +806,9 @@ impl Builder<'_> {
                 h
             }
             Block::Quote(blocks) => {
-                let h = self.blocks(blocks, x + 16.0, y, width - 16.0, markdown_quote_ink(ink), sep, BLOCK_GAP);
+                // Quotes render their text muted unless already coloured.
+                let ink = if ink == INK_TEXT { INK_MUTED } else { ink };
+                let h = self.blocks(blocks, x + 16.0, y, width - 16.0, ink, sep, BLOCK_GAP);
                 self.decos.push(DecoPiece { x, y, deco: Deco::QuoteBar { h } });
                 h
             }
@@ -887,7 +868,7 @@ impl Builder<'_> {
         let mut sep = sep;
         let mut shown = Vec::new();
         for picture in pictures {
-            if let Some(path) = on_disk(&picture.src, self.folder.unwrap_or(Path::new(""))) {
+            if let Some(path) = on_disk(&picture.src, self.folder) {
                 shown.push(path);
                 continue;
             }
@@ -1311,11 +1292,6 @@ fn decode_percent(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Quotes render their text muted unless already coloured.
-fn markdown_quote_ink(ink: u8) -> u8 {
-    if ink == INK_TEXT { INK_MUTED } else { ink }
-}
-
 /// Column widths: natural where everything fits, otherwise narrow columns
 /// keep their width and the rest share what remains (at least 60 px each).
 fn fit_columns(natural: &[f32], available: f32) -> Vec<f32> {
@@ -1349,8 +1325,13 @@ fn fit_columns(natural: &[f32], available: f32) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    /// [`Doc::markdown_in`] with no folder: only what is named from the root of the disk is found.
+    fn markdown(fonts: &Fonts, src: &str, width: f32, previous: Option<Doc>) -> Doc {
+        Doc::markdown_in(fonts, src, (width, 1.0), INK_TEXT, Path::new(""), previous)
+    }
+
     fn doc(src: &str) -> Doc {
-        Doc::markdown(&Fonts::load(), src, 400.0, 1.0, INK_TEXT, None)
+        markdown(&Fonts::load(), src, 400.0, None)
     }
 
     #[test]
@@ -1410,14 +1391,14 @@ mod tests {
     #[test]
     fn streaming_rebuild_reuses_unchanged_blocks() {
         let fonts = Fonts::load();
-        let first = Doc::markdown(&fonts, "Intro paragraph.\n\nSecond", 400.0, 1.0, INK_TEXT, None);
+        let first = markdown(&fonts, "Intro paragraph.\n\nSecond", 400.0, None);
         let intro_y = first.texts[0].y;
-        let next = Doc::markdown(&fonts, "Intro paragraph.\n\nSecond part grows", 400.0, 1.0, INK_TEXT, Some(first));
+        let next = markdown(&fonts, "Intro paragraph.\n\nSecond part grows", 400.0, Some(first));
         assert_eq!(next.texts.len(), 2);
         assert!((next.texts[0].y - intro_y).abs() < f32::EPSILON);
         assert_eq!(next.texts[1].text, "Second part grows");
         // Same result as building from scratch.
-        let fresh = Doc::markdown(&fonts, "Intro paragraph.\n\nSecond part grows", 400.0, 1.0, INK_TEXT, None);
+        let fresh = markdown(&fonts, "Intro paragraph.\n\nSecond part grows", 400.0, None);
         assert!((fresh.height - next.height).abs() < 0.01);
     }
 
@@ -1433,7 +1414,7 @@ mod tests {
     fn code_scrolls_instead_of_wrapping() {
         let fonts = Fonts::load();
         let src = format!("```\n{}\n```", "x".repeat(300));
-        let mut d = Doc::markdown(&fonts, &src, 400.0, 1.0, INK_TEXT, None);
+        let mut d = markdown(&fonts, &src, 400.0, None);
         assert_eq!(d.texts[0].layout.line_count(), 1);
         assert!(matches!(d.decos[0].deco, Deco::Code { content_w, .. } if content_w > 400.0));
         let (x, y) = (d.texts[0].x + 10.0, d.texts[0].y + 2.0);
@@ -1441,7 +1422,7 @@ mod tests {
         d.code_scroll[0] = 200.0;
         assert!(d.hit(x, y).unwrap().1 > unscrolled + 10, "hits land on the scrolled text");
         // A streamed rebuild keeps the scroll.
-        let next = Doc::markdown(&fonts, &format!("{src}\n\nmore"), 400.0, 1.0, INK_TEXT, Some(d));
+        let next = markdown(&fonts, &format!("{src}\n\nmore"), 400.0, Some(d));
         assert!((next.code_scroll[0] - 200.0).abs() < f32::EPSILON);
     }
 
@@ -1596,8 +1577,8 @@ mod tests {
         // Only the one that is there is a link, to the whole path.
         assert_eq!(d.texts[0].links, [assets.join("Inter-LICENSE.txt").to_string_lossy()]);
         assert!(d.texts.iter().any(|t| t.links == [assets.join("icon/64.png").to_string_lossy()]), "in a table too");
-        // Without a folder, nothing is looked for.
-        assert!(Doc::markdown(&fonts, src, 600.0, 1.0, INK_TEXT, None).texts.iter().all(|t| t.links.is_empty()));
+        // Without a folder, a name finds nothing.
+        assert!(markdown(&fonts, src, 600.0, None).texts.iter().all(|t| t.links.is_empty()));
     }
 
     #[test]

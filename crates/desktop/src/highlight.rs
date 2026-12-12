@@ -589,9 +589,8 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
     let lang = lang(&language.to_ascii_lowercase());
     let mut out = Vec::new();
     let mut i = 0;
-    let rest = |i: usize| &code[i..];
     while i < code.len() {
-        let tail = rest(i);
+        let tail = &code[i..];
         let c = tail.chars().next().unwrap_or(' ');
         // Comments.
         if let Some(prefix) = lang.line.iter().find(|p| tail.starts_with(**p)) {
