@@ -4,17 +4,11 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Map, Value, json};
 
 use crate::parse::{self, Asked, Incoming, Refusal, Reply, field, opt_text, text};
 use crate::{Decision, Error, Event, Input, Options, TurnStatus};
-
-/// The name this client gives itself; Codex puts it in its user agent.
-const CLIENT_NAME: &str = "atroxabot";
-/// The client's name for display.
-const CLIENT_TITLE: &str = "AtroxaBot";
-/// JSON-RPC's code for a method the receiver does not have.
-const METHOD_NOT_FOUND: i64 = -32601;
 
 /// What the user sends: the `input` of a turn and the id the caller knows it by.
 #[derive(Debug, Clone, PartialEq)]

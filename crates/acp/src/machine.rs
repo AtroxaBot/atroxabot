@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Value, json};
 
 use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, field, opt_text, text};
@@ -12,14 +13,8 @@ use crate::{
     ToolStatus, TurnStatus,
 };
 
-/// The name this client gives itself.
-const CLIENT_NAME: &str = "atroxabot";
-/// The client's name for display.
-const CLIENT_TITLE: &str = "AtroxaBot";
 /// The version of the Agent Client Protocol spoken here.
 const PROTOCOL: u64 = 1;
-/// JSON-RPC's code for a method the receiver does not have.
-const METHOD_NOT_FOUND: i64 = -32601;
 /// The mode a session works in when the one chosen is not on offer: the binary asks before it acts.
 const DEFAULT_MODE: &str = "default";
 /// Grok's code for a request refused because the account's usage limit is reached.

@@ -2,7 +2,8 @@
 //! (`atroxabot-claude-agent`, `atroxabot-codex`, `atroxabot-acp`): starting the binary exactly as published,
 //! never through `cmd.exe`, and asking it something on its command line ([`command`], [`run`]); writing to a
 //! running one, reading its lines and ending it ([`send`], [`read_line`], [`stop`], [`reap`]); and saying why
-//! it stopped, from the end of what it wrote to its standard error ([`keep_said`], [`exit_error`]).
+//! it stopped, from the end of what it wrote to its standard error ([`keep_said`], [`exit_error`]). It also
+//! holds the name the client goes by ([`CLIENT_NAME`]).
 //!
 //! Nothing here knows a protocol or a binary by name. Each transport has an `Error` of its own, which it makes
 //! from this crate's [`Error`].
@@ -21,6 +22,13 @@ use std::time::Duration;
 pub use launch::{command, parse_version, preview, run, under};
 pub use process::{Line, dismiss, lock, read_line, reap, send, stop, write_line};
 pub use stderr::{exit_error, keep_said, strip_ansi};
+
+/// The name a transport gives its binary for this client.
+pub const CLIENT_NAME: &str = "atroxabot";
+/// The client's name for display.
+pub const CLIENT_TITLE: &str = "AtroxaBot";
+/// JSON-RPC's code for a method the receiver does not have.
+pub const METHOD_NOT_FOUND: i64 = -32601;
 
 /// Why a binary could not be started, asked or written to.
 #[derive(Debug)]
