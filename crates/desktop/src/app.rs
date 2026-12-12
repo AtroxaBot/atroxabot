@@ -909,8 +909,10 @@ impl App {
             WorkerEvent::Tray(TrayEvent::Quit) | WorkerEvent::Quit => event_loop.exit(),
             WorkerEvent::Update(report) => self.shell.update_report(report),
             WorkerEvent::Thumbnail(key, pixels) => self.images.insert(key, pixels),
-            // From an engine that was replaced: nothing it says matters any more.
-            WorkerEvent::Agent { session, generation, .. } if self.generations.get(&session) != Some(&generation) => {}
+            // From an engine that was replaced: nothing it says matters any more, and nothing is drawn for it.
+            WorkerEvent::Agent { session, generation, .. } if self.generations.get(&session) != Some(&generation) => {
+                return;
+            }
             WorkerEvent::Agent { session, event, .. } => {
                 if matches!(event, AgentEvent::TurnEnded { .. }) {
                     self.turns.remove(&session);
