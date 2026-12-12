@@ -38,8 +38,6 @@ pub(crate) fn initialize_request(options: &Options) -> Value {
 /// How to launch the Claude Code binary. `Options::default()` is a plain session in the current directory.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// The Claude Code binary to run; `None` discovers it with [`find_cli`].
-    pub cli_path: Option<PathBuf>,
     /// Working directory of the session; `None` inherits the parent's.
     pub cwd: Option<PathBuf>,
     /// The system prompt.
@@ -52,12 +50,8 @@ pub struct Options {
     pub permission_mode: Option<PermissionMode>,
     /// Tool rules to allow without asking (`--allowedTools`).
     pub allowed_tools: Vec<String>,
-    /// Tool rules to deny (`--disallowedTools`).
-    pub disallowed_tools: Vec<String>,
     /// Session id (or name) to resume (`--resume`).
     pub resume: Option<String>,
-    /// When resuming, continue under a new session id (`--fork-session`).
-    pub fork_session: bool,
     /// Maximum agentic turns per user message (`--max-turns`).
     pub max_turns: Option<u32>,
     /// Extra directories tools may access (`--add-dir`).
@@ -68,8 +62,6 @@ pub struct Options {
     pub mcp_config: Option<String>,
     /// Use only the servers from [`Options::mcp_config`] (`--strict-mcp-config`).
     pub strict_mcp_config: bool,
-    /// Which settings files to load: `user`, `project`, `local` (`--setting-sources`). `None` keeps the default.
-    pub setting_sources: Option<Vec<String>>,
     /// Stream the reply as [`Event::TextDelta`] / [`Event::ThinkingDelta`] (`--include-partial-messages`).
     pub include_partial_messages: bool,
     /// After each turn, have the binary guess what the user will write next (`--prompt-suggestions`): it
@@ -105,8 +97,6 @@ pub enum SystemPrompt {
     /// Claude Code's own system prompt (no flag).
     #[default]
     Preset,
-    /// Claude Code's system prompt with this text appended (`--append-system-prompt`).
-    Append(String),
     /// This text instead of Claude Code's system prompt (`--system-prompt`).
     Custom(String),
 }
@@ -118,8 +108,6 @@ pub enum PermissionMode {
     Default,
     /// Accept file edits without asking.
     AcceptEdits,
-    /// Plan only; nothing is changed.
-    Plan,
     /// Skip every permission check.
     BypassPermissions,
     /// Never ask: deny whatever is not already allowed.
@@ -135,25 +123,10 @@ impl PermissionMode {
         match self {
             Self::Default => "default",
             Self::AcceptEdits => "acceptEdits",
-            Self::Plan => "plan",
             Self::BypassPermissions => "bypassPermissions",
             Self::DontAsk => "dontAsk",
             Self::Auto => "auto",
         }
-    }
-
-    /// Parses the binary's spelling (as in [`Init::permission_mode`]). `manual` is its newer name for `default`.
-    #[must_use]
-    pub fn from_key(key: &str) -> Option<Self> {
-        Some(match key {
-            "default" | "manual" => Self::Default,
-            "acceptEdits" => Self::AcceptEdits,
-            "plan" => Self::Plan,
-            "bypassPermissions" => Self::BypassPermissions,
-            "dontAsk" => Self::DontAsk,
-            "auto" => Self::Auto,
-            _ => return None,
-        })
     }
 }
 
@@ -168,8 +141,6 @@ pub struct Info {
     pub version: String,
     /// The slash commands and skills a message can start with, as `/name`.
     pub commands: Vec<SlashCommand>,
-    /// The whole answer, for fields this crate does not model.
-    pub raw: Value,
 }
 
 /// A slash command or skill the binary offers: sending `/name arguments` as a message runs it.
@@ -221,8 +192,6 @@ pub struct PlanUsage {
     /// Where the plan's limits stand; `None` when they do not apply, or Claude Code could not get them (its
     /// usage endpoint did not answer and it kept nothing recent).
     pub limits: Option<PlanLimits>,
-    /// The whole answer.
-    pub raw: Value,
 }
 
 /// Where a plan's limits stand, from a [`PlanUsage`].
@@ -265,16 +234,12 @@ pub struct Task {
     pub state: TaskState,
     /// What it was started for, or (while running) what it is doing now.
     pub description: String,
-    /// Its kind, e.g. `general-purpose` or `Explore`.
-    pub subagent_type: String,
     /// What sort of task it is, from `task_started` only: `local_agent` (a subagent), but also
     /// `local_bash` (a command sent to the background), `monitor_mcp` and others that are no subagent.
     pub task_type: String,
     /// A subagent started it (a command it sent to the background, say), from `task_started` only: its end
     /// is the subagent's news, not the session's.
     pub owned_by_subagent: bool,
-    /// The tool it called last.
-    pub last_tool: String,
     /// Tool calls it made so far.
     pub tool_uses: u64,
     /// Tokens it used so far.
@@ -321,8 +286,6 @@ pub struct ModelInfo {
 pub struct Account {
     /// The account's email address; empty when not signed in.
     pub email: String,
-    /// The organization it belongs to.
-    pub organization: String,
     /// The plan, e.g. `Claude Max`.
     pub subscription: String,
 }
@@ -576,7 +539,7 @@ pub struct Init {
     pub tools: Vec<String>,
     /// MCP servers as `(name, status)`.
     pub mcp_servers: Vec<(String, String)>,
-    /// The permission mode, in the binary's spelling (see [`PermissionMode::from_key`]).
+    /// The permission mode, in the binary's spelling.
     pub permission_mode: String,
     /// Where the binary says its API credential came from (`apiKeySource`); `none` for a claude.ai sign-in.
     pub api_key_source: String,

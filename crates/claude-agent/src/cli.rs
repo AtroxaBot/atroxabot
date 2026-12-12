@@ -86,7 +86,6 @@ pub(crate) fn build_args(options: &Options) -> Result<Vec<OsString>, Error> {
     add(&mut args, &["--output-format", "stream-json", "--verbose"]);
     match &options.system_prompt {
         SystemPrompt::Preset => {}
-        SystemPrompt::Append(text) => add(&mut args, &["--append-system-prompt", text]),
         SystemPrompt::Custom(text) => add(&mut args, &["--system-prompt", text]),
     }
     if !options.allowed_tools.is_empty() {
@@ -94,9 +93,6 @@ pub(crate) fn build_args(options: &Options) -> Result<Vec<OsString>, Error> {
     }
     if let Some(turns) = options.max_turns.filter(|&turns| turns > 0) {
         add(&mut args, &["--max-turns", &turns.to_string()]);
-    }
-    if !options.disallowed_tools.is_empty() {
-        add(&mut args, &["--disallowedTools", &options.disallowed_tools.join(",")]);
     }
     if let Some(model) = options.model.as_deref().filter(|model| !model.is_empty()) {
         add(&mut args, &["--model", model]);
@@ -135,12 +131,6 @@ pub(crate) fn build_args(options: &Options) -> Result<Vec<OsString>, Error> {
     if options.prompt_suggestions {
         add(&mut args, &["--prompt-suggestions"]);
     }
-    if options.fork_session {
-        add(&mut args, &["--fork-session"]);
-    }
-    if let Some(sources) = &options.setting_sources {
-        add(&mut args, &[&format!("--setting-sources={}", sources.join(","))]);
-    }
     for (flag, value) in &options.extra_args {
         if flag == "bare" {
             return Err(Error::InvalidOption("--bare is not supported: it disables subscription sign-in".into()));
@@ -176,22 +166,18 @@ mod tests {
     #[test]
     fn every_option_maps_to_its_flag() {
         let options = Options {
-            cli_path: None,
             cwd: None,
-            system_prompt: SystemPrompt::Append("be brief".into()),
+            system_prompt: SystemPrompt::Custom("be brief".into()),
             model: Some("opus".into()),
             effort: Some("high".into()),
             permission_mode: Some(PermissionMode::AcceptEdits),
             allowed_tools: vec!["Read".into(), "Bash(git *)".into()],
-            disallowed_tools: vec!["WebFetch".into()],
             resume: Some("abc-123".into()),
-            fork_session: true,
             max_turns: Some(3),
             add_dirs: vec![PathBuf::from("extra")],
             plugin_dirs: vec![PathBuf::from("library")],
             mcp_config: Some("{\"mcpServers\":{}}".into()),
             strict_mcp_config: true,
-            setting_sources: Some(vec!["user".into(), "project".into()]),
             include_partial_messages: true,
             prompt_suggestions: true,
             ask_permissions: true,
@@ -209,14 +195,12 @@ mod tests {
             "--output-format",
             "stream-json",
             "--verbose",
-            "--append-system-prompt",
+            "--system-prompt",
             "be brief",
             "--allowedTools",
             "Read,Bash(git *)",
             "--max-turns",
             "3",
-            "--disallowedTools",
-            "WebFetch",
             "--model",
             "opus",
             "--permission-prompt-tool",
@@ -233,8 +217,6 @@ mod tests {
             "--include-partial-messages",
             "--strict-mcp-config",
             "--prompt-suggestions",
-            "--fork-session",
-            "--setting-sources=user,project",
             "--debug",
             "--name",
             "x",
@@ -254,7 +236,6 @@ mod tests {
             model: Some(String::new()),
             resume: Some(String::new()),
             max_turns: Some(0),
-            setting_sources: Some(Vec::new()),
             ..Options::default()
         };
         let expected = [
@@ -263,7 +244,6 @@ mod tests {
             "--verbose",
             "--system-prompt",
             "only this",
-            "--setting-sources=",
             "--input-format",
             "stream-json",
         ];
@@ -274,16 +254,6 @@ mod tests {
     fn bare_is_refused() {
         let options = Options { extra_args: vec![("bare".into(), None)], ..Options::default() };
         assert!(matches!(build_args(&options), Err(Error::InvalidOption(_))));
-    }
-
-    #[test]
-    fn permission_modes_round_trip() {
-        use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default, DontAsk, Plan};
-        for mode in [Default, AcceptEdits, Plan, BypassPermissions, DontAsk, Auto] {
-            assert_eq!(PermissionMode::from_key(mode.as_str()), Some(mode));
-        }
-        assert_eq!(PermissionMode::from_key("manual"), Some(Default));
-        assert_eq!(PermissionMode::from_key("Plan"), None);
     }
 
     #[test]

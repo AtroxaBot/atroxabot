@@ -124,10 +124,7 @@ impl Session {
     /// [`Error::InvalidOption`] for a refused option, [`Error::Spawn`] when the binary cannot be started, and
     /// [`Error::Io`] when the first write or a reader thread fails.
     pub fn connect(options: &Options, on_event: impl FnMut(Event) + Send + 'static) -> Result<Self, Error> {
-        let path = match &options.cli_path {
-            Some(path) => path.clone(),
-            None => find_cli().ok_or(Error::NotFound)?,
-        };
+        let path = find_cli().ok_or(Error::NotFound)?;
         let mut command = command(&path)?;
         command.args(build_args(options)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // The environment is inherited, but for what a Claude Code session the app was started from would hand on.
@@ -270,14 +267,6 @@ impl Session {
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
     pub fn plan_usage(&self) -> Result<(), Error> {
         self.request(&json!({"subtype": "get_usage", "skip_behaviors": true}))
-    }
-
-    /// Changes the model for the following turns; `None` returns to the default model.
-    ///
-    /// # Errors
-    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn set_model(&self, model: Option<&str>) -> Result<(), Error> {
-        self.request(&json!({"subtype": "set_model", "model": model}))
     }
 
     /// Changes settings of the running session, as the official SDK's `applyFlagSettings` does: `settings`

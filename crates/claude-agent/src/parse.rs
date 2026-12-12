@@ -217,7 +217,6 @@ fn plan_usage(answer: &Value) -> PlanUsage {
                 models.iter().take(16).filter_map(named).collect()
             }),
         }),
-        raw: answer.clone(),
     }
 }
 
@@ -380,14 +379,9 @@ fn info(answer: &Value) -> Info {
     let account = field(answer, "account");
     Info {
         models,
-        account: Account {
-            email: text(account, "email"),
-            organization: text(account, "organization"),
-            subscription: text(account, "subscriptionType"),
-        },
+        account: Account { email: text(account, "email"), subscription: text(account, "subscriptionType") },
         version: text(answer, "claude_code_version"),
         commands: commands(field(answer, "commands")),
-        raw: answer.clone(),
     }
 }
 
@@ -460,10 +454,8 @@ fn system(data: Value) -> Parsed {
                 task_id: text(&data, "task_id"),
                 state,
                 description: text(&data, "description"),
-                subagent_type: text(&data, "subagent_type"),
                 task_type: text(&data, "task_type"),
                 owned_by_subagent: flag(&data, "owned_by_subagent"),
-                last_tool: text(&data, "last_tool_name"),
                 tool_uses: number(usage, "tool_uses"),
                 total_tokens: number(usage, "total_tokens"),
                 duration_ms: number(usage, "duration_ms"),
@@ -809,10 +801,7 @@ mod tests {
             (task.tool_use_id.as_str(), task.state, task.description.as_str()),
             ("toolu_1", TaskState::Running, "Finding *")
         );
-        assert_eq!(
-            (task.last_tool.as_str(), task.tool_uses, task.total_tokens, task.duration_ms),
-            ("Glob", 1, 26_674, 2_350)
-        );
+        assert_eq!((task.tool_uses, task.total_tokens, task.duration_ms), (1, 26_674, 2_350));
         let ended = |status: &str| {
             let line = format!(
                 r#"{{"type":"system","subtype":"task_notification","tool_use_id":"t","status":"{status}","summary":"done"}}"#
