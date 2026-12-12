@@ -618,7 +618,11 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   than the window, it scrolls as one, its changed files with the rest.
   - What the session used and how full its context is. The tokens are those of every request made for
     it: each step of a turn reads the conversation again, and its subagents make requests of their own.
-    The context is what the next request reads. Under a context of 100,000 tokens or more, a
+    The context is what the next request reads. Both move while a turn works, however long it takes: a
+    Claude account's requests are counted as their messages come (each once, a subagent's under its own
+    model), Codex's as it reports them, and for Antigravity and Grok Build, which count a turn only at
+    its end, how full the context is shows meanwhile. The turn's end then says what it used for good, the
+    requests no message showed among it. Under a context of 100,000 tokens or more, a
     line says how long the provider still keeps it cached (*Cached for 38 more min*, then *No longer
     cached*), with *Compact* beside it: a message sent in time reads the conversation at about a tenth of
     the usage, a later one counts all of it once, and compacting before that is cheap. It is a line to

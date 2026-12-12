@@ -812,12 +812,16 @@ impl Mapper {
                 // Every request of a turn says its own tokens, and the turn used them all. Said again
                 // with the thread's count unchanged, it is no other request.
                 if self.replying && total != self.total {
-                    self.spent = self.spent.plus(Usage {
+                    let context = Usage {
                         input_tokens: last.input,
                         output_tokens: last.output,
                         cached_tokens: last.cached_input,
                         cache_write_tokens: last.cache_write_input,
-                    });
+                    };
+                    self.spent = self.spent.plus(context);
+                    // The turn may go on for long: what it used so far shows meanwhile.
+                    let turn = vec![Spent { model: self.model.clone(), usage: self.spent, cost: 0.0 }];
+                    out.push(AgentEvent::Spending { context, turn });
                 }
                 (self.last, self.total) = (last, total);
                 self.window = context_window.unwrap_or(self.window);
@@ -1043,14 +1047,26 @@ mod tests {
             total: tokens(6_300, 5_200, 100),
             context_window: None,
         });
+        // Each request of a turn adds to what shows while the turn goes on; one said again does not.
+        let more = sdk::Event::TokenUsage {
+            last: tokens(1_400, 1_300, 20),
+            total: tokens(7_700, 6_500, 120),
+            context_window: None,
+        };
+        let [AgentEvent::Spending { context, turn }] = &mapper.map(more.clone())[..] else {
+            panic!("what it used so far")
+        };
+        assert_eq!((context.input_tokens, context.output_tokens), (1_400, 20), "the latest request fills the context");
+        assert_eq!((turn.len(), turn[0].usage.input_tokens, turn[0].usage.output_tokens), (1, 2_700, 30));
+        assert!(mapper.map(more).is_empty(), "said again, it is no other request");
         let ended = mapper.map(completed(sdk::TurnStatus::Interrupted, Some("interrupted")));
         assert!(matches!(&ended[0], AgentEvent::Spent { turn, .. } if turn[0].usage == Usage {
-            input_tokens: 1_300,
-            output_tokens: 10,
-            cached_tokens: 1_200,
+            input_tokens: 2_700,
+            output_tokens: 30,
+            cached_tokens: 2_500,
             cache_write_tokens: 0
         }));
-        assert!(matches!(&ended[1], AgentEvent::ReplyEnded { usage, .. } if usage.output_tokens == 10));
+        assert!(matches!(&ended[1], AgentEvent::ReplyEnded { usage, .. } if usage.output_tokens == 30));
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }), "being stopped is no failure");
     }
 
