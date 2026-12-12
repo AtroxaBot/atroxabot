@@ -329,7 +329,8 @@ fn clone_private(repo: &str, reference: &str, dest: &Path) -> Result<(), String>
     let Err(ssh) = clone(&format!("git@github.com:{repo}.git"), reference, dest) else { return Ok(()) };
     Err(if no_access(&ssh) {
         format!(
-            "GitHub has no repository {repo} that is public or that Git on this computer may read (it tried HTTPS              and SSH)."
+            "GitHub has no repository {repo} that is public or that Git on this computer may read (it tried HTTPS \
+             and SSH)."
         )
     } else {
         ssh
