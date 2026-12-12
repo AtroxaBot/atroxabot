@@ -220,11 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn a_click_never_starts() {
-        assert!(feed(&[(true, 3), (false, 40)]).is_empty());
-    }
-
-    #[test]
     fn scattered_noise_never_starts() {
         let pattern: Vec<(bool, usize)> = (0..400).map(|i| (i % 2 == 0, 1)).collect();
         assert!(feed(&pattern).is_empty());

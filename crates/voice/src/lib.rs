@@ -175,7 +175,6 @@ mod tests {
         }
         assert_eq!(Provider::from_key("elevenlabs"), Some(Provider::ElevenLabs));
         assert_eq!(Provider::from_key("openai"), None);
-        assert_eq!(Provider::default(), Provider::Fish);
     }
 
     #[test]

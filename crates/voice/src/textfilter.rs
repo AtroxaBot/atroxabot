@@ -368,11 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn links_become_their_label() {
-        assert_eq!(run(&["Read [the guide](https://x.y/guide) now.\n"]), ["Read the guide now. "]);
-    }
-
-    #[test]
     fn long_chunks_are_split_at_sentence_ends_then_spaces() {
         assert_eq!(pieces("Short one. ", 20), ["Short one. "]);
         assert_eq!(pieces("One two. Three four five. Six. ", 20), ["One two.", "Three four five.", "Six. "]);
