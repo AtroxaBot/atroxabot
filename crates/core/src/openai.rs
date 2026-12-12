@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::error::{Error, Result};
-use crate::responses::{Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events};
+use crate::responses::{
+    Completion, InputItem, MAX_CALLS, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events,
+};
 
-/// Most tool calls one reply may make; a hostile stream can't grow past it.
-const MAX_CALLS: usize = 64;
 /// Most output items one reply may keep for replaying.
 const MAX_ITEMS: usize = 512;
 

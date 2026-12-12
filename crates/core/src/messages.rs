@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, Model};
 use crate::error::{Error, Result};
-use crate::responses::{Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events};
+use crate::responses::{
+    Completion, InputItem, MAX_CALLS, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events,
+};
 
 /// Output cap sent with every request: the smallest any served Claude model allows.
 const MAX_TOKENS: u64 = 64_000;
-/// Most tool calls one reply may make; a hostile stream can't grow past it.
-const MAX_CALLS: usize = 64;
 /// The efforts Claude accepts, weakest first.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// How full the context gets before Anthropic clears old tool results, in

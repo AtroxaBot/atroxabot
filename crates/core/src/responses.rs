@@ -18,6 +18,8 @@ use crate::sse;
 const MAX_LINE: u64 = 8 << 20;
 /// Most data one SSE event may carry, in bytes.
 const MAX_EVENT: usize = 16 << 20;
+/// Most tool calls one reply may make; a hostile stream can't grow past it.
+pub(crate) const MAX_CALLS: usize = 64;
 
 /// Author of a conversation turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

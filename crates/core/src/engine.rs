@@ -411,14 +411,7 @@ impl Session {
                 self.with_reply(|reply| reply.spent.clone_from(turn));
             }
             AgentEvent::Summarized(text) => {
-                // Before the prompt being answered, which the summary does not
-                // cover; once the work on it is under way, after everything.
-                let at = if self.working() {
-                    self.entries.len()
-                } else {
-                    self.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(self.entries.len())
-                };
-                self.entries.insert(at, Entry::Summary { text: text.clone() });
+                self.entries.insert(self.summary_end(), Entry::Summary { text: text.clone() });
             }
             AgentEvent::System(text) => self.system.clone_from(text),
             AgentEvent::Memory(text) => self.memory = Some(text.clone()),
@@ -435,11 +428,6 @@ impl Session {
                 }
             }
             AgentEvent::Blind => {
-                fn shown(blocks: &[Block]) -> bool {
-                    blocks
-                        .iter()
-                        .any(|block| matches!(block, Block::Tool(call) if call.picture.is_some() || shown(&call.sub)))
-                }
                 fn unseen(blocks: &mut [Block]) {
                     for block in blocks {
                         if let Block::Tool(call) = block {
@@ -511,6 +499,17 @@ impl Session {
             .unwrap_or_default()
             .iter()
             .any(|entry| matches!(entry, Entry::Reply(reply) if !reply.blocks.is_empty()))
+    }
+
+    /// Where a summary made now ends, and so goes: before the prompt being
+    /// answered, which it does not cover; once the work on it is under way,
+    /// after everything.
+    fn summary_end(&self) -> usize {
+        if self.working() {
+            self.entries.len()
+        } else {
+            self.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(self.entries.len())
+        }
     }
 
     /// Adds the user's message, naming the session after the first one.
@@ -1372,12 +1371,7 @@ impl ApiEngine {
         inbox: &Inbox,
         emit: &mut dyn FnMut(&mut Session, AgentEvent),
     ) -> Result<(), String> {
-        let end = if session.working() {
-            session.entries.len()
-        } else {
-            session.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(session.entries.len())
-        };
-        let Some(earlier) = session.entries.get(..end).filter(|earlier| !earlier.is_empty()) else {
+        let Some(earlier) = session.entries.get(..session.summary_end()).filter(|earlier| !earlier.is_empty()) else {
             return Err("This prompt alone does not fit the model's context.".to_owned());
         };
         let mut input = history(earlier, None);
@@ -1549,10 +1543,12 @@ fn refuses_pictures(error: &Error) -> bool {
 
 /// Whether a picture a result showed goes with `session`'s next request.
 fn shows_pictures(session: &Session) -> bool {
-    fn shown(blocks: &[Block]) -> bool {
-        blocks.iter().any(|block| matches!(block, Block::Tool(call) if call.picture.is_some() || shown(&call.sub)))
-    }
     session.entries.iter().any(|entry| matches!(entry, Entry::Reply(reply) if shown(&reply.blocks)))
+}
+
+/// Whether a result among `blocks`, a subagent's included, showed a picture.
+fn shown(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| matches!(block, Block::Tool(call) if call.picture.is_some() || shown(&call.sub)))
 }
 
 /// How long Anthropic's API keeps a prompt cached after a request used it, in seconds (the cache this

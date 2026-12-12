@@ -19,10 +19,8 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{Client, parse_error_body};
 use crate::error::{Error, Result};
-use crate::responses::{Completion, InputItem, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
+use crate::responses::{Completion, InputItem, MAX_CALLS, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
 
-/// Most tool calls one reply may make; a hostile stream can't grow past it.
-const MAX_CALLS: usize = 64;
 /// Most reasoning details one reply may keep; a hostile stream can't grow past it.
 const MAX_DETAILS: usize = 256;
 /// Longest `session_id` OpenRouter takes.
@@ -75,7 +73,7 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
                 messages.push(json!({ "role": "user", "content": [part] }));
             }
             InputItem::ToolCall(call) => {
-                let call = json!({ "id": call.call_id, "type": "function", "function": { "name": call.name, "arguments": arguments(&call.arguments) } });
+                let call = sent_back(call);
                 match messages.last_mut() {
                     Some(last) if last["role"] == "assistant" => {
                         match last.get_mut("tool_calls").and_then(Value::as_array_mut) {
@@ -147,9 +145,11 @@ fn show(messages: &mut Vec<Value>, shown: &mut Vec<Value>) {
     }
 }
 
-/// A call's arguments as sent back: some servers refuse an empty string.
-fn arguments(text: &str) -> &str {
-    if text.trim().is_empty() { "{}" } else { text }
+/// A call as an assistant message holds it; some servers refuse an empty
+/// string for its arguments.
+fn sent_back(call: &ToolCall) -> Value {
+    let arguments = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.as_str() };
+    json!({ "id": call.call_id, "type": "function", "function": { "name": call.name, "arguments": arguments } })
 }
 
 /// What the chunks of one streamed reply added up to.
@@ -300,11 +300,7 @@ impl Chunks {
         let content = if text.is_empty() && !tool_calls.is_empty() { Value::Null } else { text.into() };
         let mut message = json!({ "role": "assistant", "content": content });
         if !tool_calls.is_empty() {
-            let calls: Vec<Value> = tool_calls
-                .iter()
-                .map(|call| json!({ "id": call.call_id, "type": "function", "function": { "name": call.name, "arguments": arguments(&call.arguments) } }))
-                .collect();
-            message["tool_calls"] = calls.into();
+            message["tool_calls"] = tool_calls.iter().map(sent_back).collect();
         }
         if !self.reasoning_content.is_empty() {
             message["reasoning_content"] = std::mem::take(&mut self.reasoning_content).into();
