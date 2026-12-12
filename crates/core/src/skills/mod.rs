@@ -9,10 +9,12 @@
 //! without the app touching that account's folder. An agent on an API gets
 //! the [`TOOL`] tool, which reads one. Skills come from repositories laid
 //! out as Claude Code's plugin marketplaces are, or from any folder of
-//! skills ([`Source`], [`Catalog`]).
+//! skills ([`Source`], [`Catalog`]). Which of them a conversation pulled
+//! in is read from its messages ([`loaded`]).
 
 mod archive;
 mod fetch;
+mod loaded;
 mod scan;
 
 use std::collections::BTreeMap;
@@ -27,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use fetch::Source;
+pub use loaded::{Loaded, listed, loaded, same_name, short_name};
 pub use scan::{Catalog, Elsewhere, Group};
 
 use crate::config::{Config, write_private};
@@ -94,13 +97,33 @@ impl Default for Record {
     }
 }
 
+/// How an installed skill stands in the repository it came from, as that was last read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing<'a> {
+    /// As the repository offers it.
+    Current,
+    /// The repository offers it otherwise: what to install in its place. Its files changed, or
+    /// it is called something else there by now, or it lies elsewhere in the repository.
+    Newer(&'a Skill),
+    /// The repository no longer offers it.
+    Gone,
+}
+
 impl Record {
-    /// The newer version `catalog` (fetched from `source`) offers of the
-    /// installed skill `name`, if it has one.
+    /// How the installed skill `name` stands in `catalog` (fetched from `source`); `None` for a
+    /// skill that is not installed, or came from somewhere else. It is looked for where it was
+    /// in the repository, and, when nothing is there any more, by its name.
     #[must_use]
-    pub fn update<'a>(&self, name: &str, source: &Source, catalog: &'a Catalog) -> Option<&'a Skill> {
+    pub fn standing<'a>(&self, name: &str, source: &Source, catalog: &'a Catalog) -> Option<Standing<'a>> {
         let origin = self.installed.get(name).filter(|origin| origin.source == *source)?;
-        catalog.find(&origin.path).filter(|offered| offered.digest != origin.digest)
+        let offered = catalog.find(&origin.path).or_else(|| catalog.skills().find(|skill| skill.name == name));
+        Some(match offered {
+            None => Standing::Gone,
+            Some(skill) if skill.digest == origin.digest && skill.name == name && skill.path == origin.path => {
+                Standing::Current
+            }
+            Some(skill) => Standing::Newer(skill),
+        })
     }
 }
 
@@ -208,7 +231,9 @@ impl Library {
     }
 
     /// Copies `skill` (offered by `source`) into the library, in place of
-    /// one of the same name.
+    /// one of the same name, and of what it was installed as before: the
+    /// skill from the same place in the same repository under the name it
+    /// had then, which an update would otherwise leave behind.
     ///
     /// # Errors
     /// Its name cannot be a folder's, it is too large, or it could not be copied.
@@ -231,6 +256,17 @@ impl Library {
         copied.map_err(|e| format!("Could not install {}: {e}", skill.name))?;
         self.write_manifest()?;
         let mut record = self.record();
+        let was = |name: &String, origin: &Origin| {
+            *name != skill.name && origin.source == *source && origin.path == skill.path
+        };
+        let former: Vec<String> =
+            record.installed.iter().filter(|(name, origin)| was(name, origin)).map(|(name, _)| name.clone()).collect();
+        for name in former {
+            if valid_name(&name) {
+                remove_tree(&self.skills_dir().join(&name)).map_err(|e| format!("Could not remove {name}: {e}"))?;
+            }
+            record.installed.remove(&name);
+        }
         let origin = Origin { source: source.clone(), path: skill.path.clone(), digest: skill.digest.clone() };
         record.installed.insert(skill.name.clone(), origin);
         self.save(&record)
@@ -676,10 +712,11 @@ mod tests {
         assert!(!library.root().join(".staging").read_dir().unwrap().any(|_| true), "nothing left staged");
 
         // A change in the repository is an update.
-        assert_eq!(library.record().update("pdf", &source, &catalog), None);
+        assert_eq!(library.record().standing("pdf", &source, &catalog), Some(Standing::Current));
+        assert_eq!(library.record().standing("nope", &source, &catalog), None);
         fs::write(skill_dir.join("scripts").join("fill.py"), "print(2)").unwrap();
         let newer = library.fetch(&source).unwrap();
-        assert!(library.record().update("pdf", &source, &newer).is_some());
+        assert!(matches!(library.record().standing("pdf", &source, &newer), Some(Standing::Newer(_))));
 
         // The API tool lists it and reads it.
         let (description, _) = tool(&installed).unwrap();
@@ -696,6 +733,74 @@ mod tests {
         library.remove("pdf").unwrap();
         assert!(library.skills().is_empty() && library.record().installed.is_empty());
         assert!(library.remove("../repo").is_err() && repo.exists(), "never outside the library");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn an_update_leaves_no_old_skill_behind() {
+        let base = temp("renamed");
+        let repo = base.join("repo");
+        let write = |folder: &str, name: &str, files: &[&str]| {
+            let dir = repo.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: Tidy.\n---\nTidy up.")).unwrap();
+            for file in files {
+                fs::write(dir.join(file), "x").unwrap();
+            }
+        };
+        let names =
+            |library: &Library| -> Vec<String> { library.skills().into_iter().map(|skill| skill.name).collect() };
+        let library = Library::at(base.join("library"));
+        let source = Source::Folder { path: repo.display().to_string() };
+        let install = |path: &str| {
+            let offered = library.fetch(&source).unwrap().find(path).unwrap().clone();
+            library.install(&offered, &source).unwrap();
+        };
+        write("skills/tidy", "tidy", &["old.md", "kept.md"]);
+        write("skills/pdf", "pdf", &[]);
+        install("skills/tidy");
+        install("skills/pdf");
+
+        // A file the repository dropped goes with the update.
+        fs::remove_file(repo.join("skills/tidy/old.md")).unwrap();
+        let catalog = library.fetch(&source).unwrap();
+        let Some(Standing::Newer(newer)) = library.record().standing("tidy", &source, &catalog) else {
+            panic!("no update")
+        };
+        library.install(newer, &source).unwrap();
+        let kept = library.root().join("skills/tidy");
+        assert!(kept.join("kept.md").is_file() && !kept.join("old.md").exists());
+
+        // Called something else in the repository: the update takes the old name's place.
+        write("skills/tidy", "cleanup", &[]);
+        let catalog = library.fetch(&source).unwrap();
+        let Some(Standing::Newer(renamed)) = library.record().standing("tidy", &source, &catalog) else {
+            panic!("no update")
+        };
+        assert_eq!(renamed.name, "cleanup");
+        library.install(renamed, &source).unwrap();
+        assert_eq!(names(&library), ["cleanup", "pdf"], "the skill under its old name is gone, the others stay");
+        assert!(!library.root().join("skills/tidy").exists());
+        let record = library.record();
+        assert_eq!(record.installed.keys().map(String::as_str).collect::<Vec<_>>(), ["cleanup", "pdf"]);
+        assert_eq!(record.standing("cleanup", &source, &catalog), Some(Standing::Current));
+
+        // Moved within the repository: found by its name, and current again once updated.
+        fs::rename(repo.join("skills/tidy"), repo.join("skills/extras-cleanup")).unwrap();
+        let catalog = library.fetch(&source).unwrap();
+        let Some(Standing::Newer(moved)) = library.record().standing("cleanup", &source, &catalog) else {
+            panic!("no update")
+        };
+        assert_eq!(moved.path, "skills/extras-cleanup");
+        library.install(moved, &source).unwrap();
+        assert_eq!(library.record().standing("cleanup", &source, &catalog), Some(Standing::Current));
+        assert_eq!(names(&library), ["cleanup", "pdf"]);
+
+        // Taken out of the repository: said, and left for the user to remove.
+        fs::remove_dir_all(repo.join("skills/pdf")).unwrap();
+        let catalog = library.fetch(&source).unwrap();
+        assert_eq!(library.record().standing("pdf", &source, &catalog), Some(Standing::Gone));
+        assert_eq!(names(&library), ["cleanup", "pdf"]);
         fs::remove_dir_all(base).unwrap();
     }
 

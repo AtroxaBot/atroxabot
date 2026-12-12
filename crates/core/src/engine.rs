@@ -1608,10 +1608,10 @@ fn context_parts(fixed: &[(&str, usize)], total: u64) -> Vec<ContextPart> {
     let mut parts: Vec<ContextPart> = fixed
         .iter()
         .zip(estimated)
-        .map(|((name, _), tokens)| ContextPart { name: (*name).to_owned(), tokens: (tokens as f64 * scale) as u64 })
+        .map(|((name, _), tokens)| ContextPart::new(*name, (tokens as f64 * scale) as u64))
         .collect();
     let held: u64 = parts.iter().map(|part| part.tokens).sum();
-    parts.push(ContextPart { name: "Messages".to_owned(), tokens: total.saturating_sub(held) });
+    parts.push(ContextPart::new("Messages", total.saturating_sub(held)));
     parts.retain(|part| part.tokens > 0);
     parts
 }

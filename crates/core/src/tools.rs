@@ -309,6 +309,9 @@ pub fn summary(input: &Value) -> String {
         "description",
         "prompt",
         "summary",
+        // The skill a call loads: Claude Code's `Skill`, or an API agent's `skill`.
+        "skill",
+        "name",
     ];
     let text = keys.iter().find_map(|key| field(key));
     let line = text.unwrap_or_default().lines().next().unwrap_or_default();

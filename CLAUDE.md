@@ -157,6 +157,10 @@ which platform a provider is. Never use one as the app's own branding.
   changed files lists them under its last reply. Text is found in the conversation with a bar that floats
   at its top (`shell/find.rs`); what is marked or found is washed under the text by the document itself
   (`Doc::mark`, `Doc::mark_selection`), so it shows in a code block too.
+- What a number of the side panel is made of shows when the mouse rests on it, as a card (`tip.rs`:
+  `Tip::card` with a `Figure` and rows), built in the closure `Ui::tip` takes, so only when it shows. Its
+  parts are told apart by how strong their grey is (`panel.rs`'s `SHADES`), never by colour. The skills a
+  conversation holds are read from it (`core/src/skills/loaded.rs`, kept by `Thread::skills`).
 - An account that ran out of usage is said in the conversation and in the tray over the message box,
   never as a notice over the session. Notices (`Shell::notify`) are for problems nothing else shows.
 - An agent has no model or effort in its editor: both are chosen under the message box. There is no

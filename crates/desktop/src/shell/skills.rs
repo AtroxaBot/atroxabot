@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use arboard::Clipboard;
-use atroxabot_core::skills::{Catalog, Job, Record, Report, Skill, Source};
+use atroxabot_core::skills::{Catalog, Job, Record, Report, Skill, Source, Standing};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -25,6 +25,9 @@ use crate::ui::{ButtonStyle, Ui, button, icon, icon_button, id};
 /// A row's height, and the space between rows.
 const ROW: f32 = 58.0;
 const STEP: f32 = 66.0;
+/// What the row of an installed skill says once its repository no longer offers it, and the room that takes.
+const GONE: &str = "No longer in its repository";
+const GONE_ROOM: f32 = 180.0;
 /// A repository offering more skills than this gets a filter.
 const FILTER_FROM: usize = 8;
 
@@ -96,12 +99,12 @@ impl SkillsView {
         }
     }
 
-    /// The newer version of the installed skill `name`, with where it comes
-    /// from, when its repository was looked at and has one.
-    fn update(&self, name: &str) -> Option<(&Skill, &Source)> {
+    /// How the installed skill `name` stands in the repository it comes from, with that
+    /// repository, once it was looked at: whether it has a newer version, or dropped the skill.
+    fn standing(&self, name: &str) -> Option<(Standing<'_>, &Source)> {
         let origin = self.record.installed.get(name)?;
         match self.catalogs.get(&origin.source)? {
-            Fetched::Ready(catalog) => Some((self.record.update(name, &origin.source, catalog)?, &origin.source)),
+            Fetched::Ready(catalog) => Some((self.record.standing(name, &origin.source, catalog)?, &origin.source)),
             _ => None,
         }
     }
@@ -247,18 +250,30 @@ impl SkillsPage {
         let mut job = None;
         for skill in &view.installed {
             let rect = Rect::new(x, y, w, ROW);
-            let update = view.update(&skill.name);
-            let room = if update.is_some() { 150.0 } else { 60.0 };
+            let standing = view.standing(&skill.name);
+            let room = match standing {
+                Some((Standing::Newer(_), _)) => 150.0,
+                Some((Standing::Gone, _)) => 60.0 + GONE_ROOM,
+                _ => 60.0,
+            };
             row(p, rect, (icon::SPARKLES, None), &skill.name, &skill.description, room);
             let busy = view.busy.contains(&skill.name);
             if busy {
                 p.label("Working…", theme::SMALL, rect.right() - 92.0, rect.y + 20.0, t.text_faint);
             } else {
-                if let Some((newer, source)) = update {
-                    let at = Rect::new(rect.right() - 136.0, rect.y + 13.0, 84.0, 32.0);
-                    if button(p, ui, at, "Update", ButtonStyle::Secondary, true) {
-                        job = Some(Job::Install(Box::new(newer.clone()), source.clone()));
+                match standing {
+                    Some((Standing::Newer(newer), source)) => {
+                        let at = Rect::new(rect.right() - 136.0, rect.y + 13.0, 84.0, 32.0);
+                        if button(p, ui, at, "Update", ButtonStyle::Secondary, true) {
+                            job = Some(Job::Install(Box::new(newer.clone()), source.clone()));
+                        }
                     }
+                    // Its repository dropped it: said beside the bin, which is the user's to press.
+                    Some((Standing::Gone, _)) => {
+                        let gone = p.layout(GONE, theme::SMALL, None);
+                        p.text(&gone, rect.right() - 52.0 - gone.width(), rect.y + 20.0, t.text_faint);
+                    }
+                    _ => {}
                 }
                 if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::TRASH, true) {
                     job = Some(Job::Remove(skill.name.clone()));
@@ -526,7 +541,9 @@ fn offered(p: &mut Painter, ui: &mut Ui, rect: Rect, skill: &Skill, source: &Sou
     let origin = view.record.installed.get(&skill.name);
     let installed = view.installed.iter().any(|kept| kept.name == skill.name);
     let at = Rect::new(rect.right() - 108.0, rect.y + 13.0, 96.0, 32.0);
-    let mine = origin.is_some_and(|origin| origin.source == *source && origin.path == skill.path);
+    // The one installed from here: where it was, or (moved within the repository) what it is found as now.
+    let moved = matches!(view.standing(&skill.name), Some((Standing::Newer(newer), from)) if from == source && newer.path == skill.path);
+    let mine = moved || origin.is_some_and(|origin| origin.source == *source && origin.path == skill.path);
     let quiet = |p: &mut Painter, glyph: Option<char>, text: &str| {
         let width = p.layout(text, theme::SMALL, None).width();
         let right = rect.right() - 16.0;
@@ -632,7 +649,7 @@ mod tests {
         record.installed.insert("pdf".into(), origin);
         assert_eq!(view.report(Report::Library { skills: vec![skill("pdf", "1")], record, problem: None }), None);
         assert!(view.busy.is_empty(), "the change came back");
-        assert!(view.update("pdf").is_none(), "its repository was not looked at");
+        assert!(view.standing("pdf").is_none(), "its repository was not looked at");
 
         // Looking at the repositories of installed skills happens once.
         view.check_updates(&mut actions);
@@ -643,7 +660,12 @@ mod tests {
             ..Catalog::default()
         };
         view.report(Report::Fetched { source: source.clone(), catalog: Ok(Box::new(newer)) });
-        assert_eq!(view.update("pdf").map(|(skill, from)| (skill.digest.as_str(), from)), Some(("2", &source)));
+        let Some((Standing::Newer(newer), from)) = view.standing("pdf") else { panic!("no update") };
+        assert_eq!((newer.digest.as_str(), from), ("2", &source));
+
+        // The repository drops the skill: said on its row, where the bin is.
+        view.report(Report::Fetched { source: source.clone(), catalog: Ok(Box::default()) });
+        assert_eq!(view.standing("pdf"), Some((Standing::Gone, &source)));
     }
 
     #[test]

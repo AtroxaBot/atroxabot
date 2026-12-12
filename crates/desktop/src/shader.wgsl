@@ -9,6 +9,10 @@
 //       rectangle (radius `params.x`) and faded by `color.a`
 //   3 = rounded rectangle filled with an eased vertical gradient from
 //       `color` (top) to `color2` (bottom)
+//   4 = sector of a ring that fills the quad, `params.x` thick: `color2`
+//       is no colour here but the angle it starts at and the angle it
+//       spans (`xy`, radians, clockwise from the top); `params.y` is cut
+//       off each of its ends, so that neighbours part by a straight gap
 //
 // Geometry arrives in logical pixels and is scaled to physical pixels here.
 // Colours are straight-alpha sRGB; output is premultiplied.
@@ -117,6 +121,21 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let t = smoothstep(0.0, 1.0, (in.local.y + in.half_size.y) / max(2.0 * in.half_size.y, 1e-3));
         let fill = mix(in.color, in.color2, t);
         color = vec4<f32>(fill.rgb, fill.a * clamp(0.5 - d, 0.0, 1.0));
+    } else if kind == 4.0 {
+        let thick = in.params.x;
+        let ring = abs(length(in.local) - (in.half_size.x - thick * 0.5)) - thick * 0.5;
+        var cover = clamp(0.5 - ring, 0.0, 1.0);
+        let half = in.color2.y * 0.5;
+        // A whole ring has no ends.
+        if half < 3.14159 {
+            // Mirrored about the sector's middle, so one edge stands for both: how far past it this is.
+            let mid = in.color2.x + half;
+            let axis = vec2<f32>(sin(mid), -cos(mid));
+            let across = abs(in.local.x * axis.y - in.local.y * axis.x);
+            let past = across * cos(half) - dot(in.local, axis) * sin(half) + in.params.y;
+            cover = cover * clamp(0.5 - past, 0.0, 1.0);
+        }
+        color = vec4<f32>(in.color.rgb, in.color.a * cover);
     } else {
         let d = rounded_box(in.local, in.half_size, in.params.x);
         let blur = in.params.z;

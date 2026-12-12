@@ -162,6 +162,55 @@ pub struct ToolStat {
     pub errors: u64,
 }
 
+/// The tool calls of a session, by tool: what [`Tally::tools`] counts, told apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Calls {
+    /// Each tool called, the most calls first.
+    pub tools: Vec<ToolStat>,
+    /// How many of the calls were a subagent's.
+    pub delegated: u64,
+}
+
+impl Calls {
+    /// The calls of `session`, those of its subagents included.
+    #[must_use]
+    pub fn of(session: &Session) -> Self {
+        fn count<'a>(blocks: &'a [Block], inner: bool, tools: &mut BTreeMap<&'a str, ToolStat>, delegated: &mut u64) {
+            for block in blocks {
+                let Block::Tool(call) = block else { continue };
+                let tool = tools.entry(&call.name).or_default();
+                tool.calls += 1;
+                tool.errors += u64::from(call.is_error);
+                *delegated += u64::from(inner);
+                count(&call.sub, true, tools, delegated);
+            }
+        }
+        let (mut tools, mut delegated) = (BTreeMap::new(), 0);
+        for entry in &session.entries {
+            if let Entry::Reply(reply) = entry {
+                count(&reply.blocks, false, &mut tools, &mut delegated);
+            }
+        }
+        let mut tools: Vec<ToolStat> =
+            tools.into_iter().map(|(name, tool)| ToolStat { name: name.to_owned(), ..tool }).collect();
+        // The most called first; among equals, by name, as the map had them.
+        tools.sort_by_key(|tool| std::cmp::Reverse(tool.calls));
+        Self { tools, delegated }
+    }
+
+    /// How many calls there were.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.tools.iter().map(|tool| tool.calls).sum()
+    }
+
+    /// How many of them failed or were refused.
+    #[must_use]
+    pub fn failed(&self) -> u64 {
+        self.tools.iter().map(|tool| tool.errors).sum()
+    }
+}
+
 /// What a provider used in a period.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderUse {
@@ -540,6 +589,24 @@ mod tests {
 
     fn user() -> Entry {
         Entry::User { text: "hi".into(), note: String::new(), files: Vec::new() }
+    }
+
+    #[test]
+    fn a_session_s_calls_are_told_apart_by_tool() {
+        let mut session = Session::new("a");
+        let inner = |name: &str| Block::Tool(ToolUse { name: name.into(), ..ToolUse::default() });
+        let agent = ToolUse { name: "Agent".into(), sub: vec![inner("Read"), inner("Grep")], ..ToolUse::default() };
+        session.entries = vec![
+            user(),
+            reply(0, "m", Usage::default(), 0.0, &[("Read", false), ("Bash", true), ("Read", false)]),
+            Entry::from(Reply { blocks: vec![Block::Tool(agent)], ..Reply::default() }),
+        ];
+        let calls = Calls::of(&session);
+        let seen: Vec<_> = calls.tools.iter().map(|tool| (tool.name.as_str(), tool.calls, tool.errors)).collect();
+        assert_eq!(seen, [("Read", 3, 0), ("Agent", 1, 0), ("Bash", 1, 1), ("Grep", 1, 0)]);
+        assert_eq!((calls.total(), calls.failed(), calls.delegated), (6, 1, 2));
+        assert_eq!(calls.total(), Tally::of(&session).tools, "the same calls the session's total counts");
+        assert_eq!(Calls::of(&Session::new("a")), Calls::default());
     }
 
     #[test]

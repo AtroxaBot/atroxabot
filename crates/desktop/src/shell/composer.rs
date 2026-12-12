@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use arboard::Clipboard;
 use atroxabot_core::attach::media_type;
+use atroxabot_core::skills::short_name;
 use atroxabot_core::{Agent, Ask, ConnectionKind, Verdict};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -555,9 +556,54 @@ impl Shell {
         asked.is_some_and(|ask| self.question.as_ref().is_some_and(|form| form.ask == ask.id))
     }
 
+    /// The commands and skills a message to the agent in use can start with, each a name and a
+    /// line on it: the app's own, then what the session's process offers (its folder's too), or
+    /// else the account, and the library's skills where the list does not have them yet.
+    fn commands_on_offer(&self) -> Vec<(String, String)> {
+        let line = |text: &str| -> String { text.lines().next().unwrap_or_default().chars().take(160).collect() };
+        let mut commands = vec![("clear".to_owned(), "Empty this session and start with a fresh context".to_owned())];
+        let Some(connection) = self.agent_in_use().and_then(|agent| self.connection(&agent)) else { return commands };
+        if connection.kind != ConnectionKind::Codex && !connection.kind.is_acp() {
+            commands.push(("compact".to_owned(), "Summarise the conversation to free up its context".to_owned()));
+        }
+        // What the session's own process says (its folder's commands and skills too), or else the account.
+        let said = self.thread().and_then(|thread| thread.commands.clone());
+        let listed: Vec<(String, String)> = match (said, connection.kind) {
+            (Some(listed), kind) if kind == ConnectionKind::ClaudeAgent || kind.is_acp() => listed,
+            (None, ConnectionKind::ClaudeAgent) => match self.claude.get(&connection.id) {
+                Some(Account::Ready(info)) => {
+                    info.commands.iter().map(|command| (command.name.clone(), line(&command.description))).collect()
+                }
+                _ => Vec::new(),
+            },
+            (None, kind) if kind.is_acp() => match self.acp.get(&connection.id) {
+                Some(AcpAccount::Ready(info)) => {
+                    info.commands.iter().map(|command| (command.name.clone(), line(&command.description))).collect()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        for (name, about) in listed {
+            if !commands.iter().any(|(known, _)| *known == name) {
+                commands.push((name, about));
+            }
+        }
+        // The library's skills: an API agent loads one with its tool, and a Claude account gets
+        // them as a plugin, which its process lists only once it runs (`library:<name>`).
+        if !connection.kind.is_account() || connection.kind == ConnectionKind::ClaudeAgent {
+            for skill in &self.skills.installed {
+                if !commands.iter().any(|(known, _)| short_name(known) == skill.name) {
+                    commands.push((skill.name.clone(), line(&skill.description)));
+                }
+            }
+        }
+        commands
+    }
+
     /// The commands and skills the message being written could start with:
-    /// their names and a line on each. Empty unless the message is a slash
-    /// and (so far) one word.
+    /// their names and a line on each, the closest first ([`slash_rank`]).
+    /// Empty unless the message is a slash and (so far) one word.
     pub(super) fn slash_matches(&self) -> Vec<(String, String)> {
         let typed = self.composer.editor.text();
         let Some(needle) = typed.strip_prefix('/').filter(|rest| !rest.contains(char::is_whitespace)) else {
@@ -567,67 +613,20 @@ impl Shell {
             return Vec::new();
         }
         let needle = needle.to_lowercase();
-        let mut commands = vec![("clear".to_owned(), "Empty this session and start with a fresh context".to_owned())];
-        let connection = self.agent_in_use().and_then(|agent| self.connection(&agent));
-        // An API agent is summarised by the app, and has the library's skills.
-        if connection.as_ref().is_some_and(|connection| !connection.kind.is_account()) {
-            commands.push(("compact".to_owned(), "Summarise the conversation to free up its context".to_owned()));
-            commands.extend(self.skills.installed.iter().map(|skill| {
-                let line = skill.description.lines().next().unwrap_or_default();
-                (skill.name.clone(), line.chars().take(160).collect())
-            }));
-        }
-        // What Antigravity or Grok takes as a message: as the session's own process says, or else the account.
-        if let Some(connection) = connection.as_ref().filter(|c| c.kind.is_acp()) {
-            let listed: Vec<(String, String)> = match self.thread().and_then(|thread| thread.commands.clone()) {
-                Some(listed) => listed,
-                None => match self.acp.get(&connection.id) {
-                    Some(AcpAccount::Ready(info)) => info
-                        .commands
-                        .iter()
-                        .map(|command| {
-                            let line = command.description.lines().next().unwrap_or_default();
-                            (command.name.clone(), line.chars().take(160).collect())
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                },
-            };
-            for (name, line) in listed {
-                if !commands.iter().any(|(known, _)| *known == name) {
-                    commands.push((name, line));
-                }
-            }
-        }
-        if let Some(connection) = connection.filter(|connection| connection.kind == ConnectionKind::ClaudeAgent) {
-            commands.push(("compact".to_owned(), "Summarise the conversation to free up its context".to_owned()));
-            // What the session's own process offers (its folder's commands and skills too), or else the account's.
-            let listed: Vec<(String, String)> = match self.thread().and_then(|thread| thread.commands.clone()) {
-                Some(listed) => listed,
-                None => match self.claude.get(&connection.id) {
-                    Some(Account::Ready(info)) => info
-                        .commands
-                        .iter()
-                        .map(|command| {
-                            let line = command.description.lines().next().unwrap_or_default();
-                            (command.name.clone(), line.chars().take(160).collect())
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                },
-            };
-            for (name, line) in listed {
-                if !commands.iter().any(|(known, _)| *known == name) {
-                    commands.push((name, line));
-                }
-            }
-        }
-        let mut found: Vec<_> =
-            commands.into_iter().filter(|(name, _)| name.to_lowercase().contains(&needle)).collect();
-        // What starts with the typed letters comes before what only holds them.
-        found.sort_by_key(|(name, _)| !name.to_lowercase().starts_with(&needle));
+        let mut found: Vec<(u8, (String, String))> = self
+            .commands_on_offer()
+            .into_iter()
+            .filter_map(|command| Some((slash_rank(&command.0, &needle)?, command)))
+            .collect();
+        found.sort_by_key(|(rank, _)| *rank);
         found.truncate(60);
-        found
+        found.into_iter().map(|(_, command)| command).collect()
+    }
+
+    /// `text` as it is sent: a message that starts with a skill's name without the plugin it is
+    /// of names it in full ([`full_name`]).
+    pub(super) fn full_command(&self, text: &str) -> Option<String> {
+        full_name(&self.commands_on_offer(), text)
     }
 
     /// A key while the list of commands is up: arrows move, Tab or Enter
@@ -1004,6 +1003,37 @@ impl Shell {
     }
 }
 
+/// `text` with the command it starts with named in full: `/cleanup now` is `/fstack-extras:cleanup
+/// now` when `cleanup` is no command of its own among `commands` and only one plugin's skill there
+/// is called that. `None` when the text is to be sent as it is.
+fn full_name(commands: &[(String, String)], text: &str) -> Option<String> {
+    let rest = text.strip_prefix('/')?;
+    let name = rest.split_whitespace().next().filter(|name| rest.starts_with(name))?;
+    if commands.iter().any(|(known, _)| known == name) {
+        return None;
+    }
+    let mut named = commands.iter().filter(|(known, _)| known.contains(':') && short_name(known) == name);
+    let (full, _) = named.next().filter(|_| named.next().is_none())?;
+    Some(format!("/{full}{}", &rest[name.len()..]))
+}
+
+/// How close the command `name` is to the lower-case letters typed after a slash, the closest
+/// lowest: it is them (with or without the plugin it is of), starts with them, is a plugin's
+/// whose own name starts with them, or only holds them. `None` when it does not hold them.
+fn slash_rank(name: &str, needle: &str) -> Option<u8> {
+    let name = name.to_lowercase();
+    let short = short_name(&name);
+    if name == needle || short == needle {
+        Some(0)
+    } else if name.starts_with(needle) {
+        Some(1)
+    } else if short.starts_with(needle) {
+        Some(2)
+    } else {
+        name.contains(needle).then_some(3)
+    }
+}
+
 /// An `@` word that leaves the session's folder (`..`, `../`, `../../web/sr`):
 /// the folder it reaches, written as typed without its last `/`, and the
 /// start of a name typed after it.
@@ -1030,6 +1060,34 @@ mod tests {
     use atroxabot_core::{Agent, Config};
 
     use super::*;
+
+    #[test]
+    fn a_skill_is_found_and_sent_by_its_own_name() {
+        let commands: Vec<(String, String)> =
+            ["clear", "fstack-extras:cleanup", "fstack:writing-code", "design:review", "ngd:review", "pdf"]
+                .iter()
+                .map(|name| ((*name).to_owned(), String::new()))
+                .collect();
+        assert_eq!(short_name("fstack-extras:cleanup"), "cleanup");
+        assert_eq!(short_name("pdf"), "pdf");
+        // The closest first: the name itself, what starts with it, a plugin's skill that does.
+        assert_eq!(slash_rank("fstack-extras:cleanup", "cleanup"), Some(0));
+        assert_eq!(slash_rank("clear", "cl"), Some(1));
+        assert_eq!(slash_rank("fstack-extras:cleanup", "cl"), Some(2));
+        assert_eq!(slash_rank("fstack-extras:cleanup", "extras"), Some(3));
+        assert_eq!(slash_rank("Fstack:Writing-Code", "writing"), Some(2));
+        assert_eq!(slash_rank("pdf", "cleanup"), None);
+        // Sent without its plugin, a skill is named in full, with what was written after it.
+        assert_eq!(full_name(&commands, "/cleanup"), Some("/fstack-extras:cleanup".to_owned()));
+        assert_eq!(
+            full_name(&commands, "/cleanup the parser\nand tests"),
+            Some("/fstack-extras:cleanup the parser\nand tests".to_owned())
+        );
+        // A command of its own, a name two plugins have, and anything else are sent as written.
+        for text in ["/clear", "/pdf notes", "/review", "/nothing", "/ cleanup", "cleanup", "/", ""] {
+            assert_eq!(full_name(&commands, text), None, "{text:?}");
+        }
+    }
 
     #[test]
     fn each_session_keeps_what_was_written_for_it() {

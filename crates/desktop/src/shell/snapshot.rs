@@ -11,10 +11,10 @@ use atroxabot_core::stats::{Ledger, Record, day_of};
 use atroxabot_core::update::{Release, Staged, Version};
 use atroxabot_core::worktree;
 use atroxabot_core::{
-    AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Ask, Autonomy, ClaudeError, ClaudeInfo,
-    ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config, Connection, ConnectionKind,
-    ContextPart, LimitWindow, Limits, McpServer, Model, PlanCheck, Session, ToolUse, Usage, VoiceSettings, Worktree,
-    unix_now,
+    AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Ask, Autonomy, Block, ClaudeError,
+    ClaudeInfo, ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config, Connection,
+    ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, Reply, Session, ToolUse,
+    Usage, VoiceSettings, Worktree, unix_now,
 };
 use atroxabot_voice::CallState;
 
@@ -446,21 +446,82 @@ fn snapshots() {
             }
             tasks
         };
-        // What the context holds, as Claude Code reports it, under the mouse.
-        let mut context = panel();
-        if let Some(thread) = context.thread_mut() {
-            let part = |name: &str, tokens: u64| ContextPart { name: name.into(), tokens };
+        // A session that used a lot: what its numbers open into, under the mouse.
+        let used = || {
+            let mut used = panel();
+            let Some(thread) = used.thread_mut() else { return used };
+            let call = |name: &str, input: serde_json::Value, failed: bool| {
+                Block::Tool(ToolUse {
+                    name: name.into(),
+                    input: input.to_string(),
+                    output: Some(String::new()),
+                    is_error: failed,
+                    ..ToolUse::default()
+                })
+            };
+            let plain = |name: &str| call(name, serde_json::json!({}), false);
+            let mut blocks = vec![call("Skill", serde_json::json!({ "skill": "pdf" }), false)];
+            blocks.extend((0..23).map(|n| call("Bash", serde_json::json!({ "command": "cargo test" }), n % 9 == 0)));
+            for (name, times) in [("Read", 17), ("Edit", 11), ("Grep", 8), ("mcp__github__create_issue", 3)] {
+                blocks.extend((0..times).map(|_| plain(name)));
+            }
+            blocks.extend(["Glob", "Glob", "WebFetch", "Write"].map(plain));
+            let helper = ToolUse {
+                name: "Agent".into(),
+                input: "{}".into(),
+                output: Some(String::new()),
+                sub: vec![plain("Read"), plain("Grep"), plain("Grep")],
+                ..ToolUse::default()
+            };
+            blocks.push(Block::Tool(helper));
+            let usage = |input, output, cached, written| Usage {
+                input_tokens: input,
+                output_tokens: output,
+                cached_tokens: cached,
+                cache_write_tokens: written,
+            };
+            let reply = |blocks, model: &str, usage, cost| {
+                Entry::from(Reply { blocks, model: model.into(), usage, cost, at: unix_now(), ..Reply::default() })
+            };
+            let asked = |text: &str| Entry::User { text: text.into(), note: String::new(), files: Vec::new() };
+            thread.session.entries.extend([
+                asked("Fill in the form in docs/"),
+                reply(blocks, "claude-opus-5-5", usage(412_000, 9_600, 361_000, 38_000), 1.42),
+                asked("/writing-code tidy the parser"),
+                reply(
+                    vec![call("Skill", serde_json::json!({ "skill": "fstack-extras:cleanup" }), false)],
+                    "claude-haiku-5-5",
+                    usage(58_400, 2_100, 51_000, 4_000),
+                    0.07,
+                ),
+            ]);
+            let part = |name: &str, tokens: u64| ContextPart::new(name, tokens);
+            let made_of = |name: &str, tokens: u64, parts: &[(&str, u64)]| ContextPart {
+                parts: parts.iter().map(|(name, tokens)| part(name, *tokens)).collect(),
+                ..part(name, tokens)
+            };
+            let skills = [("fstack:writing-code", 115), ("fstack-extras:cleanup", 98), ("pdf", 120), ("docx", 110)];
+            let messages =
+                [("Tool results", 21_400), ("Replies", 9_800), ("Tool calls", 3_600), ("Your messages", 1_462)];
             thread.session.window = 200_000;
             thread.session.context = vec![
                 part("System prompt", 3_213),
                 part("System tools", 10_977),
-                part("MCP tools", 604),
-                part("MCP server instructions", 1_106),
-                part("Memory files", 2_797),
-                part("Skills", 5_351),
-                part("Messages", 24_162),
+                made_of("MCP tools", 1_710, &[("github", 1_106), ("docs", 604)]),
+                made_of("Memory files", 2_797, &[("parser/CLAUDE.md", 2_190), (".claude/CLAUDE.md", 607)]),
+                made_of("Skills", 5_351, &skills),
+                made_of("Messages", 36_262, &messages),
+                ContextPart { reserved: true, ..part("Autocompact buffer", 33_000) },
             ];
-        }
+            let lines = [
+                ("fstack:writing-code", "Rules for code in any language: types first, the smallest change."),
+                ("fstack-extras:cleanup", "Tidies what a change left behind, and checks it still builds."),
+                ("pdf", "Read, fill in and put together PDF files."),
+            ];
+            thread.commands = Some(lines.map(|(name, line)| (name.to_owned(), line.to_owned())).into());
+            thread.touch();
+            used
+        };
         // Messages sent while the agent works wait above the message box: one handed over, one not yet.
         let mut queued = shell();
         let turn = queued.current.clone().unwrap_or_default();
@@ -916,10 +977,14 @@ fn snapshots() {
             ("edits-cache-cold", edits(false)),
         ];
         // Tooltips: the mouse rests on a row of the side panel (which starts at x 1112).
-        let hovered = [
+        let hovered = vec![
             ("menu-model-more", every_models(), (640.0, 726.0)),
             ("tip-task", tasks(), (1200.0, 313.0)),
-            ("tip-context", context, (1180.0, 90.0)),
+            ("tip-context", used(), (1180.0, 90.0)),
+            ("tip-tokens", used(), (1180.0, 128.0)),
+            ("tip-tools", used(), (1180.0, 176.0)),
+            ("tip-skills", used(), (1180.0, 200.0)),
+            ("tip-cost", used(), (1180.0, 224.0)),
             ("stop-subagent", stoppable(), (1200.0, STOP_ROWS.0)),
             ("stop-background", stoppable(), (1200.0, STOP_ROWS.1)),
         ];

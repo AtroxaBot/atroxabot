@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use atroxabot_core::attach::media_type;
-use atroxabot_core::stats::Tally;
+use atroxabot_core::skills::Loaded;
+use atroxabot_core::stats::{Calls, Ledger, Tally};
 use atroxabot_core::{AgentEvent, Ask, Block, Entry, Reply, Session, SessionSummary, Todo, TodoState, ToolUse, tools};
 use serde_json::Value;
 use winit::window::CursorIcon;
@@ -31,7 +32,8 @@ use crate::image::Lookup;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::Style;
 use crate::theme;
-use crate::ui::{Tip, Ui, icon, id};
+use crate::tip::{self, Tip};
+use crate::ui::{Ui, icon, id};
 
 /// A file a run of replies changed: its path, the lines added to it and the lines removed from it.
 type FileCount = (String, u32, u32);
@@ -305,6 +307,15 @@ impl Marked {
     }
 }
 
+/// What a session's replies used, told apart: what the side panel's numbers open into.
+#[derive(Default)]
+pub(super) struct Spread {
+    /// Its tool calls, by tool.
+    pub calls: Calls,
+    /// What each model used, the most tokens first.
+    pub models: Vec<(String, Tally)>,
+}
+
 /// A laid-out piece of the conversation and the text length it was made from.
 struct Cached {
     doc: Doc,
@@ -365,6 +376,10 @@ pub(super) struct Thread {
     todos: RefCell<Summed<Rc<Vec<Todo>>>>,
     /// What its replies used, as last summed.
     total: Cell<Summed<Tally>>,
+    /// The skills it holds, as last read from its messages.
+    skills: RefCell<Summed<Rc<Vec<Loaded>>>>,
+    /// What its replies used told apart, as last worked out.
+    spread: RefCell<Summed<Rc<Spread>>>,
     /// Reasoning and tool rows the user opened.
     open: HashSet<(usize, usize)>,
     /// The code block last copied and when, to show "Copied" for a moment.
@@ -473,6 +488,8 @@ impl Thread {
             listed: 0,
             todos: RefCell::default(),
             total: Cell::default(),
+            skills: RefCell::default(),
+            spread: RefCell::default(),
             open: HashSet::new(),
             copied: None,
             selection: None,
@@ -625,6 +642,38 @@ impl Thread {
                 let todos = Rc::new(self.session.todos());
                 *kept = Some((stamp, Rc::clone(&todos)));
                 todos
+            }
+        }
+    }
+
+    /// The skills the conversation holds ([`atroxabot_core::skills::loaded`]), the newest first:
+    /// read from its messages when a call of the agent's own came or was answered, or what its
+    /// context holds was said, not at every frame.
+    pub fn skills(&self) -> Rc<Vec<Loaded>> {
+        let stamp = (self.listed, self.session.entries.len());
+        let mut kept = self.skills.borrow_mut();
+        match kept.as_ref() {
+            Some((of, skills)) if *of == stamp => Rc::clone(skills),
+            _ => {
+                let skills = Rc::new(atroxabot_core::skills::loaded(&self.session));
+                *kept = Some((stamp, Rc::clone(&skills)));
+                skills
+            }
+        }
+    }
+
+    /// What the session's replies used, told apart by tool and by model: worked out when it is
+    /// looked at (the mouse rests on the side panel's number) and its messages changed since.
+    pub fn spread(&self) -> Rc<Spread> {
+        let stamp = (self.revision, self.session.entries.len());
+        let mut kept = self.spread.borrow_mut();
+        match kept.as_ref() {
+            Some((of, spread)) if *of == stamp => Rc::clone(spread),
+            _ => {
+                let models = Ledger::collect(std::slice::from_ref(&self.session)).summary(0).models;
+                let spread = Rc::new(Spread { calls: Calls::of(&self.session), models });
+                *kept = Some((stamp, Rc::clone(&spread)));
+                spread
             }
         }
     }
@@ -1573,11 +1622,11 @@ impl Thread {
                     (0, removed) => format!("−{removed}"),
                     (added, removed) => format!("+{added} −{removed}"),
                 };
-                (folder_name(path).to_owned(), counts)
+                tip::Row::new(folder_name(path), counts)
             };
             ui.tip(id(("touched-more", index)), label, || Tip {
-                text: String::new(),
                 rows: rest.iter().map(listed).collect(),
+                ..Tip::default()
             });
         }
         top + 24.0 + 10.0
@@ -1896,6 +1945,8 @@ fn tool_icon(name: &str) -> char {
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if has(&["todo", "plan", "taskcreate", "taskupdate", "tasklist", "taskget"]) {
         icon::LIST
+    } else if name == "skill" {
+        icon::SPARKLES
     } else if has(&["bash", "shell", "powershell", "command"]) {
         icon::TERMINAL
     } else if has(&["web", "fetch", "browser"]) {
