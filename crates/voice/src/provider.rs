@@ -154,7 +154,7 @@ fn encode_path_segment(segment: &str) -> String {
 }
 
 pub(crate) fn tts_request(config: &VoiceConfig, text: &str) -> Request {
-    let model = or_default(&config.tts_model, config.provider.default_tts_model());
+    let model = config.provider.tts_model();
     let mut headers = vec![auth(config), ("Content-Type", "application/json".to_owned())];
     let mut body = Map::new();
     body.insert("text".to_owned(), text.into());
@@ -186,7 +186,7 @@ pub(crate) fn tts_request(config: &VoiceConfig, text: &str) -> Request {
 }
 
 pub(crate) fn stt_request(config: &VoiceConfig, pcm: &[i16]) -> Request {
-    let model = or_default(&config.stt_model, config.provider.default_stt_model());
+    let model = config.provider.stt_model();
     let mut headers = vec![auth(config)];
     let (url, (content_type, body)) = match config.provider {
         Provider::Fish => {
@@ -380,16 +380,9 @@ mod tests {
     }
 
     #[test]
-    fn fish_tts_request_with_voice_model_and_speed() {
-        let config = VoiceConfig {
-            voice_id: "voice-123".into(),
-            tts_model: "s2-pro".into(),
-            speed: 1.3,
-            ..config(Provider::Fish)
-        };
-        let request = tts_request(&config, "Hi");
-        assert_eq!(header(&request, "model"), Some("s2-pro"));
-        let body = json_body(&request);
+    fn fish_tts_request_with_voice_and_speed() {
+        let config = VoiceConfig { voice_id: "voice-123".into(), speed: 1.3, ..config(Provider::Fish) };
+        let body = json_body(&tts_request(&config, "Hi"));
         assert_eq!(body["reference_id"], "voice-123");
         assert_eq!(body["prosody"], json!({ "speed": 1.3 }));
     }
@@ -408,18 +401,11 @@ mod tests {
     }
 
     #[test]
-    fn elevenlabs_tts_request_with_voice_model_and_speed() {
-        let config = VoiceConfig {
-            voice_id: "abc/../x?y".into(),
-            tts_model: "eleven_v3".into(),
-            speed: 3.0,
-            ..config(Provider::ElevenLabs)
-        };
+    fn elevenlabs_tts_request_with_voice_and_speed() {
+        let config = VoiceConfig { voice_id: "abc/../x?y".into(), speed: 3.0, ..config(Provider::ElevenLabs) };
         let request = tts_request(&config, "Hi");
         assert!(request.url.starts_with("https://api.elevenlabs.io/v1/text-to-speech/abc%2F..%2Fx%3Fy/stream?"));
-        let body = json_body(&request);
-        assert_eq!(body["model_id"], "eleven_v3");
-        assert_eq!(body["voice_settings"], json!({ "speed": 1.2 }));
+        assert_eq!(json_body(&request)["voice_settings"], json!({ "speed": 1.2 }));
     }
 
     #[test]
@@ -450,10 +436,9 @@ mod tests {
     }
 
     #[test]
-    fn fish_stt_request_sends_language_and_model_when_set() {
-        let config = VoiceConfig { language: "nl".into(), stt_model: "transcribe-1".into(), ..config(Provider::Fish) };
+    fn fish_stt_request_sends_language_when_set() {
+        let config = VoiceConfig { language: "nl".into(), ..config(Provider::Fish) };
         let request = stt_request(&config, &[0; 16]);
-        assert_eq!(header(&request, "model"), Some("transcribe-1"));
         assert!(text_body(&request).contains("name=\"language\"\r\n\r\nnl\r\n"));
     }
 

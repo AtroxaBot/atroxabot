@@ -62,18 +62,18 @@ impl Provider {
         }
     }
 
-    /// The text-to-speech model used when [`VoiceConfig::tts_model`] is empty.
+    /// The text-to-speech model.
     #[must_use]
-    pub const fn default_tts_model(self) -> &'static str {
+    pub const fn tts_model(self) -> &'static str {
         match self {
             Self::Fish => "s2.1-pro",
             Self::ElevenLabs => "eleven_flash_v2_5",
         }
     }
 
-    /// The speech-to-text model used when [`VoiceConfig::stt_model`] is empty.
+    /// The speech-to-text model.
     #[must_use]
-    pub const fn default_stt_model(self) -> &'static str {
+    pub const fn stt_model(self) -> &'static str {
         match self {
             Self::Fish => "transcribe-1-pro",
             Self::ElevenLabs => "scribe_v2",
@@ -90,10 +90,6 @@ pub struct VoiceConfig {
     pub api_key: String,
     /// The voice to speak with. Empty: the provider's default voice.
     pub voice_id: String,
-    /// The text-to-speech model. Empty: [`Provider::default_tts_model`].
-    pub tts_model: String,
-    /// The speech-to-text model. Empty: [`Provider::default_stt_model`].
-    pub stt_model: String,
     /// A language hint for speech-to-text, like `"nl"`. Empty: detect it.
     pub language: String,
     /// Speaking speed. `0.0` or `1.0`: normal. Clamped to what the provider accepts.
@@ -106,8 +102,6 @@ impl fmt::Debug for VoiceConfig {
             .field("provider", &self.provider)
             .field("api_key", &if self.api_key.is_empty() { "<unset>" } else { "<redacted>" })
             .field("voice_id", &self.voice_id)
-            .field("tts_model", &self.tts_model)
-            .field("stt_model", &self.stt_model)
             .field("language", &self.language)
             .field("speed", &self.speed)
             .finish()
