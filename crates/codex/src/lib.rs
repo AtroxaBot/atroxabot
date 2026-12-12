@@ -258,8 +258,6 @@ pub enum Event {
     ItemCompleted(Item),
     /// The agent's plan for the turn, whole, each time it changes.
     Plan {
-        /// Why the plan changed.
-        explanation: Option<String>,
         /// Its steps, in order.
         steps: Vec<PlanStep>,
     },
@@ -347,8 +345,6 @@ pub enum Item {
         id: String,
         /// The text.
         text: String,
-        /// `commentary`, `partial_answer` or `final_answer`, where the model says.
-        phase: Option<String>,
     },
     /// Reasoning.
     Reasoning {
@@ -373,8 +369,6 @@ pub enum Item {
         output: Option<String>,
         /// Its exit code.
         exit_code: Option<i64>,
-        /// How long it ran.
-        duration_ms: Option<u64>,
     },
     /// Changes to files.
     FileChange {

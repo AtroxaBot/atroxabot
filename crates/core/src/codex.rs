@@ -536,7 +536,7 @@ impl Mapper {
         let result = |id: String, output: String, is_error: bool| AgentEvent::ToolResult { id, output, is_error };
         match item {
             // A message that streamed was written already. A plan it proposes is words of its reply too.
-            sdk::Item::AgentMessage { id, text, .. } | sdk::Item::Plan { id, text } => {
+            sdk::Item::AgentMessage { id, text } | sdk::Item::Plan { id, text } => {
                 if done && !self.streamed.remove(&id) && !text.trim().is_empty() {
                     self.text(&id, text, out);
                 }
@@ -550,7 +550,7 @@ impl Mapper {
                     out.push(AgentEvent::Thinking(whole));
                 }
             }
-            sdk::Item::Command { id, command, cwd, status, output, exit_code, .. } => {
+            sdk::Item::Command { id, command, cwd, status, output, exit_code } => {
                 self.call(&id, "Bash", &json!({ "command": command, "cwd": cwd }), out);
                 if done {
                     let printed = self.printed.remove(&id);
@@ -790,7 +790,7 @@ impl Mapper {
             sdk::Event::ItemStarted(item) => self.item(item, false, &mut out),
             sdk::Event::ItemCompleted(item) => self.item(item, true, &mut out),
             // The agent's plan is its task list: the app reads it from a call of that name.
-            sdk::Event::Plan { steps, .. } => {
+            sdk::Event::Plan { steps } => {
                 let todos: Vec<Value> = steps
                     .iter()
                     .map(|step| {
@@ -955,7 +955,6 @@ mod tests {
             status,
             output: output.map(str::to_owned),
             exit_code,
-            duration_ms: None,
         }
     }
 
@@ -987,7 +986,7 @@ mod tests {
         assert!(mapper.map(sdk::Event::UserMessage { client_id: None, text: "Run the tests".into() }).is_empty());
         assert_eq!(mapper.map(delta("m1", "I'll run ")), [AgentEvent::Text("I'll run ".into())]);
         assert_eq!(mapper.map(delta("m1", "them.")), [AgentEvent::Text("them.".into())]);
-        let whole = sdk::Item::AgentMessage { id: "m1".into(), text: "I'll run them.".into(), phase: None };
+        let whole = sdk::Item::AgentMessage { id: "m1".into(), text: "I'll run them.".into() };
         assert!(mapper.map(sdk::Event::ItemCompleted(whole)).is_empty(), "already streamed");
 
         // A command: reported when it starts, answered when it ends, with what it printed.
@@ -1006,7 +1005,7 @@ mod tests {
 
         // A second message is a new paragraph; one that did not stream is written from its item.
         assert_eq!(mapper.map(delta("m2", "All")), [AgentEvent::Text("All".into())], "after a call: no break");
-        let unstreamed = sdk::Item::AgentMessage { id: "m3".into(), text: "Done.".into(), phase: None };
+        let unstreamed = sdk::Item::AgentMessage { id: "m3".into(), text: "Done.".into() };
         assert_eq!(
             mapper.map(sdk::Event::ItemCompleted(unstreamed)),
             [AgentEvent::Text("\n\n".into()), AgentEvent::Text("Done.".into())]
@@ -1110,7 +1109,6 @@ mod tests {
         // The plan is the task list the side panel shows.
         let step = |step: &str, status| sdk::PlanStep { step: step.into(), status };
         let plan = sdk::Event::Plan {
-            explanation: None,
             steps: vec![
                 step("Read the file", sdk::PlanStatus::Completed),
                 step("Fix the bug", sdk::PlanStatus::InProgress),
