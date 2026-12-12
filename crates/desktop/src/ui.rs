@@ -259,7 +259,7 @@ pub mod icon {
     pub const TRASH: char = '\u{e18e}';
     /// Two sheets: copy.
     pub const COPY: char = '\u{e09e}';
-    /// A globe: worlds.
+    /// A globe: the web.
     pub const GLOBE: char = '\u{e0e8}';
     /// A plus: new.
     pub const PLUS: char = '\u{e13d}';
@@ -281,7 +281,7 @@ pub mod icon {
     pub const REFRESH: char = '\u{e145}';
     /// A chain link: an address.
     pub const LINK: char = '\u{e102}';
-    /// A clock run back: memory.
+    /// A clock run back.
     pub const HISTORY: char = '\u{e1f5}';
     /// A handset: start a call.
     pub const PHONE: char = '\u{e133}';

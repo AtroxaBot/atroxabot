@@ -592,7 +592,6 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
     while i < code.len() {
         let tail = &code[i..];
         let c = tail.chars().next().unwrap_or(' ');
-        // Comments.
         if let Some(prefix) = lang.line.iter().find(|p| tail.starts_with(**p)) {
             // `#` only starts a comment at a word boundary (not `a#b`, `#include` is fine).
             let boundary = i == 0 || !code[..i].ends_with(|p: char| p.is_alphanumeric());
