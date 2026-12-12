@@ -244,8 +244,6 @@ struct Builder<'a> {
     codes: usize,
     /// Ink of emphasised (italic) text.
     emphasis_ink: u8,
-    /// Paragraphs' style: the UI's sans-serif, or a story's serif.
-    body: Style,
     /// The folder a picture's relative path is from; without one, only
     /// pictures named from the root are shown.
     folder: Option<&'a Path>,
@@ -348,7 +346,7 @@ impl Doc {
     #[cfg(test)]
     #[must_use]
     pub fn markdown(fonts: &Fonts, src: &str, width: f32, scale: f32, base_ink: u8, previous: Option<Self>) -> Self {
-        Self::build(fonts, src, (width, scale), (base_ink, base_ink), (theme::BODY, None), previous)
+        Self::build(fonts, src, (width, scale), base_ink, None, previous)
     }
 
     /// Lays out Markdown `src` at `width`. `previous`, when laid out at the
@@ -365,23 +363,22 @@ impl Doc {
         folder: &Path,
         previous: Option<Self>,
     ) -> Self {
-        Self::build(fonts, src, (width, scale), (base_ink, base_ink), (theme::BODY, Some(folder)), previous)
+        Self::build(fonts, src, (width, scale), base_ink, Some(folder), previous)
     }
 
-    /// [`Doc::markdown_in`] with `inks` for plain and emphasised text,
-    /// paragraphs in `body`, and pictures found from `folder`.
+    /// [`Doc::markdown_in`] with pictures found from `folder`, if there is one.
     fn build(
         fonts: &Fonts,
         src: &str,
         (width, scale): (f32, f32),
-        (base_ink, emphasis_ink): (u8, u8),
-        (body, folder): (Style, Option<&Path>),
+        base_ink: u8,
+        folder: Option<&Path>,
         mut previous: Option<Self>,
     ) -> Self {
         let blocks = markdown::parse(src);
         let key = (width.to_bits(), scale.to_bits());
         let mut b =
-            Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, emphasis_ink, body, folder };
+            Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, emphasis_ink: base_ink, folder };
         let mut block_ends = Vec::with_capacity(blocks.len());
         let mut y = 0.0;
         let mut reused = 0;
@@ -714,16 +711,14 @@ impl Builder<'_> {
                 spans.push((range, base));
             }
         };
-        // A story's serif has its own italic and bold.
-        let serif = matches!(style.font, FontId::SERIF | FontId::SERIF_BOLD);
         for (range, mark) in &inline.spans {
             plain(&mut spans, at..range.start);
             let font = if mark.code {
                 FontId::MONO
-            } else if mark.strong || style.font == FontId::SEMIBOLD || style.font == FontId::SERIF_BOLD {
-                if serif { FontId::SERIF_BOLD } else { FontId::SEMIBOLD }
+            } else if mark.strong || style.font == FontId::SEMIBOLD {
+                FontId::SEMIBOLD
             } else if mark.emphasis {
-                if serif { FontId::SERIF_ITALIC } else { FontId::ITALIC }
+                FontId::ITALIC
             } else {
                 style.font
             };
@@ -774,7 +769,7 @@ impl Builder<'_> {
             Block::Paragraph(inline) => {
                 let linked = self.with_files(inline);
                 let inline = linked.as_ref().unwrap_or(inline);
-                let layout = self.inline(inline, self.body, width, ink);
+                let layout = self.inline(inline, theme::BODY, width, ink);
                 self.text(x, y, layout, inline, sep)
             }
             Block::Heading { level, text } => {
@@ -786,10 +781,9 @@ impl Builder<'_> {
                 };
                 // Headings get extra air above, unless they open the document.
                 let above = if y > 0.0 { 6.0 } else { 0.0 };
-                let font = if self.body.font == FontId::SERIF { FontId::SERIF_BOLD } else { FontId::SEMIBOLD };
                 let linked = self.with_files(text);
                 let text = linked.as_ref().unwrap_or(text);
-                let layout = self.inline(text, Style { font, ..Style::semibold(size) }, width, ink);
+                let layout = self.inline(text, Style::semibold(size), width, ink);
                 above + self.text(x, y + above, layout, text, sep)
             }
             Block::Code { lang, code } => {
@@ -854,7 +848,7 @@ impl Builder<'_> {
                             let marker = TextLayout::new(
                                 self.fonts,
                                 &format!("{}.", first + n as u64),
-                                self.body,
+                                theme::BODY,
                                 None,
                                 self.scale,
                             );
@@ -862,7 +856,7 @@ impl Builder<'_> {
                             self.decos.push(DecoPiece { x: mx, y: item_y, deco: Deco::Marker(marker) });
                         }
                         (None, None) => {
-                            let marker = TextLayout::new(self.fonts, "•", self.body, None, self.scale);
+                            let marker = TextLayout::new(self.fonts, "•", theme::BODY, None, self.scale);
                             self.decos.push(DecoPiece { x: x + 7.0, y: item_y, deco: Deco::Marker(marker) });
                         }
                     }
@@ -910,7 +904,7 @@ impl Builder<'_> {
             if h > 0.0 {
                 h += ITEM_GAP;
             }
-            let layout = self.inline(&words, self.body, width, ink);
+            let layout = self.inline(&words, theme::BODY, width, ink);
             h += self.text(x, y + h, layout, &words, sep);
             sep = "\n";
         }

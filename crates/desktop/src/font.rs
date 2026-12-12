@@ -1,10 +1,10 @@
 //! Font faces and fallback.
 //!
-//! Embedded: Inter (regular, semibold, italic) for UI and replies, Literata
-//! (regular, italic, semibold) for story prose, JetBrains Mono for code, and
-//! Twemoji for colour emoji. Scripts those don't cover
-//! (Chinese, Japanese, Korean, and so on) come from the operating system's
-//! fonts, loaded lazily the first time a character needs them.
+//! Embedded: Inter (regular, semibold, italic) for UI and replies, JetBrains
+//! Mono for code, Twemoji for colour emoji and Lucide for icons. Scripts
+//! those don't cover (Chinese, Japanese, Korean, and so on) come from the
+//! operating system's fonts, loaded lazily the first time a character needs
+//! them.
 //!
 //! Faces are parsed by `ttf-parser`, which reads tables on demand, so even a
 //! 20 MB CJK collection costs only its file read. Kerning comes from GPOS
@@ -39,16 +39,10 @@ impl FontId {
     pub const MONO: Self = Self(3);
     /// Twemoji: colour emoji.
     pub const EMOJI: Self = Self(4);
-    /// Literata Regular: what characters say.
-    pub const SERIF: Self = Self(5);
-    /// Literata Italic: what characters do.
-    pub const SERIF_ITALIC: Self = Self(6);
-    /// Literata SemiBold: emphasis and titles in a story.
-    pub const SERIF_BOLD: Self = Self(7);
     /// Lucide: the interface's icons, one per private-use character
     /// (`ui::icon` names them).
-    pub const ICON: Self = Self(8);
-    const EMBEDDED: usize = 9;
+    pub const ICON: Self = Self(5);
+    const EMBEDDED: usize = 6;
 }
 
 /// A colour-glyph layer: glyph id and its colour, or `None` for "text colour".
@@ -360,7 +354,7 @@ impl Fonts {
     /// # Panics
     /// Only if an embedded font file is corrupt, which is a build defect.
     #[must_use]
-    #[allow(clippy::large_stack_arrays, reason = "the nine faces, made once at start and moved into the app")]
+    #[allow(clippy::large_stack_arrays, reason = "the six faces, made once at start and moved into the app")]
     pub fn load() -> Self {
         let embedded = |bytes: &'static [u8]| Face::parse(bytes, 0).expect("embedded font is a valid OpenType file");
         Self {
@@ -370,9 +364,6 @@ impl Fonts {
                 embedded(include_bytes!("../assets/Inter-Italic.ttf")),
                 embedded(include_bytes!("../assets/JetBrainsMono-Regular.ttf")),
                 embedded(include_bytes!("../assets/Twemoji.Mozilla.ttf")),
-                embedded(include_bytes!("../assets/Literata-Regular.ttf")),
-                embedded(include_bytes!("../assets/Literata-Italic.ttf")),
-                embedded(include_bytes!("../assets/Literata-SemiBold.ttf")),
                 embedded(include_bytes!("../assets/Lucide.ttf")),
             ],
             fallbacks: system_fallbacks(),
@@ -407,7 +398,7 @@ impl Fonts {
             .glyph(c)
             .map(|g| (FontId::EMOJI, g))
             .or_else(|| self.face(primary).glyph(c).map(|g| (primary, g)))
-            // Italic, mono and serif lack some symbols the regular face has.
+            // Italic and mono lack some symbols the regular face has.
             .or_else(|| self.face(FontId::REGULAR).glyph(c).map(|g| (FontId::REGULAR, g)))
             .or_else(|| {
                 self.fallbacks.iter().enumerate().filter(|(_, f)| (f.covers)(c)).find_map(|(i, fallback)| {
@@ -436,12 +427,6 @@ mod tests {
             }
         }
         assert!(fonts.face(FontId::MONO).glyph('{').is_some());
-        // Story prose: accented Latin and Cyrillic in every serif face.
-        for id in [FontId::SERIF, FontId::SERIF_ITALIC, FontId::SERIF_BOLD] {
-            for c in ['a', 'é', 'ł', 'ж', '—', '…', '“'] {
-                assert_eq!(fonts.resolve(id, c, None).0, id, "{c:?} missing from {id:?}");
-            }
-        }
     }
 
     #[test]
