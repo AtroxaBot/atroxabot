@@ -1169,7 +1169,6 @@ fn claude(email: &str, plan: &str) -> ClaudeInfo {
         resolved: resolved.into(),
         description: description.into(),
         efforts: ["low", "medium", "high", "xhigh", "max"].map(str::to_owned).into(),
-        auto_mode: true,
         ..ClaudeModel::default()
     };
     let mut info = ClaudeInfo {

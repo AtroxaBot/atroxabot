@@ -1026,7 +1026,7 @@ impl Mapper {
                     if busy { "Summarising the conversation to make room…" } else { "" }.to_owned(),
                 ));
             }
-            sdk::Event::Compacted { pre_tokens, post_tokens, .. } => {
+            sdk::Event::Compacted { pre_tokens, post_tokens } => {
                 let sizes = if post_tokens > 0 {
                     format!(" · {} → {} tokens", compact(pre_tokens), compact(post_tokens))
                 } else {
@@ -1300,7 +1300,7 @@ fn plugin_failed(plugin: &str, why: &str) -> String {
 /// with what it is made of where that was said, and the room kept free for summarising. Tools that
 /// are loaded only when searched for, and free space, are not in it.
 fn context_of(usage: sdk::ContextUsage) -> Vec<ContextPart> {
-    let sdk::ContextUsage { categories, details, .. } = usage;
+    let sdk::ContextUsage { categories, details } = usage;
     let made_of = |category: &str| -> Vec<ContextPart> {
         let mut parts: Vec<ContextPart> = Vec::new();
         for detail in details.iter().filter(|detail| detail.category == category) {
@@ -1411,8 +1411,6 @@ mod tests {
                 category("autocompact_buffer", "Autocompact buffer", 33_000, "buffer"),
                 category("free_space", "Free space", 900_000, "free"),
             ],
-            total: 54_720,
-            max: 1_000_000,
             details: vec![
                 detail("skills", "pdf", 120),
                 detail("skills", "fstack:four-mode", 80),
@@ -1496,7 +1494,6 @@ mod tests {
                 display_name: None,
                 description: None,
                 decision_reason: None,
-                blocked_path: None,
                 suggestions,
             };
             let out = Mapper::default().map(sdk::Event::Permission(request));
@@ -1873,7 +1870,7 @@ mod tests {
         assert_eq!(hit.windows, [LimitWindow { name: "seven_day".into(), used: 1.0, resets: 7, label: String::new() }]);
 
         assert_eq!(mapper.map(sdk::Event::Status(Some("compacting".into()))).len(), 1);
-        let compacted = mapper.map(sdk::Event::Compacted { manual: true, pre_tokens: 39_577, post_tokens: 11_092 });
+        let compacted = mapper.map(sdk::Event::Compacted { pre_tokens: 39_577, post_tokens: 11_092 });
         assert_eq!(
             compacted,
             [AgentEvent::Note("Earlier messages were summarised to make room · 39.6k → 11.1k tokens".into())]
@@ -1889,15 +1886,11 @@ mod tests {
             is_error,
             result: text.map(str::to_owned),
             session_id: "s".into(),
-            duration_ms: 1,
-            num_turns: 1,
             total_cost_usd: Some(total),
             usage: sdk::Usage { output_tokens: 9, ..sdk::Usage::default() },
-            permission_denials: 0,
             context_window: 200_000,
             model_usage: Vec::new(),
             queued_turn_count: 0,
-            raw: Value::Null,
         })
     }
 
@@ -2285,11 +2278,7 @@ mod tests {
         mapper.map(sdk::Event::Task(task(sdk::TaskState::Stopped)));
         assert!(mapper.task_ids.lock().unwrap().is_empty(), "an ended task is no longer stopped");
 
-        let command = sdk::SlashCommand {
-            name: "review".into(),
-            description: "Review the diff\nin detail".into(),
-            argument_hint: String::new(),
-        };
+        let command = sdk::SlashCommand { name: "review".into(), description: "Review the diff\nin detail".into() };
         assert_eq!(
             mapper.map(sdk::Event::Commands(vec![command])),
             [AgentEvent::Commands(vec![("review".into(), "Review the diff".into())])]

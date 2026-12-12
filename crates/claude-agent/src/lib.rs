@@ -150,8 +150,6 @@ pub struct SlashCommand {
     pub name: String,
     /// What it does.
     pub description: String,
-    /// What it takes after its name, e.g. `<file>`; often empty.
-    pub argument_hint: String,
 }
 
 /// Where the account's plan limits stand, from a `rate_limit_event`.
@@ -276,8 +274,6 @@ pub struct ModelInfo {
     pub description: String,
     /// The effort levels it takes, weakest first; empty when it takes none.
     pub efforts: Vec<String>,
-    /// Whether the `auto` permission mode works with it.
-    pub auto_mode: bool,
 }
 
 /// The account the binary is signed in to. This is what the binary reports about itself; this crate never
@@ -399,8 +395,6 @@ pub enum Event {
     SessionState(String),
     /// `system`/`compact_boundary`: the conversation was summarised to make room.
     Compacted {
-        /// Whether the user asked for it (`/compact`) rather than the context filling up.
-        manual: bool,
         /// The context's size before, in tokens.
         pre_tokens: u64,
         /// Its size after; 0 when not said.
@@ -488,10 +482,6 @@ pub struct McpServerStatus {
 pub struct ContextUsage {
     /// What it holds, by kind, in Claude Code's order.
     pub categories: Vec<ContextCategory>,
-    /// The tokens in use.
-    pub total: u64,
-    /// How many the window takes.
-    pub max: u64,
     /// What some of the categories are made of, in Claude Code's order: each skill it lists to the
     /// model, each memory file, each MCP tool in the context, and the kinds of messages.
     pub details: Vec<ContextDetail>,
@@ -566,8 +556,6 @@ pub struct PermissionRequest {
     pub description: Option<String>,
     /// Why the binary is asking.
     pub decision_reason: Option<String>,
-    /// The path that triggered the request, if one did.
-    pub blocked_path: Option<String>,
     /// Permission updates the binary suggests, usable as `updated_permissions` in [`Decision::Allow`].
     pub suggestions: Vec<Value>,
 }
@@ -613,10 +601,6 @@ pub struct TurnResult {
     pub result: Option<String>,
     /// The session id.
     pub session_id: String,
-    /// Wall-clock time of the turn.
-    pub duration_ms: u64,
-    /// Agentic turns taken.
-    pub num_turns: u64,
     /// What the session has cost so far, as the binary estimates it.
     pub total_cost_usd: Option<f64>,
     /// Token counts of the turn: its own requests, not those of its subagents.
@@ -625,15 +609,11 @@ pub struct TurnResult {
     /// included (`modelUsage`): running totals, which a resumed session takes up where it left off.
     /// Empty when not said.
     pub model_usage: Vec<ModelUsage>,
-    /// How many tool calls were denied during the turn.
-    pub permission_denials: usize,
     /// The context window of the model that answered (the largest, if several did); 0 when not said.
     pub context_window: u64,
     /// How many of the caller's messages still wait to be answered, each in a turn of its own that follows
     /// at once (`queued_turn_count`); 0 when not said.
     pub queued_turn_count: u64,
-    /// The whole message.
-    pub raw: Value,
 }
 
 /// What one model has used for a session so far, as a `result` counts it.

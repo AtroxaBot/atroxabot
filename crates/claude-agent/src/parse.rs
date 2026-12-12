@@ -138,18 +138,14 @@ pub(crate) fn parse_line(line: &str) -> Parsed {
             is_error: flag(&data, "is_error"),
             result: opt_text(&data, "result"),
             session_id: text(&data, "session_id"),
-            duration_ms: number(&data, "duration_ms"),
-            num_turns: number(&data, "num_turns"),
             total_cost_usd: field(&data, "total_cost_usd").as_f64(),
             usage: usage(field(&data, "usage")),
-            permission_denials: field(&data, "permission_denials").as_array().map_or(0, Vec::len),
             context_window: field(&data, "modelUsage")
                 .as_object()
                 .and_then(|models| models.values().map(|model| number(model, "contextWindow")).max())
                 .unwrap_or(0),
             model_usage: model_usage(field(&data, "modelUsage")),
             queued_turn_count: number(&data, "queued_turn_count"),
-            raw: data,
         }),
         "control_request" => return control_request(&data),
         "control_response" => {
@@ -187,8 +183,6 @@ fn control_answer(data: Value) -> Parsed {
     } else if let Some(categories) = answer.get("categories").and_then(Value::as_array) {
         Event::ContextUsage(ContextUsage {
             categories: categories.iter().take(64).filter_map(context_category).collect(),
-            total: number(answer, "totalTokens"),
-            max: number(answer, "maxTokens"),
             details: context_details(answer),
         })
     } else if answer.get("rate_limits_available").is_some() || answer.get("rate_limits").is_some() {
@@ -373,7 +367,6 @@ fn info(answer: &Value) -> Info {
             display_name: text(model, "displayName"),
             description: text(model, "description"),
             efforts: strings(field(model, "supportedEffortLevels")),
-            auto_mode: field(model, "supportsAutoMode").as_bool() == Some(true),
         })
         .filter(|model| !model.value.is_empty())
         .collect();
@@ -393,11 +386,7 @@ fn commands(list: &Value) -> Vec<SlashCommand> {
         .unwrap_or_default()
         .iter()
         .take(1024)
-        .map(|command| SlashCommand {
-            name: text(command, "name"),
-            description: text(command, "description"),
-            argument_hint: text(command, "argumentHint"),
-        })
+        .map(|command| SlashCommand { name: text(command, "name"), description: text(command, "description") })
         .filter(|command| !command.name.is_empty())
         .collect()
 }
@@ -436,7 +425,6 @@ fn system(data: Value) -> Parsed {
         "compact_boundary" => {
             let metadata = field(&data, "compact_metadata");
             Event::Compacted {
-                manual: field(metadata, "trigger").as_str() == Some("manual"),
                 pre_tokens: number(metadata, "pre_tokens"),
                 post_tokens: number(metadata, "post_tokens"),
             }
@@ -544,7 +532,6 @@ fn control_request(data: &Value) -> Parsed {
         display_name: opt_text(request, "display_name"),
         description: opt_text(request, "description"),
         decision_reason: opt_text(request, "decision_reason"),
-        blocked_path: opt_text(request, "blocked_path"),
         suggestions: field(request, "permission_suggestions").as_array().cloned().unwrap_or_default(),
     }))
 }
@@ -712,7 +699,7 @@ mod tests {
             {"name":"review","description":"Review the diff","argumentHint":"<pr>"},{"description":"no name"},7]}"#;
         let Event::Commands(commands) = event(&changed.replace('\n', "")) else { panic!("commands") };
         assert_eq!(commands.len(), 1);
-        assert_eq!((commands[0].name.as_str(), commands[0].argument_hint.as_str()), ("review", "<pr>"));
+        assert_eq!(commands[0].name, "review");
 
         let lost = r#"{"type":"system","subtype":"session_writes_lost","error_code":"ENOSPC","lost":["global_config","transcript"]}"#;
         assert_eq!(event(lost), Event::WritesLost { error_code: "ENOSPC".into(), transcript: true });
@@ -850,7 +837,7 @@ mod tests {
         );
         assert_eq!(event(r#"{"type":"system","subtype":"status","status":null}"#), Event::Status(None));
         let boundary = r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":39577,"post_tokens":11092}}"#;
-        assert_eq!(event(boundary), Event::Compacted { manual: true, pre_tokens: 39_577, post_tokens: 11_092 });
+        assert_eq!(event(boundary), Event::Compacted { pre_tokens: 39_577, post_tokens: 11_092 });
 
         let result = r#"{"type":"result","subtype":"success","modelUsage":{"a":{"contextWindow":200000},"b":{"contextWindow":1000000},"c":{}}}"#;
         assert!(matches!(event(result), Event::Result(TurnResult { context_window: 1_000_000, .. })));
@@ -858,7 +845,7 @@ mod tests {
             {"name": "compact", "description": "Summarise", "argumentHint": "<focus>"}, {"description": "nameless"}, 7]});
         let info = info(&answer);
         assert_eq!(info.commands.len(), 1);
-        assert_eq!((info.commands[0].name.as_str(), info.commands[0].argument_hint.as_str()), ("compact", "<focus>"));
+        assert_eq!(info.commands[0].name, "compact");
     }
 
     #[test]
@@ -1042,7 +1029,6 @@ mod tests {
             display_name: Some("Run command".into()),
             description: Some("ls".into()),
             decision_reason: Some("no rule".into()),
-            blocked_path: Some("C:\\x".into()),
             suggestions: vec![json!({"type": "addRules", "behavior": "allow"})],
         };
         assert_eq!(event(&line.replace('\n', " ")), Event::Permission(expected));
@@ -1054,7 +1040,7 @@ mod tests {
             "permission_suggestions":null,"blocked_path":null}}"#;
         let Event::Permission(request) = event(&line.replace('\n', " ")) else { panic!("not a permission request") };
         assert_eq!(request.input, Value::Null);
-        assert_eq!((request.tool_use_id, request.blocked_path, request.suggestions), (None, None, Vec::new()));
+        assert_eq!((request.tool_use_id, request.suggestions), (None, Vec::new()));
     }
 
     #[test]
@@ -1106,10 +1092,7 @@ mod tests {
             "account":{"email":"a@b.c","organization":"Org","subscriptionType":"Claude Max"},"claude_code_version":"2.1.0"}}}"#;
         let Event::Ready(info) = event(&ready.replace('\n', " ")) else { panic!("not ready") };
         assert_eq!(info.models.len(), 1, "nameless and mistyped entries are dropped");
-        assert_eq!(
-            (info.models[0].resolved.as_str(), info.models[0].efforts.len(), info.models[0].auto_mode),
-            ("claude-opus-5-5", 2, true)
-        );
+        assert_eq!((info.models[0].resolved.as_str(), info.models[0].efforts.len()), ("claude-opus-5-5", 2));
         assert_eq!(
             (info.account.email.as_str(), info.account.subscription.as_str(), info.version.as_str()),
             ("a@b.c", "Claude Max", "2.1.0")
@@ -1150,7 +1133,6 @@ mod tests {
             "isDeferred":true,"kind":"deferred"},{"tokens":5},"junk",{"id":"messages","name":"Messages",
             "tokens":-4,"kind":"used"}],"totalTokens":24058,"maxTokens":1000000,"gridRows":[[]]}}}"#;
         let Event::ContextUsage(usage) = event(&line.replace('\n', " ")) else { panic!("not a context usage") };
-        assert_eq!((usage.total, usage.max), (24_058, 1_000_000));
         let seen: Vec<_> = usage.categories.iter().map(|c| (c.id.as_str(), c.tokens, c.kind.as_str())).collect();
         assert_eq!(
             seen,
@@ -1301,11 +1283,10 @@ mod tests {
             (result.subtype.as_str(), result.is_error, result.result.as_deref()),
             ("success", false, Some("pong"))
         );
-        assert_eq!((result.session_id.as_str(), result.duration_ms, result.num_turns), ("s1", 1234, 1));
+        assert_eq!(result.session_id, "s1");
         assert_eq!(result.total_cost_usd, Some(0.0125));
         assert_eq!(result.usage, Usage { input_tokens: 10, output_tokens: 4, ..Usage::default() });
-        assert_eq!((result.permission_denials, result.queued_turn_count), (2, 1));
-        assert_eq!(result.raw["duration_api_ms"], 1000);
+        assert_eq!(result.queued_turn_count, 1);
         assert!(result.model_usage.is_empty(), "no models counted");
     }
 
@@ -1329,11 +1310,10 @@ mod tests {
 
     #[test]
     fn result_with_wrong_types() {
-        let line = r#"{"type":"result","subtype":"error_max_turns","is_error":true,"duration_ms":-5,"num_turns":"3",
-            "total_cost_usd":"free","usage":[],"permission_denials":9}"#;
+        let line = r#"{"type":"result","subtype":"error_max_turns","is_error":true,
+            "total_cost_usd":"free","usage":[]}"#;
         let Event::Result(result) = event(&line.replace('\n', " ")) else { panic!("not a result") };
         assert!(result.is_error);
-        assert_eq!((result.duration_ms, result.num_turns, result.permission_denials), (0, 0, 0));
         assert_eq!((result.result, result.total_cost_usd, result.usage), (None, None, Usage::default()));
     }
 
