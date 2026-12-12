@@ -129,16 +129,9 @@ pub fn read_line(reader: &mut impl BufRead, cap: usize) -> io::Result<Line> {
     if line.len() <= cap || line.ends_with(b"\n") {
         return Ok(Line::Text(String::from_utf8_lossy(&line).into_owned()));
     }
-    // Skip the rest of the line without keeping it.
-    loop {
-        let chunk = reader.fill_buf()?;
-        let newline = chunk.iter().position(|&byte| byte == b'\n');
-        let used = newline.map_or(chunk.len(), |at| at + 1);
-        reader.consume(used);
-        if newline.is_some() || used == 0 {
-            return Ok(Line::TooLong);
-        }
-    }
+    // The rest of the line goes by without being kept.
+    reader.skip_until(b'\n')?;
+    Ok(Line::TooLong)
 }
 
 #[cfg(test)]
@@ -169,6 +162,25 @@ mod tests {
         assert_eq!(read(), Line::Text("last".into()));
         assert_eq!(read(), Line::End);
         assert_eq!(read(), Line::End);
+    }
+
+    #[test]
+    fn a_read_a_signal_interrupted_is_tried_again() {
+        /// Gives its bytes four at a time, with an interruption before each read.
+        struct Interrupted(Cursor<&'static [u8]>, bool);
+        impl Read for Interrupted {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.1 = !self.1;
+                if self.1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let room = buffer.len().min(4);
+                self.0.read(&mut buffer[..room])
+            }
+        }
+        let mut reader = BufReader::with_capacity(4, Interrupted(Cursor::new(b"0123456789abcdef\nshort\n"), false));
+        assert_eq!(read_line(&mut reader, 10).unwrap(), Line::TooLong);
+        assert_eq!(read_line(&mut reader, 10).unwrap(), Line::Text("short\n".into()));
     }
 
     #[test]
