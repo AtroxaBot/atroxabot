@@ -2,8 +2,7 @@
 //! bordered boxes, with mouse placement and selection and the usual keys.
 //!
 //! Enter in a single-line field moves to the next field; in a multi-line
-//! one it starts a new line, unless its editor takes no line breaks (a list
-//! that wraps, like tags). Tab cycles through the fields.
+//! one it starts a new line. Tab cycles through the fields.
 
 use arboard::Clipboard;
 use winit::event::KeyEvent;
@@ -103,12 +102,7 @@ impl Fields {
                 self.focus = if mods.shift_key() { (focus + n - 1) % n } else { (focus + 1) % n };
                 true
             }
-            Key::Named(NamedKey::Enter)
-                if self.multiline[focus]
-                    && self.editors[focus].accepts('\n')
-                    && !mods.control_key()
-                    && !mods.super_key() =>
-            {
+            Key::Named(NamedKey::Enter) if self.multiline[focus] && !mods.control_key() && !mods.super_key() => {
                 self.editors[focus].insert("\n");
                 true
             }

@@ -30,8 +30,7 @@ impl Editor {
     }
 
     /// Whether typing `c` would insert it.
-    #[must_use]
-    pub fn accepts(&self, c: char) -> bool {
+    fn accepts(&self, c: char) -> bool {
         self.filter.map_or(c == '\n' || c == '\t' || !c.is_control(), |f| f(c))
     }
 
