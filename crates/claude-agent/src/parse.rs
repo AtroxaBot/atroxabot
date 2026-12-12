@@ -50,7 +50,8 @@ pub(crate) enum Parsed {
         /// What it asked for.
         subtype: String,
     },
-    /// Nothing to report: a blank or non-JSON line, a successful control response, a host-only frame.
+    /// Nothing to report: a blank or non-JSON line, a bare acknowledgement of a control request, an empty
+    /// prompt suggestion.
     Nothing,
 }
 

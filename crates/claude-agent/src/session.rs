@@ -200,7 +200,7 @@ impl Session {
     /// sent while a turn runs is taken into that turn after its running tool calls (or starts the next turn if
     /// it ends first); with `--replay-user-messages` the binary replays it, under the same id, at that moment.
     /// Every message is marked as typed by a person (`origin`), which the binary counts in a result's
-    /// [`TurnResult::queued_turn_count`].
+    /// [`TurnResult::queued_turn_count`](crate::TurnResult::queued_turn_count).
     ///
     /// # Errors
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
