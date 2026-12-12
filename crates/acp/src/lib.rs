@@ -299,8 +299,6 @@ pub enum Event {
         /// The tokens the turn took, where the binary says.
         usage: Option<TokenUsage>,
     },
-    /// A line the binary wrote to its standard error.
-    Stderr(String),
     /// The process ended; nothing follows.
     Closed {
         /// The exit code; `None` when a signal ended the process.

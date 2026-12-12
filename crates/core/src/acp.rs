@@ -872,9 +872,8 @@ impl Mapper {
                 self.lingering.clear();
                 out.push(AgentEvent::Disconnected(why));
             }
-            // Its own prompt coming back, the mode it works in (which the answers above go by), and
-            // what the binary writes to its standard error.
-            sdk::Event::UserMessage { .. } | sdk::Event::Mode(_) | sdk::Event::Stderr(_) => {}
+            // Its own prompt coming back, and the mode it works in (which the answers above go by).
+            sdk::Event::UserMessage { .. } | sdk::Event::Mode(_) => {}
         }
         out
     }

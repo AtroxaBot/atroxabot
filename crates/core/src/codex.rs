@@ -932,7 +932,7 @@ impl Mapper {
                 }
                 out.push(AgentEvent::Disconnected(why));
             }
-            // Its own user message, warnings between turns, stderr lines.
+            // Its own user message, warnings between turns.
             _ => {}
         }
         out

@@ -456,8 +456,6 @@ pub enum Event {
         /// The whole message.
         raw: Value,
     },
-    /// A line the binary wrote to its standard error.
-    Stderr(String),
     /// A control request of ours failed, or a line could not be parsed or was too long.
     Error(String),
     /// The process ended; nothing follows.

@@ -570,7 +570,6 @@ impl Shared {
                     let line = line.trim_end();
                     if !line.is_empty() {
                         keep_said(&mut lock(&self.said), line);
-                        self.emit(Event::Stderr(line.to_owned()));
                     }
                 }
                 Ok(Line::TooLong) => {}

@@ -1189,7 +1189,7 @@ impl Mapper {
                 }
                 out.push(AgentEvent::Disconnected(why));
             }
-            // Subagent chatter, hook and status frames, stderr lines.
+            // Subagent chatter, hook and status frames.
             _ => {}
         }
         self.shown |= out

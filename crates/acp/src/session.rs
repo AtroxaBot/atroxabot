@@ -368,11 +368,10 @@ impl Shared {
                         let mut output = Output::default();
                         machine.signed_out(&mut output);
                         let _ = self.carry(output);
+                        self.deliver();
                     } else {
                         keep_said(&mut lock(&self.said), &line);
-                        lock(&self.queue).push_back(Event::Stderr(line));
                     }
-                    self.deliver();
                 }
                 Ok(Line::TooLong) => {}
                 Ok(Line::End) | Err(_) => return,

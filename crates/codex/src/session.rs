@@ -312,7 +312,6 @@ impl Shared {
                     let line = strip_ansi(line.trim_end());
                     if !line.is_empty() {
                         keep_said(&mut lock(&self.said), &line);
-                        self.emit(Event::Stderr(line));
                     }
                 }
                 Ok(Line::TooLong) => {}

@@ -329,8 +329,6 @@ pub enum Event {
         /// What happened there.
         event: Box<Event>,
     },
-    /// A line the binary wrote to its standard error.
-    Stderr(String),
     /// The process ended; nothing follows.
     Closed {
         /// The exit code; `None` when a signal ended the process.
