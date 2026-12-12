@@ -1049,30 +1049,8 @@ impl App {
             }
             Action::Compact { agent, connection, model, session } => self.compact(&agent, &connection, model, *session),
             Action::StopJobs(session) => self.stop_jobs(&session),
-            Action::Stop(session) => {
-                // Not started yet: its worktree is still being made ready, or its process is taking another model.
-                if self.preparing.remove(&session) || self.retuning.remove(&session).is_some() {
-                    self.emitter(&session)(AgentEvent::TurnEnded { problem: None });
-                }
-                if let Some(turn) = self.turns.get(&session) {
-                    turn.stop();
-                }
-                if let Some(live) = self.live.get(&session) {
-                    live.interrupt(true);
-                }
-            }
-            Action::Interrupt(session) => {
-                if self.preparing.remove(&session) || self.retuning.remove(&session).is_some() {
-                    self.emitter(&session)(AgentEvent::TurnEnded { problem: None });
-                }
-                // An API turn ends; the shell sends what it had not read as the next message.
-                if let Some(turn) = self.turns.get(&session) {
-                    turn.stop();
-                }
-                if let Some(live) = self.live.get(&session) {
-                    live.interrupt(false);
-                }
-            }
+            Action::Stop(session) => self.halt(&session, true),
+            Action::Interrupt(session) => self.halt(&session, false),
             Action::FollowUp { session, message } => {
                 if let Some(live) = self.live.get(&session) {
                     live.follow_up(*message);
@@ -1164,26 +1142,14 @@ impl App {
                 connection: connection.id.clone(),
             }),
             Action::ClaudeLogin(connection) => {
-                // Claude Code's own sign-in, in a terminal the user sees: the app only starts it.
-                let started = atroxabot_core::claude_login(&connection)
-                    .ok_or_else(|| "Claude Code is not installed.".to_owned())
-                    .and_then(|login| in_terminal("Sign in to Claude", &login));
-                if let Err(e) = started {
-                    self.shell.notify(format!("The sign-in could not be opened: {e}"));
-                }
+                self.sign_in("Sign in to Claude", atroxabot_core::claude_login(&connection), "Claude Code");
             }
             Action::ProbeCodex(connection) => self.spawn(move || WorkerEvent::CodexInfo {
                 result: atroxabot_core::codex_info(&connection),
                 connection: connection.id.clone(),
             }),
             Action::CodexLogin(connection) => {
-                // Codex's own sign-in, in a terminal the user sees: the app only starts it.
-                let started = atroxabot_core::codex_login(&connection)
-                    .ok_or_else(|| "Codex is not installed.".to_owned())
-                    .and_then(|login| in_terminal("Sign in to Codex", &login));
-                if let Err(e) = started {
-                    self.shell.notify(format!("The sign-in could not be opened: {e}"));
-                }
+                self.sign_in("Sign in to Codex", atroxabot_core::codex_login(&connection), "Codex");
             }
             Action::ProbeAcp { connection, fresh } => self.spawn(move || WorkerEvent::AcpInfo {
                 result: atroxabot_core::acp_info(&connection, fresh),
@@ -1376,6 +1342,31 @@ impl App {
         }
     }
 
+    /// Stops the turn of `session`, dropping what its agent's process was handed meanwhile (`cancel_queued`),
+    /// or only its step in progress, so that the process reads that at once.
+    fn halt(&mut self, session: &str, cancel_queued: bool) {
+        // Not started yet: its worktree is still being made ready, or its process is taking another model.
+        if self.preparing.remove(session) || self.retuning.remove(session).is_some() {
+            self.emitter(session)(AgentEvent::TurnEnded { problem: None });
+        }
+        // An API turn ends either way; the shell sends what it had not read as the next message.
+        if let Some(turn) = self.turns.get(session) {
+            turn.stop();
+        }
+        if let Some(live) = self.live.get(session) {
+            live.interrupt(cancel_queued);
+        }
+    }
+
+    /// Opens the own sign-in of `tool`, in a terminal the user sees: the app only starts it.
+    fn sign_in(&mut self, title: &str, login: Option<atroxabot_core::TerminalCommand>, tool: &str) {
+        let started =
+            login.ok_or_else(|| format!("{tool} is not installed.")).and_then(|login| in_terminal(title, &login));
+        if let Err(e) = started {
+            self.shell.notify(format!("The sign-in could not be opened: {e}"));
+        }
+    }
+
     /// Ends the voice call, if there is one. Its devices are let go on
     /// another thread, which may take a moment.
     fn hang_up(&mut self) {
@@ -1442,11 +1433,7 @@ impl App {
         text: &str,
     ) {
         let id = session.id.clone();
-        // What the latest prompt sends along.
-        let files = match session.entries.last() {
-            Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
-            _ => Vec::new(),
-        };
+        let files = sent_along(&session);
         if connection.kind.is_account() {
             if !self.live.contains_key(&id) {
                 self.renew(&id);
@@ -1553,10 +1540,7 @@ impl App {
         if let Err(why) = outcome {
             log::error(format!("session {session}: Claude Code did not take another model or effort: {why}"));
         }
-        let files = match saved.entries.last() {
-            Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
-            _ => Vec::new(),
-        };
+        let files = sent_along(&saved);
         let sent = outcome.is_ok() && self.live.get(session).is_some_and(|live| live.send(&text, &files).is_ok());
         if !sent {
             self.run(Action::CloseLive(session.to_owned()));
@@ -2003,6 +1987,14 @@ fn attachable(picked: Vec<std::path::PathBuf>) -> Vec<String> {
         sent
     };
     picked.into_iter().map(|path| sent(path).display().to_string()).collect()
+}
+
+/// The files the latest prompt of `session` sends along.
+fn sent_along(session: &Session) -> Vec<String> {
+    match session.entries.last() {
+        Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// Runs `command` in a terminal the user sees, its window named `title`.

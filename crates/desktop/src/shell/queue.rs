@@ -36,6 +36,14 @@ fn is_command(text: &str) -> bool {
     text.trim_start().starts_with('/')
 }
 
+/// Hands the agent of `session` every message that waits and is not a command.
+fn hand(follow_ups: &mut [Waiting], session: &str, actions: &mut Vec<Action>) {
+    for waiting in follow_ups.iter_mut().filter(|w| !w.sent && !is_command(&w.message.text)) {
+        waiting.sent = true;
+        actions.push(Action::FollowUp { session: session.to_owned(), message: Box::new(waiting.message.clone()) });
+    }
+}
+
 /// What a row does when clicked.
 enum Pick {
     Now,
@@ -57,12 +65,8 @@ impl Shell {
     /// as soon as they are done. Commands wait for the turn to end.
     pub(super) fn hand_over(&mut self, session: &str, actions: &mut Vec<Action>) {
         let Some(thread) = self.threads.get_mut(session) else { return };
-        if !thread.busy || thread.stopping || !thread.tools_running() {
-            return;
-        }
-        for waiting in thread.follow_ups.iter_mut().filter(|w| !w.sent && !is_command(&w.message.text)) {
-            waiting.sent = true;
-            actions.push(Action::FollowUp { session: session.to_owned(), message: Box::new(waiting.message.clone()) });
+        if thread.busy && !thread.stopping && thread.tools_running() {
+            hand(&mut thread.follow_ups, session, actions);
         }
     }
 
@@ -82,19 +86,13 @@ impl Shell {
         // leave alone what the turn started: stopping it for the message would end its commands and agents.
         let waits = |waiting: &Waiting| !is_command(&waiting.message.text);
         if on.is_some_and(ConnectionKind::is_acp) && thread.follow_ups.iter().any(waits) {
-            for waiting in thread.follow_ups.iter_mut().filter(|waiting| !waiting.sent && waits(waiting)) {
-                waiting.sent = true;
-                let message = Box::new(waiting.message.clone());
-                actions.push(Action::FollowUp { session: session.to_owned(), message });
-            }
+            hand(&mut thread.follow_ups, session, actions);
             return;
         }
         // Claude Code keeps what it is handed and answers it after the stop. Codex would drop it with the turn
         // it was put into: there it goes as the next message instead, once the turn has stopped.
-        let kept = !matches!(on, Some(ConnectionKind::Codex | ConnectionKind::Antigravity | ConnectionKind::Grok));
-        for waiting in thread.follow_ups.iter_mut().filter(|w| kept && !w.sent && !is_command(&w.message.text)) {
-            waiting.sent = true;
-            actions.push(Action::FollowUp { session: session.to_owned(), message: Box::new(waiting.message.clone()) });
+        if !matches!(on, Some(ConnectionKind::Codex | ConnectionKind::Antigravity | ConnectionKind::Grok)) {
+            hand(&mut thread.follow_ups, session, actions);
         }
         (thread.hurry, thread.stopping) = (true, true);
         "Stopping to read your message…".clone_into(&mut thread.status);
