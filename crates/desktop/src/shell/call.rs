@@ -55,7 +55,6 @@ impl Shell {
             voice_id: agent.voice.voice_id.clone(),
             language: voice.language.clone(),
             speed: agent.voice.speed,
-            ..VoiceConfig::default()
         };
         let device = |name: &str| Some(name.to_owned()).filter(|name| !name.is_empty());
         let options = CallOptions {
