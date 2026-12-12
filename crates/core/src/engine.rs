@@ -861,8 +861,11 @@ impl ApiEngine {
                     problem: problem.clone(),
                 },
             );
-            // Anthropic keeps what a request wrote to or read from its cache for five minutes more.
-            if self.web && completion.usage.cached_tokens.saturating_add(completion.usage.cache_write_tokens) > 0 {
+            // Anthropic keeps what a request wrote to or read from its cache for five minutes more; every
+            // Messages request asks it to cache (`messages.rs`), whichever connection it goes through.
+            if self.client.wire(&self.model).is_messages()
+                && completion.usage.cached_tokens.saturating_add(completion.usage.cache_write_tokens) > 0
+            {
                 emit(session, AgentEvent::Cached(crate::session::unix_now() + API_CACHE_KEPT));
             }
             if let Some(fixed) = fixed {
@@ -2221,6 +2224,52 @@ mod tests {
         let Some(Entry::Reply(last)) = session.entries.last() else { panic!("the final reply") };
         assert!(matches!(&last.blocks[..], [Block::Text { text }] if text == "Both done."));
         assert_eq!((last.wire, last.raw.len()), (Wire::Chat, 1), "kept as it arrived, to go back to the same model");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_reply_over_messages_says_until_when_its_cache_is_kept() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-cached-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cached = |client: Client| {
+            let engine = engine_in(&dir, client, Autonomy::Full);
+            let (_control, inbox) = Control::new();
+            let mut session = Session::new("a");
+            session.prompt("Hello", "");
+            let mut events = Vec::new();
+            engine.run(&mut session, &inbox, &mut |event| events.push(event));
+            assert!(matches!(events.last(), Some(AgentEvent::TurnEnded { problem: None })), "{:?}", events.last());
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, AgentEvent::ReplyEnded { usage, .. } if usage.cached_tokens == 90))
+            );
+            session.cached_until
+        };
+        // Messages through a connection that is not the Claude API one (no web tools): the request
+        // asked Anthropic to cache the conversation all the same, and the reply says it read it.
+        let messages = fake_provider(|_| {
+            vec![
+                json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10, "cache_read_input_tokens": 90 } } }),
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Hi." } }),
+                json!({ "type": "content_block_stop", "index": 0 }),
+                json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5 } }),
+                json!({ "type": "message_stop" }),
+            ]
+        });
+        let now = crate::session::unix_now();
+        let until = cached(Client::new(&messages, None).speaking_messages());
+        assert!((now + API_CACHE_KEPT..=now + API_CACHE_KEPT + 60).contains(&until), "{until} at {now}");
+        // Another API's cache is its own: how long it keeps is not known.
+        let chat = fake_provider(|_| {
+            let usage = json!({ "prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": { "cached_tokens": 90 } });
+            vec![
+                json!({ "choices": [{ "delta": { "content": "Hi." } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": usage }),
+            ]
+        });
+        assert_eq!(cached(Client::new(&chat, None)), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
