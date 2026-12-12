@@ -414,9 +414,12 @@ fn clipboard(slot: &mut Option<Clipboard>) -> Option<&mut Clipboard> {
     slot.as_mut()
 }
 
-/// Copies `text` to the system clipboard, ignoring failures.
+/// Copies `text` to the system clipboard, ignoring failures. Nothing to copy (Ctrl+C in a field with
+/// nothing selected) leaves the clipboard what it holds.
 pub fn copy(slot: &mut Option<Clipboard>, text: &str) {
-    if let Some(cb) = clipboard(slot) {
+    if !text.is_empty()
+        && let Some(cb) = clipboard(slot)
+    {
         let _ = cb.set_text(text);
     }
 }
