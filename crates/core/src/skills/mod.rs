@@ -148,12 +148,6 @@ impl Library {
         Self { root: root.into() }
     }
 
-    /// Its folder.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// The folder the installed skills are in, one folder each.
     #[must_use]
     pub fn skills_dir(&self) -> PathBuf {
@@ -420,8 +414,7 @@ pub fn load(skills: &[Skill], input: &Value) -> Result<String, String> {
         let names: Vec<&str> = skills.iter().map(|skill| skill.name.as_str()).collect();
         return Err(format!("There is no skill `{wanted}`. The skills are: {}.", names.join(", ")));
     };
-    let text = read_limited(&skill.dir.join("SKILL.md"), MAX_SKILL_FILE)
-        .ok_or_else(|| format!("The skill `{}` cannot be read.", skill.name))?;
+    let text = skill_text(&skill.dir).ok_or_else(|| format!("The skill `{}` cannot be read.", skill.name))?;
     let mut out = format!("Skill `{}`, in `{}`.", skill.name, skill.dir.display());
     let files = files(&skill.dir);
     if files.len() > 1 {
@@ -438,7 +431,7 @@ pub fn load(skills: &[Skill], input: &Value) -> Result<String, String> {
 /// `root`, from its `SKILL.md`: `None` when it has no name a folder can
 /// take. With `fingerprint`, its files are read for [`Skill::digest`].
 pub(crate) fn read_skill(dir: &Path, root: &Path, fingerprint: bool) -> Option<Skill> {
-    let text = read_limited(&dir.join("SKILL.md"), MAX_SKILL_FILE)?;
+    let text = skill_text(dir)?;
     let (name, description) = frontmatter(&text);
     let folder = dir.file_name().map(|name| name.to_string_lossy().into_owned());
     let name = name.filter(|name| valid_name(name)).or(folder.filter(|name| valid_name(name)))?;
@@ -518,12 +511,12 @@ pub(crate) fn one_line(text: &str) -> String {
     }
 }
 
-/// A file's text, if it is no larger than `limit`.
-fn read_limited(path: &Path, limit: u64) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
+/// The text of the `SKILL.md` in `dir`, if it is no larger than [`MAX_SKILL_FILE`].
+fn skill_text(dir: &Path) -> Option<String> {
+    let file = fs::File::open(dir.join("SKILL.md")).ok()?;
     let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= limit).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    file.take(MAX_SKILL_FILE + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_SKILL_FILE).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The 64-bit FNV-1a hash of `bytes`.
@@ -705,11 +698,11 @@ mod tests {
         let installed = library.skills();
         assert_eq!(installed.len(), 1);
         assert_eq!((installed[0].name.as_str(), installed[0].digest.as_str()), ("pdf", offered.digest.as_str()));
-        assert!(library.root().join("skills/pdf/scripts/fill.py").is_file());
-        assert_eq!(library.plugin_dir().as_deref(), Some(library.root()));
-        let manifest = fs::read_to_string(library.root().join(".claude-plugin/plugin.json")).unwrap();
+        assert!(library.root.join("skills/pdf/scripts/fill.py").is_file());
+        assert_eq!(library.plugin_dir().as_deref(), Some(library.root.as_path()));
+        let manifest = fs::read_to_string(library.root.join(".claude-plugin/plugin.json")).unwrap();
         assert!(manifest.contains("\"library\""));
-        assert!(!library.root().join(".staging").read_dir().unwrap().any(|_| true), "nothing left staged");
+        assert!(!library.root.join(".staging").read_dir().unwrap().any(|_| true), "nothing left staged");
 
         // A change in the repository is an update.
         assert_eq!(library.record().standing("pdf", &source, &catalog), Some(Standing::Current));
@@ -768,7 +761,7 @@ mod tests {
             panic!("no update")
         };
         library.install(newer, &source).unwrap();
-        let kept = library.root().join("skills/tidy");
+        let kept = library.root.join("skills/tidy");
         assert!(kept.join("kept.md").is_file() && !kept.join("old.md").exists());
 
         // Called something else in the repository: the update takes the old name's place.
@@ -780,7 +773,7 @@ mod tests {
         assert_eq!(renamed.name, "cleanup");
         library.install(renamed, &source).unwrap();
         assert_eq!(names(&library), ["cleanup", "pdf"], "the skill under its old name is gone, the others stay");
-        assert!(!library.root().join("skills/tidy").exists());
+        assert!(!library.root.join("skills/tidy").exists());
         let record = library.record();
         assert_eq!(record.installed.keys().map(String::as_str).collect::<Vec<_>>(), ["cleanup", "pdf"]);
         assert_eq!(record.standing("cleanup", &source, &catalog), Some(Standing::Current));

@@ -72,10 +72,10 @@ impl Source {
             if path.to_ascii_lowercase().ends_with(".json") {
                 return Err("Add the repository the marketplace file is in, not the file.".to_owned());
             }
-            return git(text, "", "");
+            return git(text);
         }
         if text.starts_with("ssh://") || text.starts_with("git@") || is_scp_address(text) {
-            return git(text, "", "");
+            return git(text);
         }
         let (repo, reference) = text.split_once(['#', '@']).unwrap_or((text, ""));
         if is_repo(repo) && (reference.is_empty() || is_reference(reference)) {
@@ -227,12 +227,12 @@ fn github_page(path: &str) -> Option<Source> {
 }
 
 /// A Git source at `url`, if the address is one Git can be trusted with.
-fn git(url: &str, reference: &str, folder: &str) -> Result<Source, String> {
+fn git(url: &str) -> Result<Source, String> {
     // No option-looking addresses, and none of Git's transports that run programs (`ext::`).
     if url.starts_with('-') || url.contains("::") || url.chars().any(char::is_whitespace) {
         return Err("That is not a Git address.".to_owned());
     }
-    Ok(Source::Git { url: url.to_owned(), reference: reference.to_owned(), folder: folder.to_owned() })
+    Ok(Source::Git { url: url.to_owned(), reference: String::new(), folder: String::new() })
 }
 
 /// Why getting a repository failed.

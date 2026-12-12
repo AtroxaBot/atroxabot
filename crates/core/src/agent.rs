@@ -179,17 +179,6 @@ impl Agent {
         self.version > Self::VERSION
     }
 
-    /// The folder it works in: its own, or the home directory.
-    #[must_use]
-    pub fn folder(&self) -> Option<PathBuf> {
-        let chosen = self.workdir.trim();
-        if chosen.is_empty() {
-            std::env::home_dir().filter(|p| !p.as_os_str().is_empty())
-        } else {
-            Some(PathBuf::from(chosen))
-        }
-    }
-
     /// The folder its notes are kept in, when it keeps any: its own, so
     /// letting it write there shows it no other agent's notes.
     #[must_use]
@@ -436,12 +425,6 @@ impl Records {
     #[must_use]
     pub fn at(dir: PathBuf) -> Self {
         Self { dir }
-    }
-
-    /// The directory holding the files.
-    #[must_use]
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 
     fn path(&self, id: &str) -> Result<PathBuf> {
