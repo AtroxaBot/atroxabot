@@ -435,8 +435,9 @@ Each session has its own provider, model and effort.
 - **Swapping provider.** The chip in the top bar swaps the open session's provider; the agent's editor
   sets where its next sessions start (a new session starts on the provider picked last). Each session
   keeps the provider it was left on, so swapping in one leaves the agent's other sessions where they are,
-  and going back to a session goes back to its account and the conversation that account holds. A Claude,
-  Codex or Antigravity account that never saw the conversation is handed what was said so far. Moving to another
+  and going back to a session goes back to its account and the conversation that account holds. An
+  account that never saw the conversation, or missed a turn of it that went through another provider, is
+  handed what was said so far. Moving to another
   account of the same kind (one Claude account for another) keeps the model where that account offers it
   too, also when it was the old account's default (each account's default is its own, from its plan or
   what `/model` set in it). The effort always goes along, also one you never picked yourself. A message after the switch goes
