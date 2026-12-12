@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use arboard::Clipboard;
-use atroxabot_core::stats::Ledger;
+use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
     CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, SearchHit, Session,
@@ -577,24 +577,20 @@ impl Shell {
         // One whose updater was opened says its version anew, signed in or not.
         let updated = std::mem::take(&mut self.updated);
         for connection in self.config.all_connections() {
-            let signed_in =
-                matches!(self.claude.get(&connection.id), Some(Account::Ready(info)) if !info.account.email.is_empty());
-            let checking = matches!(self.claude.get(&connection.id), Some(Account::Checking));
-            if connection.kind == ConnectionKind::ClaudeAgent {
-                if (!signed_in || updated.contains(&Cli::Claude)) && !checking {
+            let Some(cli) = Cli::of(connection.kind) else { continue };
+            if self.signed_in(&connection) && !updated.contains(&cli) {
+                continue;
+            }
+            match connection.kind {
+                ConnectionKind::ClaudeAgent if !matches!(self.claude.get(&connection.id), Some(Account::Checking)) => {
                     actions.push(Action::ProbeClaude(Box::new(connection)));
                 }
-            } else if connection.kind == ConnectionKind::Codex
-                && (!self.codex_signed_in(&connection.id) || updated.contains(&Cli::Codex))
-                && !matches!(self.codex.get(&connection.id), Some(CodexAccount::Checking))
-            {
-                actions.push(Action::ProbeCodex(Box::new(connection)));
-            } else if connection.kind.is_acp()
-                && (!self.acp_signed_in(&connection.id)
-                    || Cli::of(connection.kind).is_some_and(|cli| updated.contains(&cli)))
-            {
+                ConnectionKind::Codex if !matches!(self.codex.get(&connection.id), Some(CodexAccount::Checking)) => {
+                    actions.push(Action::ProbeCodex(Box::new(connection)));
+                }
                 // Found since its installer ran, signed in since, or updated: only asking it says.
-                self.ask_acp(&connection, true, actions);
+                kind if kind.is_acp() => self.ask_acp(&connection, true, actions),
+                _ => {}
             }
         }
     }
@@ -1356,28 +1352,18 @@ impl Shell {
                 entries: vec![atroxabot_core::Entry::from(reply)],
                 ..Session::default()
             };
-            if let Some(mut record) = Ledger::collect(std::slice::from_ref(&spent)).records.pop()
+            if let Some(record) = Ledger::collect(std::slice::from_ref(&spent)).records.pop()
                 && record.input + record.output > 0
             {
-                record.provider = ran_on(thread, &self.agents);
-                if let Some(connection) = self.config.connection(&record.provider) {
-                    record.provider_mark = menu::icon_key(&connection);
-                    record.provider_name = connection.name;
-                }
-                actions.push(Action::LogUsage(Box::new(record)));
+                actions.push(log_usage(record, thread, &self.agents, &self.config));
             }
         }
         // What a response used goes to the usage log, which outlives the session: a record, or one
         // for each model its turn's requests were counted for.
         if matches!(event, AgentEvent::ReplyEnded { .. }) {
-            for mut record in Ledger::latest(&thread.session) {
+            for record in Ledger::latest(&thread.session) {
                 if record.input + record.output > 0 || !record.tools.is_empty() {
-                    record.provider = ran_on(thread, &self.agents);
-                    if let Some(connection) = self.config.connection(&record.provider) {
-                        record.provider_mark = menu::icon_key(&connection);
-                        record.provider_name = connection.name;
-                    }
-                    actions.push(Action::LogUsage(Box::new(record)));
+                    actions.push(log_usage(record, thread, &self.agents, &self.config));
                 }
             }
         }
@@ -2267,6 +2253,17 @@ fn ran_on(thread: &Thread, agents: &[Agent]) -> String {
     let own = || agents.iter().find(|agent| agent.id == thread.session.agent).map(|agent| &agent.connection);
     let known = [&thread.sent_on, &thread.session.provider].into_iter().find(|provider| !provider.is_empty());
     known.or_else(own).cloned().unwrap_or_default()
+}
+
+/// What logs `record` of what the turn of `thread` used: under the provider it runs on, with that
+/// provider's name and mark, which the log keeps for when the provider is gone.
+fn log_usage(mut record: Record, thread: &Thread, agents: &[Agent], config: &Config) -> Action {
+    record.provider = ran_on(thread, agents);
+    if let Some(connection) = config.connection(&record.provider) {
+        record.provider_mark = menu::icon_key(&connection);
+        record.provider_name = connection.name;
+    }
+    Action::LogUsage(Box::new(record))
 }
 
 /// Takes what a turn just reported of an account's limits into what is
