@@ -564,7 +564,6 @@ impl Shell {
         if connection.kind != ConnectionKind::Codex && !connection.kind.is_acp() {
             commands.push(("compact".to_owned(), "Summarise the conversation to free up its context".to_owned()));
         }
-        // What the session's own process says (its folder's commands and skills too), or else the account.
         let said = self.thread().and_then(|thread| thread.commands.clone());
         let listed: Vec<(String, String)> = match (said, connection.kind) {
             (Some(listed), kind) if kind == ConnectionKind::ClaudeAgent || kind.is_acp() => listed,

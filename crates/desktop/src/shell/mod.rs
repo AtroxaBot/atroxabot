@@ -323,8 +323,8 @@ impl Shell {
         }
     }
 
-    /// Opens the selected agent's latest session and asks Claude Code about
-    /// every Claude account; call once after `new`.
+    /// Opens the selected agent's latest session and asks the tool of every
+    /// account what the account offers; call once after `new`.
     pub fn start(&mut self, actions: &mut Vec<Action>) {
         self.skills.start(atroxabot_core::skills::Job::Load, actions);
         // Which of the accounts' tools are installed, for the ones no account speaks for.
@@ -1131,7 +1131,7 @@ impl Shell {
             };
             thread.session.entries.push(atroxabot_core::Entry::Note { text });
         }
-        // An account (Claude's or Codex's) that never saw this conversation is told what was said.
+        // An account that never saw this conversation is told what was said.
         let foreign = thread.session.remote.is_empty() || thread.session.account != connection.id;
         if connection.kind.is_account() && foreign {
             let earlier = thread.session.digest(TAKEOVER_BUDGET);
@@ -1501,7 +1501,7 @@ impl Shell {
     }
 
     /// Stores a changed agent; sessions of it that are idle start their
-    /// Claude Agent again with the new settings on the next message.
+    /// account's process again with the new settings on the next message.
     fn update_agent(&mut self, agent: Agent, actions: &mut Vec<Action>) {
         for thread in self.threads.values_mut().filter(|t| t.session.agent == agent.id && !t.at_work()) {
             thread.live = false;
@@ -2792,7 +2792,6 @@ mod tests {
         assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
     }
 
-    /// A shell whose agent (on a Claude account) is answering "Fix the bug": the session's id.
     /// What an MCP server asks rides on the approval card as the server's: a yes to its page opens the page,
     /// and a no tells it only no, leaving what the user wrote for the agent.
     #[test]
@@ -3215,6 +3214,7 @@ mod tests {
         assert_eq!(shell.thread().expect("open").sub_progress(), Some(1.0), "at its end, not its start");
     }
 
+    /// Has the agent of `shell` (on a Claude account) answer "Fix the bug": the session's id.
     fn working(shell: &mut Shell, actions: &mut Vec<Action>) -> String {
         signed_in(shell);
         shell.send("Fix the bug", false, Vec::new(), actions);

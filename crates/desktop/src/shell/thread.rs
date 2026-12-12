@@ -424,7 +424,7 @@ pub(super) struct Thread {
     /// next message: a process keeps that from its start, so another
     /// choice needs a new process. `None` before the first message.
     pub guessing: Option<bool>,
-    /// Whether an account's process (Claude Code, Codex) is taken to be up
+    /// Whether an account's process is taken to be up
     /// for it: a message went to one, and it was not closed and did not end
     /// since. One left with nothing to do is closed after a while (`warm.rs`).
     pub live: bool,
