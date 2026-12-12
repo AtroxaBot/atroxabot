@@ -7,12 +7,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use atroxabot_cli::{parse_version, preview};
+use atroxabot_cli::{lock, parse_version, preview};
 
 use crate::Error;
 
@@ -36,7 +36,7 @@ pub(crate) fn run_dir(root: &Path) -> io::Result<PathBuf> {
     // One of that name is what an earlier run with this process id left.
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
-    let first = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(dir.clone());
+    let first = lock(&RUNNING).get_or_insert_default().insert(dir.clone());
     debug_assert!(first, "every process has a folder of its own");
     sweep(root);
     Ok(dir)
@@ -51,8 +51,7 @@ fn sweep(root: &Path) {
         for entry in entries.flatten() {
             let (dir, name) = (entry.path(), entry.file_name());
             let ours = name.to_string_lossy().starts_with(RUN_PREFIX) && dir.is_dir();
-            let running =
-                RUNNING.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|set| set.contains(&dir));
+            let running = lock(&RUNNING).as_ref().is_some_and(|set| set.contains(&dir));
             if ours && !running {
                 let _ = fs::remove_dir_all(&dir);
             }
@@ -63,7 +62,7 @@ fn sweep(root: &Path) {
 /// Removes the temporary folder `dir` of a process that has ended, trying again for a while off this thread.
 pub(crate) fn reclaim(dir: &Path) {
     let forget = |dir: &Path| {
-        if let Some(running) = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        if let Some(running) = lock(&RUNNING).as_mut() {
             running.remove(dir);
         }
     };
