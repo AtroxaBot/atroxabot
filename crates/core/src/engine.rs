@@ -2288,7 +2288,7 @@ mod tests {
     fn calls_are_gated_by_autonomy() {
         let dir = std::env::temp_dir().join(format!("atroxabot-engine-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let engine = |autonomy| engine_in(&dir, Client::default(), autonomy);
+        let engine = |autonomy| engine_in(&dir, Client::new("", None), autonomy);
         let call = |name: &str, arguments: &str| ToolCall {
             call_id: "c".into(),
             name: name.into(),

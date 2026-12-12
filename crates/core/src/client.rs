@@ -243,13 +243,6 @@ impl Client {
     }
 }
 
-impl Default for Client {
-    /// A client with no provider yet: every request fails.
-    fn default() -> Self {
-        Self::new("", None)
-    }
-}
-
 /// A model as an OpenAI-compatible `/models` lists it; `None` for an entry
 /// that is no model. What it takes in is OpenRouter's
 /// `architecture.input_modalities` when it does not say so itself: a model
