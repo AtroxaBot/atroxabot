@@ -10,9 +10,9 @@ use atroxabot_cli::{preview, run};
 
 use crate::{Error, Options, SystemPrompt};
 
-/// How long `claude --version` may take; a cold start of the binary takes a second or two.
+/// How long `claude -v` may take; a cold start of the binary takes a second or two.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-/// How much of what `claude --version` prints is read, in bytes.
+/// How much of what `claude -v` prints is read, in bytes.
 const VERSION_OUTPUT: u64 = 4096;
 
 /// Finds the installed Claude Code binary: every `PATH` directory first, then the installers' usual locations.
@@ -45,7 +45,7 @@ pub fn find_cli() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_absolute() && path.is_file())
 }
 
-/// Runs `claude --version` and returns the version number, e.g. `2.1.322`. Waits at most ten seconds.
+/// Runs `claude -v` and returns the version number, e.g. `2.1.322`. Waits at most ten seconds.
 ///
 /// # Errors
 /// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
@@ -55,7 +55,7 @@ pub fn cli_version(path: &Path) -> Result<String, Error> {
     parse_version(&output).ok_or_else(|| Error::Version(format!("unexpected output {:?}", preview(&output))))
 }
 
-/// The leading `major.minor.patch` of `claude --version` output such as `2.1.322 (Claude Code)`.
+/// The leading `major.minor.patch` of `claude -v` output such as `2.1.322 (Claude Code)`.
 fn parse_version(output: &str) -> Option<String> {
     let token = output.trim().split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
     let mut parts = token.split('.');
