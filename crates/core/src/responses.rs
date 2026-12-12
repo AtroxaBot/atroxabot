@@ -188,22 +188,6 @@ pub enum StreamEvent {
     /// A keep-alive from the server; it sends one every 15 seconds while the
     /// model works, so a silent connection means a dead one.
     Ping,
-    /// The model started writing a tool call. `index` identifies it in the
-    /// [`StreamEvent::ToolCallDelta`]s that follow.
-    ToolCallStarted {
-        /// Position of the call in the response's output.
-        index: u64,
-        /// Tool name.
-        name: String,
-    },
-    /// More of a tool call's JSON arguments, for showing it as it is written.
-    /// The complete call arrives in [`StreamEvent::Completed`].
-    ToolCallDelta {
-        /// The call, as in [`StreamEvent::ToolCallStarted`].
-        index: u64,
-        /// The next piece of the arguments.
-        delta: String,
-    },
     /// Claude ran one of Anthropic's server tools (a web search, a page
     /// fetch); nothing is asked of the caller.
     ServerTool {

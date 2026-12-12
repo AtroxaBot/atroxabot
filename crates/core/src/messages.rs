@@ -325,7 +325,6 @@ impl Blocks {
                 }
                 if block["type"] == "tool_use" && self.calls.len() < MAX_CALLS && self.call(index).is_none() {
                     let field = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-                    on_event(StreamEvent::ToolCallStarted { index, name: field("name") });
                     let call = ToolCall { call_id: field("id"), name: field("name"), arguments: String::new() };
                     self.calls.push((index, call));
                 }
@@ -344,7 +343,6 @@ impl Blocks {
                             && let Some(call) = self.call(index)
                         {
                             call.arguments.push_str(&json);
-                            on_event(StreamEvent::ToolCallDelta { index, delta: json });
                         }
                     }
                     _ => {}
@@ -558,10 +556,7 @@ mod tests {
         feed(r#"{"type":"ping"}"#);
         feed(r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":4}}"#);
         assert!(feed(r#"{"type":"message_stop"}"#));
-        assert_eq!(events[..2], [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
-        assert_eq!(events[2], StreamEvent::ToolCallStarted { index: 2, name: "speak".into() });
-        assert_eq!(events[4], StreamEvent::ToolCallDelta { index: 2, delta: ":1}".into() });
-        assert_eq!(events[6], StreamEvent::Ping);
+        assert_eq!(events, [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into()), StreamEvent::Ping]);
 
         let done = blocks.completion();
         assert_eq!(done.usage, Usage { input_tokens: 10, output_tokens: 4, cached_tokens: 5, cache_write_tokens: 2 });

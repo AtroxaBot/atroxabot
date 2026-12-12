@@ -165,7 +165,6 @@ impl Items {
                 let item = &value["item"];
                 if item["type"] == "function_call" && self.calls.len() < MAX_CALLS && self.call(index).is_none() {
                     let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-                    on_event(StreamEvent::ToolCallStarted { index, name: field("name") });
                     let call = ToolCall { call_id: field("call_id"), name: field("name"), arguments: String::new() };
                     self.calls.push((index, call));
                 }
@@ -175,7 +174,6 @@ impl Items {
                     && let Some(call) = self.call(index)
                 {
                     call.arguments.push_str(&delta);
-                    on_event(StreamEvent::ToolCallDelta { index, delta });
                 }
             }
             "response.output_item.done" => {
@@ -365,7 +363,7 @@ mod tests {
             "usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"output_tokens":9}}}"#;
         assert!(feed(&completed.replace('\n', "")));
         assert_eq!(
-            events[..4],
+            events,
             [
                 StreamEvent::Reasoning("First.".into()),
                 StreamEvent::Reasoning("\n\n".into()),
@@ -373,7 +371,6 @@ mod tests {
                 StreamEvent::Text("Hi".into()),
             ]
         );
-        assert_eq!(events[4], StreamEvent::ToolCallStarted { index: 2, name: "read".into() });
         let done = items.completion();
         assert_eq!(done.usage, Usage { input_tokens: 100, output_tokens: 9, cached_tokens: 60, cache_write_tokens: 0 });
         assert_eq!(

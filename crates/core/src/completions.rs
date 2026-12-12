@@ -232,7 +232,6 @@ impl Chunks {
                 Some(slot) => slot,
                 None if self.calls.len() < MAX_CALLS => {
                     self.calls.push((index, ToolCall::default()));
-                    on_event(StreamEvent::ToolCallStarted { index, name: field("/function/name").to_owned() });
                     self.calls.len() - 1
                 }
                 None => continue,
@@ -245,11 +244,7 @@ impl Chunks {
             if made.name.is_empty() {
                 field("/function/name").clone_into(&mut made.name);
             }
-            let arguments = field("/function/arguments");
-            if !arguments.is_empty() {
-                made.arguments.push_str(arguments);
-                on_event(StreamEvent::ToolCallDelta { index, delta: arguments.to_owned() });
-            }
+            made.arguments.push_str(field("/function/arguments"));
         }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             self.finish = Some(reason.to_owned());
@@ -457,9 +452,7 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":5}}}"#,
         );
         assert!(feed("[DONE]"));
-        assert_eq!(events[..2], [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
-        assert_eq!(events[2], StreamEvent::ToolCallStarted { index: 0, name: "speak".into() });
-        assert_eq!(events[4], StreamEvent::ToolCallDelta { index: 0, delta: ":1}".into() });
+        assert_eq!(events, [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
 
         let done = chunks.completion();
         assert_eq!(done.usage, Usage { input_tokens: 9, output_tokens: 4, cached_tokens: 5, cache_write_tokens: 0 });
