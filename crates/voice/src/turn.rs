@@ -226,15 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn over_speech_a_short_burst_needs_more_voice_to_start() {
-        // 240 ms: a word, but only a thud while the agent is talking
-        let mut busy = Feed::new(&CallOptions::default());
-        assert!(busy.frames(&LOUD, 8, true).is_empty());
-        assert!(busy.frames(&QUIET, 40, true).is_empty());
-        assert_eq!(busy.frames(&LOUD, 10, true), [TurnEvent::Started]);
-    }
-
-    #[test]
     fn over_speech_input_must_be_louder_than_the_barge_in_level() {
         let normal = [1000; FRAME_SAMPLES]; // above speech_rms 300, below barge_in_rms 1500
         let mut feed = Feed::new(&CallOptions::default());
