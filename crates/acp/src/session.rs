@@ -362,11 +362,12 @@ impl Shared {
                         continue;
                     }
                     if parse::is_sign_in_link(&line) {
-                        // It waits for a sign-in in a browser, which is not this crate's to see through. The
-                        // link is not passed on: it is the start of a sign-in.
+                        // It waits for a sign-in in a browser: one it was asked for, or the session cannot
+                        // open, as for the same line on its output. The link is not passed on: it is the
+                        // start of a sign-in.
                         let mut machine = lock(&self.machine);
                         let mut output = Output::default();
-                        machine.signed_out(&mut output);
+                        machine.sign_in_link(&mut output);
                         let _ = self.carry(output);
                         self.deliver();
                     } else {
@@ -742,6 +743,35 @@ mod tests {
         assert_eq!(lock(&seen).len(), 3);
         assert!(lock(&shared.callback).is_none());
         *lock(&slot) = None;
+    }
+
+    #[test]
+    fn a_sign_in_link_means_the_same_on_either_output() {
+        let link = "Open the following link to authenticate the ACP server: https://accounts.google.com/x\n";
+        // What a session hears of the link on standard error, asked to sign in (`true`) or not.
+        let heard = |asked: bool| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&seen);
+            let shared = shared(Box::new(move |event| lock(&log).push(event)))?;
+            let options = Options { authenticate: Some("oauth-personal".into()), ..Options::default() };
+            let mut machine = Machine::new(&options, "/work".to_owned());
+            machine.hello();
+            if asked {
+                machine.receive(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
+                let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#;
+                let out = machine.receive(refused);
+                assert_eq!(parse::text(&out.lines[0], "method"), "authenticate");
+            }
+            *lock(&shared.machine) = machine;
+            shared.read_stderr(link.as_bytes());
+            let events = std::mem::take(&mut *lock(&seen));
+            Some((events, lock(&shared.failure).is_some()))
+        };
+        let (Some(asked), Some(unasked)) = (heard(true), heard(false)) else { return };
+        // Asked to sign in it shows Google's page: the session waits for the user to be through with it.
+        assert_eq!(asked, (vec![Event::SigningIn], false));
+        // A link nobody asked for is a session that cannot open.
+        assert_eq!(unasked, (vec![Event::SignInRequired], true));
     }
 
     #[test]

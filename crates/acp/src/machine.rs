@@ -285,11 +285,7 @@ impl Machine {
         }
         match parse::parse_line(line) {
             Incoming::Nothing => {}
-            // Asked to sign in, it shows Google's page and answers once the user is through with it.
-            Incoming::SignInLink if self.awaiting.values().any(|asked| matches!(asked, Awaiting::Authenticate)) => {
-                out.events.push(Event::SigningIn);
-            }
-            Incoming::SignInLink => self.signed_out(&mut out),
+            Incoming::SignInLink => self.sign_in_link(&mut out),
             Incoming::Response { id, outcome } => {
                 if let Some(awaiting) = self.awaiting.remove(&id) {
                     self.answered(awaiting, outcome, &mut out);
@@ -311,8 +307,22 @@ impl Machine {
         out
     }
 
-    /// The binary waits for a sign-in in a browser, as a line outside the protocol said.
-    pub(crate) fn signed_out(&mut self, out: &mut Output) {
+    /// The binary printed the link of a sign-in in a browser, outside the protocol, on either of its outputs.
+    /// Asked to sign in, it shows Google's page and answers once the user is through with it; a link nobody
+    /// asked for is a session that cannot open.
+    pub(crate) fn sign_in_link(&mut self, out: &mut Output) {
+        if self.closed {
+            return;
+        }
+        if self.awaiting.values().any(|asked| matches!(asked, Awaiting::Authenticate)) {
+            out.events.push(Event::SigningIn);
+        } else {
+            self.signed_out(out);
+        }
+    }
+
+    /// The binary is not signed in: the session ends saying so.
+    fn signed_out(&mut self, out: &mut Output) {
         if !self.closed {
             self.closed = true;
             out.events.push(Event::SignInRequired);
