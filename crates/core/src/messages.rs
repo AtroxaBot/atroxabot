@@ -218,8 +218,11 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
         body["system"] =
             json!([{ "type": "text", "text": request.instructions, "cache_control": { "type": "ephemeral" } }]);
     }
-    // Eager: a long tool input (a file's contents) streams as it is written,
-    // not when its call is done. The caller checks the JSON it adds up to.
+    // Eager: a long tool input (a file's contents) arrives as it is written
+    // instead of after a silence as long as the writing takes. Nothing shows
+    // it meanwhile: it is only added up. Anthropic does not check input asked
+    // for this way, so the engine does: a call runs only when its JSON is an
+    // object, and never from a reply that was cut off.
     let mut tools: Vec<Value> = request
         .tools
         .iter()
