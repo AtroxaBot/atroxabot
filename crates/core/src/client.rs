@@ -211,13 +211,13 @@ impl Client {
 
     /// POSTs `body` to `/messages`, with Anthropic's version and the
     /// `betas` the request opts into (only Anthropic itself takes any).
-    pub(crate) fn post_messages(&self, body: &Value, betas: Option<&str>) -> Result<Response<ureq::Body>> {
+    pub(crate) fn post_messages(&self, body: &Value, betas: &str) -> Result<Response<ureq::Body>> {
         let mut request = self
             .agent
             .post(format!("{}/messages", self.base))
             .content_type("application/json")
             .header("anthropic-version", ANTHROPIC_VERSION);
-        if let Some(betas) = betas.filter(|_| self.first_party) {
+        if self.first_party {
             request = request.header("anthropic-beta", betas);
         }
         check_status(self.authorize(request).send(&serde_json::to_vec(body)?[..])?)

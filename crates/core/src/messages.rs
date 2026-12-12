@@ -53,12 +53,12 @@ pub(crate) fn stream(
 ) -> Result<bool> {
     let first_party = client.first_party;
     let clearing = first_party && !CLEARING_REFUSED.load(Ordering::Relaxed);
-    let betas = |clearing: bool| first_party.then_some(if clearing { BETAS_CLEARING } else { BETAS });
-    let sent = match client.post_messages(&body(request, first_party, clearing), betas(clearing)) {
+    let betas = if clearing { BETAS_CLEARING } else { BETAS };
+    let sent = match client.post_messages(&body(request, first_party, clearing), betas) {
         // Clearing is a beta of its own: should Anthropic refuse it beside compaction, it goes.
         Err(Error::Api { status: 400, message, .. }) if clearing && refuses_clearing(&message) => {
             CLEARING_REFUSED.store(true, Ordering::Relaxed);
-            client.post_messages(&body(request, first_party, false), betas(false))
+            client.post_messages(&body(request, first_party, false), BETAS)
         }
         sent => sent,
     };
