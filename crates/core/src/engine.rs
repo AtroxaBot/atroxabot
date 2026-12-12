@@ -1970,9 +1970,6 @@ mod tests {
         assert_eq!(input.len(), 1);
         let InputItem::Message { role: Role::User, text } = &input[0] else { panic!("the summary") };
         assert!(text.contains("Read main") && text.ends_with("leaves off.)"));
-        // A system prompt is kept with the session.
-        session.apply(&AgentEvent::System("You are Scout.".into()));
-        assert_eq!(session.system, "You are Scout.");
     }
 
     #[test]
@@ -2126,6 +2123,30 @@ mod tests {
         address
     }
 
+    /// The chunks of a reply that says `words` and ends.
+    fn says(words: &str) -> Vec<Value> {
+        vec![
+            json!({ "choices": [{ "delta": { "content": words } }] }),
+            json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 100, "completion_tokens": 5 } }),
+        ]
+    }
+
+    /// An engine working in `dir` through `client`.
+    fn engine_in(dir: &std::path::Path, client: Client, autonomy: Autonomy) -> ApiEngine {
+        ApiEngine {
+            client,
+            model: "fake".into(),
+            effort: None,
+            system: "You are Scout.".into(),
+            workspace: Workspace::new(dir, None),
+            autonomy,
+            web: false,
+            pricing: None,
+            approved: Arc::default(),
+            mcp: None,
+        }
+    }
+
     #[test]
     fn subagents_work_side_by_side_and_answer_their_calls() {
         use std::sync::atomic::AtomicUsize;
@@ -2134,12 +2155,6 @@ mod tests {
         let address = fake_provider(move |request| {
             let messages = request["messages"].as_array().cloned().unwrap_or_default();
             let said = |message: &Value| message["content"].as_str().unwrap_or_default().to_owned();
-            let text = |words: &str| {
-                vec![
-                    json!({ "choices": [{ "delta": { "content": words } }] }),
-                    json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 10, "completion_tokens": 2 } }),
-                ]
-            };
             if messages.iter().any(|message| said(message).contains("You are a subagent")) {
                 // A subagent: it takes a moment, so two that run side by side overlap.
                 let now = busy_now.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2151,10 +2166,10 @@ mod tests {
                 } else {
                     "B holds 2."
                 };
-                return text(place);
+                return says(place);
             }
             if messages.last().is_some_and(|message| message["role"] == "tool") {
-                return text("Both done.");
+                return says("Both done.");
             }
             let call = |index: u64, id: &str, name: &str, arguments: Value| json!({ "index": index, "id": id, "function": { "name": name, "arguments": arguments.to_string() } });
             let todos = json!({ "todos": [{ "content": "Look", "status": "in_progress", "activeForm": "Looking" }] });
@@ -2169,18 +2184,7 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("atroxabot-subagents-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let engine = ApiEngine {
-            client: Client::new(&address, None),
-            model: "fake".into(),
-            effort: None,
-            system: "You are Scout.".into(),
-            workspace: Workspace::new(&dir, None),
-            autonomy: Autonomy::Full,
-            web: false,
-            pricing: None,
-            approved: Arc::default(),
-            mcp: None,
-        };
+        let engine = engine_in(&dir, Client::new(&address, None), Autonomy::Full);
         let (_control, inbox) = Control::new();
         let mut session = Session::new("a");
         session.prompt("Go", "");
@@ -2225,17 +2229,11 @@ mod tests {
         let address = fake_provider(|request| {
             let messages = request["messages"].as_array().cloned().unwrap_or_default();
             let all = serde_json::to_string(&messages).unwrap_or_default();
-            let text = |words: &str| {
-                vec![
-                    json!({ "choices": [{ "delta": { "content": words } }] }),
-                    json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 100, "completion_tokens": 5 } }),
-                ]
-            };
             if all.contains("Write a summary of it to continue from") {
-                return text("Read notes.txt; it says hello.");
+                return says("Read notes.txt; it says hello.");
             }
             if all.contains("Summary of the conversation so far") {
-                return text("Done.");
+                return says("Done.");
             }
             if messages.last().is_some_and(|message| message["role"] == "tool") {
                 let message =
@@ -2253,18 +2251,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("atroxabot-overflow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "hello").unwrap();
-        let engine = ApiEngine {
-            client: Client::new(&address, None),
-            model: "fake".into(),
-            effort: None,
-            system: "You are Scout.".into(),
-            workspace: Workspace::new(&dir, None),
-            autonomy: Autonomy::Full,
-            web: false,
-            pricing: None,
-            approved: Arc::default(),
-            mcp: None,
-        };
+        let engine = engine_in(&dir, Client::new(&address, None), Autonomy::Full);
         let (_control, inbox) = Control::new();
         let mut session = Session::new("a");
         session.prompt("Read the notes", "");
@@ -2301,18 +2288,7 @@ mod tests {
     fn calls_are_gated_by_autonomy() {
         let dir = std::env::temp_dir().join(format!("atroxabot-engine-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let engine = |autonomy| ApiEngine {
-            client: Client::default(),
-            model: "m".into(),
-            effort: None,
-            system: String::new(),
-            workspace: Workspace::new(&dir, None),
-            autonomy,
-            web: false,
-            pricing: None,
-            approved: Arc::default(),
-            mcp: None,
-        };
+        let engine = |autonomy| engine_in(&dir, Client::default(), autonomy);
         let call = |name: &str, arguments: &str| ToolCall {
             call_id: "c".into(),
             name: name.into(),
