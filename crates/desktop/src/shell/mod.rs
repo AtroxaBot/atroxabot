@@ -2909,8 +2909,8 @@ mod tests {
         let watch = AgentEvent::Background { id: "b1".into(), what: "Watch the build".into(), ended: false };
         shell.agent_event(&session, watch, &mut actions);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
-        shell.choose(Menu::Model, "haiku", &mut actions);
         actions.clear();
+        shell.choose(Menu::Model, "haiku", &mut actions);
         shell.send("And now?", false, Vec::new(), &mut actions);
         let model = actions.iter().find_map(|a| match a {
             Action::Send { agent, .. } => Some(agent.model.clone()),
