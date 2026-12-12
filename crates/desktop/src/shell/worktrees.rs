@@ -116,7 +116,7 @@ impl Shell {
         }
         if let Some(mut agent) = self.selected_agent().cloned().filter(|agent| agent.worktree != on) {
             agent.worktree = on;
-            self.update_agent(agent, actions);
+            self.store_agent(agent, actions);
         }
     }
 

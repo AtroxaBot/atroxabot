@@ -249,7 +249,7 @@ impl Shell {
         let own = self.agents.iter().find(|own| own.id == moved.id && own.connection == from).cloned();
         if let Some(own) = own {
             let own = self.moved(own, to);
-            self.update_agent(own, actions);
+            self.store_agent(own, actions);
         }
     }
 

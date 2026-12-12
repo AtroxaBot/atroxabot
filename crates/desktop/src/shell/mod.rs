@@ -627,12 +627,11 @@ impl Shell {
             thread.session.keep_choice(&agent);
             actions.push(Action::SaveSession(Box::new(thread.session.clone())));
         }
-        if moved {
-            self.update_agent(agent, actions);
-        } else {
-            self.store_agent(agent, actions);
-        }
+        self.store_agent(agent, actions);
         if let Some(session) = self.current.clone() {
+            if moved {
+                self.close_idle(&session, actions);
+            }
             self.touch_summary(&session);
         }
     }
@@ -690,10 +689,14 @@ impl Shell {
         }
         self.config.use_folder(folder);
         actions.push(Action::SaveConfig);
+        // Its process runs in the folder it was started in.
+        if let Some(session) = self.current.clone() {
+            self.close_idle(&session, actions);
+        }
         // The agent's next session starts where this one works.
         if let Some(mut agent) = self.selected_agent().cloned() {
             folder.clone_into(&mut agent.workdir);
-            self.update_agent(agent, actions);
+            self.store_agent(agent, actions);
         }
     }
 
@@ -1503,15 +1506,25 @@ impl Shell {
     /// Stores a changed agent; sessions of it that are idle start their
     /// account's process again with the new settings on the next message.
     fn update_agent(&mut self, agent: Agent, actions: &mut Vec<Action>) {
-        for thread in self.threads.values_mut().filter(|t| t.session.agent == agent.id && !t.at_work()) {
-            thread.live = false;
-            actions.push(Action::CloseLive(thread.session.id.clone()));
+        let sessions: Vec<String> =
+            self.threads.values().filter(|t| t.session.agent == agent.id).map(|t| t.session.id.clone()).collect();
+        for session in sessions {
+            self.close_idle(&session, actions);
         }
         self.store_agent(agent, actions);
     }
 
+    /// Closes the process of `session` unless it is at work: what changed (its provider, its folder, its
+    /// agent) is for another one, started with the next message.
+    fn close_idle(&mut self, session: &str, actions: &mut Vec<Action>) {
+        if let Some(thread) = self.threads.get_mut(session).filter(|thread| !thread.at_work()) {
+            thread.live = false;
+            actions.push(Action::CloseLive(session.to_owned()));
+        }
+    }
+
     /// Stores a changed agent and leaves the processes of its sessions be: for what they take as they run
-    /// (another model or effort).
+    /// (another model or effort), and for what is one session's own (its provider, its folder).
     fn store_agent(&mut self, agent: Agent, actions: &mut Vec<Action>) {
         match self.agents.iter_mut().find(|a| a.id == agent.id) {
             Some(existing) => *existing = agent.clone(),
@@ -3521,6 +3534,45 @@ mod tests {
         shell.config.connections.retain(|connection| connection.id != "work");
         shell.open_session(&second, &mut actions);
         assert_eq!(shell.agent_in_use().unwrap().connection, Connection::CLAUDE_AGENT);
+    }
+
+    #[test]
+    fn what_is_one_sessions_own_leaves_the_processes_of_the_others_be() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        let mut idle = |shell: &mut Shell, remote: &str| {
+            shell.new_session();
+            shell.send("Go", false, Vec::new(), &mut actions);
+            let session = shell.current.clone().unwrap();
+            shell.agent_event(&session, AgentEvent::Remote(remote.into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+            session
+        };
+        let (other, open) = (idle(&mut shell, "r1"), idle(&mut shell, "r2"));
+        let closed = |actions: &[Action]| -> Vec<String> {
+            let closed = |action: &Action| match action {
+                Action::CloseLive(session) => Some(session.clone()),
+                _ => None,
+            };
+            actions.iter().filter_map(closed).collect()
+        };
+        // Another folder: the open session's process runs in the one it was started in.
+        let mut actions = Vec::new();
+        shell.set_folder("/tmp/elsewhere", &mut actions);
+        assert_eq!(closed(&actions), std::slice::from_ref(&open));
+        assert!(shell.threads[&other].live && !shell.threads[&open].live);
+        assert_eq!(shell.selected_agent().unwrap().workdir, "/tmp/elsewhere", "where its next sessions start");
+        // Another provider: the same.
+        shell.send("Go on", false, Vec::new(), &mut actions);
+        shell.agent_event(&open, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        actions.clear();
+        shell.choose(Menu::Provider, "work", &mut actions);
+        assert_eq!(closed(&actions), std::slice::from_ref(&open));
+        assert!(shell.threads[&other].live && !shell.threads[&open].live);
+        // The agent's own settings are those of every session of it.
+        let edited = Agent { instructions: "Be brief.".into(), ..shell.selected_agent().unwrap().clone() };
+        actions.clear();
+        shell.save_agent(edited, &mut actions);
+        assert!(closed(&actions).contains(&other));
     }
 
     #[test]
