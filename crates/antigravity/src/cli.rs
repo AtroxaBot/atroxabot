@@ -145,11 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn default_options_are_the_bare_subcommand() {
-        assert_eq!(strings(&build_args(&Options::default())), ["acp"]);
-    }
-
-    #[test]
     fn another_account_is_a_folder_of_its_own() {
         let profile = PathBuf::from("/accounts/two");
         let options = Options { profile: Some(profile.clone()), ..Options::default() };

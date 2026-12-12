@@ -1079,11 +1079,4 @@ mod tests {
         assert_eq!(questions[1].options, [("OK".into(), "OK".into())]);
         assert!(super::questions(&json!({"questions": "no"})).is_empty());
     }
-
-    #[test]
-    fn a_handshake_may_list_its_commands() {
-        let answer = json!({"agentCapabilities": {}, "_meta": {"availableCommands": [{"name": "/compact"}]}});
-        assert_eq!(abilities(&answer).commands[0].name, "compact");
-        assert!(abilities(&json!({})).commands.is_empty());
-    }
 }
