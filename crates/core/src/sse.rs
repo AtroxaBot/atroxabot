@@ -3,15 +3,13 @@
 /// One complete server-sent event.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Event {
-    /// The `event` field; empty when the server sent none.
-    pub name: String,
     /// The `data` field, multi-line data joined with `\n`.
     pub data: String,
 }
 
 /// Accumulates SSE lines and yields complete events.
 ///
-/// `id` and `retry` are ignored.
+/// `event`, `id` and `retry` are ignored.
 #[derive(Debug, Default)]
 pub struct Decoder {
     event: Event,
@@ -34,16 +32,12 @@ impl Decoder {
         }
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
-        match field {
-            "event" => value.clone_into(&mut self.event.name),
-            "data" => {
-                if self.has_data {
-                    self.event.data.push('\n');
-                }
-                self.event.data.push_str(value);
-                self.has_data = true;
+        if field == "data" {
+            if self.has_data {
+                self.event.data.push('\n');
             }
-            _ => {}
+            self.event.data.push_str(value);
+            self.has_data = true;
         }
         None
     }
@@ -58,7 +52,7 @@ mod tests {
         let mut d = Decoder::default();
         let stream = "event: x\r\ndata: {\"a\":1}\r\n\r\n: comment\ndata:one\ndata: two\n\n\ndata: tail";
         let events: Vec<_> = stream.lines().chain([""]).filter_map(|l| d.line(l)).collect();
-        let event = |name: &str, data: &str| Event { name: name.into(), data: data.into() };
-        assert_eq!(events, [event("x", "{\"a\":1}"), event("", "one\ntwo"), event("", "tail")]);
+        let event = |data: &str| Event { data: data.into() };
+        assert_eq!(events, [event("{\"a\":1}"), event("one\ntwo"), event("tail")]);
     }
 }

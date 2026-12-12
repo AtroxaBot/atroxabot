@@ -32,7 +32,7 @@ const WEB_USES: u64 = 8;
 const MAX_BLOCKS: usize = 512;
 /// The betas requests to Anthropic itself opt into: server-side compaction
 /// of long conversations, and fallbacks for declined requests.
-pub(crate) const BETAS: &str = "compact-2026-01-12,server-side-fallback-2026-07-01";
+const BETAS: &str = "compact-2026-01-12,server-side-fallback-2026-07-01";
 /// [`BETAS`] and context editing, which clears old tool results.
 const BETAS_CLEARING: &str = "compact-2026-01-12,server-side-fallback-2026-07-01,context-management-2025-06-27";
 /// Tools whose results are never cleared: what the user answered, the task
@@ -440,7 +440,7 @@ impl Blocks {
         };
         let content = std::mem::take(&mut self.content).into_iter().map(|(_, block, _)| block).collect();
         let paused = self.stop.as_deref() == Some("pause_turn");
-        Completion { usage, reasoning: String::new(), tool_calls, incomplete, content, paused }
+        Completion { usage, tool_calls, incomplete, content, paused }
     }
 }
 

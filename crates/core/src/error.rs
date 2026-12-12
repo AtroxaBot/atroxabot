@@ -39,13 +39,6 @@ pub enum Error {
     Decode(serde_json::Error),
     /// A filesystem operation failed.
     Io(std::io::Error),
-    /// The configuration file is malformed.
-    Config {
-        /// One-based line number of the offending line.
-        line: usize,
-        /// What is wrong with it.
-        message: &'static str,
-    },
     /// The user's home directory could not be determined.
     NoHomeDir,
     /// A file was saved by a newer version of AtroxaBot, in a format this one
@@ -99,7 +92,7 @@ impl Error {
             Self::Response { code, .. } => {
                 matches!(code.as_deref(), Some("server_error" | "rate_limit_exceeded") | None)
             }
-            Self::Decode(_) | Self::Config { .. } | Self::NoHomeDir | Self::Newer { .. } => false,
+            Self::Decode(_) | Self::NoHomeDir | Self::Newer { .. } => false,
         }
     }
 
@@ -196,7 +189,6 @@ impl fmt::Display for Error {
             // Data that is not what it should be says why in a sentence.
             Self::Io(e) if e.kind() == std::io::ErrorKind::InvalidData && e.get_ref().is_some() => write!(f, "{e}"),
             Self::Io(e) => write!(f, "I/O error: {e}"),
-            Self::Config { line, message } => write!(f, "config line {line}: {message}"),
             Self::NoHomeDir => f.write_str("could not determine the home directory"),
             Self::Newer { what } => {
                 write!(f, "this {what} was saved by a newer version of AtroxaBot; update AtroxaBot to open it")
@@ -211,9 +203,7 @@ impl std::error::Error for Error {
             Self::Transport(e) => Some(e.as_ref()),
             Self::Decode(e) => Some(e),
             Self::Io(e) => Some(e),
-            Self::Api { .. } | Self::Response { .. } | Self::Config { .. } | Self::NoHomeDir | Self::Newer { .. } => {
-                None
-            }
+            Self::Api { .. } | Self::Response { .. } | Self::NoHomeDir | Self::Newer { .. } => None,
         }
     }
 }

@@ -317,14 +317,7 @@ impl Chunks {
         if !self.details.is_empty() {
             message["reasoning_details"] = std::mem::take(&mut self.details).into();
         }
-        Completion {
-            usage: self.usage,
-            reasoning: String::new(),
-            tool_calls,
-            incomplete,
-            content: vec![message],
-            ..Completion::default()
-        }
+        Completion { usage: self.usage, tool_calls, incomplete, content: vec![message], paused: false }
     }
 }
 

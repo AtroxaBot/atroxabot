@@ -252,7 +252,6 @@ impl Items {
             .collect();
         Completion {
             usage: self.usage,
-            reasoning: String::new(),
             tool_calls,
             incomplete: self.incomplete.take(),
             content: std::mem::take(&mut self.output),

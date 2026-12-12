@@ -221,9 +221,6 @@ pub enum StreamEvent {
 pub struct Completion {
     /// Token accounting.
     pub usage: Usage,
-    /// The model's full reasoning, for servers that only send it at the end;
-    /// empty for non-thinking models.
-    pub reasoning: String,
     /// Function calls the model wants run before it continues.
     pub tool_calls: Vec<ToolCall>,
     /// Why the response stopped early (`max_output_tokens`,

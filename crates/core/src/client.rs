@@ -211,9 +211,6 @@ impl Client {
     /// after checking the status. Used by streaming calls that consume the
     /// body incrementally.
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Response<ureq::Body>> {
-        if path == "/messages" {
-            return self.post_messages(body, self.first_party.then_some(crate::messages::BETAS));
-        }
         let request = self.agent.post(format!("{}{path}", self.base)).content_type("application/json");
         check_status(self.authorize(request).send(&serde_json::to_vec(body)?[..])?)
     }
