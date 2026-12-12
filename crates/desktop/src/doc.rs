@@ -1181,29 +1181,8 @@ fn names_file(text: &str) -> bool {
     if name.is_empty() || name.len() > 400 || name.starts_with('-') || name.contains("::") || name.contains("://") {
         return false;
     }
-    if name.chars().any(|c| {
-        matches!(
-            c,
-            '(' | ')'
-                | '<'
-                | '>'
-                | '{'
-                | '}'
-                | '['
-                | ']'
-                | '"'
-                | '\''
-                | '|'
-                | '*'
-                | '='
-                | ','
-                | ';'
-                | '`'
-                | '$'
-                | '\n'
-                | '\t'
-        )
-    }) {
+    if name.contains(['(', ')', '<', '>', '{', '}', '[', ']', '"', '\'', '|', '*', '=', ',', ';', '`', '$', '\n', '\t'])
+    {
         return false;
     }
     let slashed = name.contains(['/', '\\']);
