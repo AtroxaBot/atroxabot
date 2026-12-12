@@ -404,7 +404,8 @@ fn snapshots() {
         };
         let suggested = guessing("Add a test for an escaped quote at the very end");
         let suggested_long = guessing(
-            "Now run the whole test suite, and if anything else fails because of the change, fix that too before you              commit the escape handling",
+            "Now run the whole test suite, and if anything else fails because of the change, fix that too before you \
+             commit the escape handling",
         );
         // An `@` word: the folder's files that match it.
         let mut mention = shell();
