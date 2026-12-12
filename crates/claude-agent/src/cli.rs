@@ -257,6 +257,13 @@ mod tests {
     }
 
     #[test]
+    fn permission_modes_are_spelled_as_the_binary_spells_them() {
+        use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default, DontAsk};
+        let spelled = [Default, AcceptEdits, BypassPermissions, DontAsk, Auto].map(PermissionMode::as_str);
+        assert_eq!(spelled, ["default", "acceptEdits", "bypassPermissions", "dontAsk", "auto"]);
+    }
+
+    #[test]
     fn cmd_metacharacters_are_detected() {
         for bad in ["a&calc", "a|b", "%PATH%", "a\"b", "a\nb", "!x!", "a^b", "a<b", "a>b"] {
             assert!(has_cmd_metacharacters(bad), "{bad}");
