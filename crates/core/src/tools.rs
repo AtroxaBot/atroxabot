@@ -443,6 +443,9 @@ fn read(path: &Path, offset: Option<usize>, limit: Option<usize>, workspace: &Wo
     if total == 0 {
         return Ok("(the file is empty)".to_owned());
     }
+    if first > total {
+        return Ok(format!("(the file ends at line {total}; there is nothing at offset {first})"));
+    }
     if last < total {
         let _ = write!(out, "\n[lines {first}-{last} of {total}; read on with offset {}]", last + 1);
     }
@@ -1595,6 +1598,19 @@ mod tests {
             !call("edit", &json!({ "path": "a.txt", "old": "shorter", "new": "s" }), &ws).unwrap().contains("disk")
         );
         call("write", &json!({ "path": "a.txt", "content": "mine" }), &ws).unwrap();
+        fs::remove_dir_all(&ws.dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_past_the_end_says_where_the_file_ends() {
+        let ws = workspace("past-the-end");
+        call("write", &json!({ "path": "a.txt", "content": "one\ntwo\nthree\n" }), &ws).unwrap();
+        call("write", &json!({ "path": "empty.txt", "content": "" }), &ws).unwrap();
+        let past = call("read", &json!({ "path": "a.txt", "offset": 4 }), &ws).unwrap();
+        assert_eq!(past, "(the file ends at line 3; there is nothing at offset 4)");
+        // What is there reads as before, to its last line and from an empty file.
+        assert_eq!(call("read", &json!({ "path": "a.txt", "offset": 3 }), &ws).unwrap(), "    3  three\n");
+        assert_eq!(call("read", &json!({ "path": "empty.txt", "offset": 4 }), &ws).unwrap(), "(the file is empty)");
         fs::remove_dir_all(&ws.dir).unwrap();
     }
 
