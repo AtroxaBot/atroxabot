@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn an_endless_line_is_dropped_without_buffering_it() {
-        /// The cap the transports read with.
+        /// The smallest cap a transport reads with.
         const MAX_LINE: usize = 8 * 1024 * 1024;
         let mut reader = io::repeat(b'a').take(3 * MAX_LINE as u64);
         let mut reader = BufReader::new(&mut reader);

@@ -470,8 +470,8 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
     let (mut child, cwd, temp) = launch(options, Stdio::null())?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     let (sender, heard) = mpsc::channel();
-    // Ends the process when dropped, however this function returns.
     let deadline = Instant::now().checked_add(timeout);
+    // Ends the process when dropped, however this function returns.
     let mut probe =
         Probe { child, stdin, heard, next_id: 1, deadline, commands: Vec::new(), temp, dialect: options.dialect };
     let spawned = thread::Builder::new().name("acp-info".into()).spawn(move || {
