@@ -764,7 +764,6 @@ impl Machine {
                     total.cached_input = total.cached_input.saturating_add(usage.cached_input);
                     total.cache_write_input = total.cache_write_input.saturating_add(usage.cache_write_input);
                     total.output = total.output.saturating_add(usage.output);
-                    total.reasoning_output = total.reasoning_output.saturating_add(usage.reasoning_output);
                 }
             }
             Err(refusal) if refusal.needs_sign_in() => self.failure = Some(not_signed_in(self.dialect())),
@@ -1040,7 +1039,6 @@ fn choose(dialect: Dialect, choices: &[Choice], decision: Decision) -> Option<&C
     let of = |kind: &str| choices.iter().find(|choice| choice.kind == kind);
     let session = || choices.iter().find(|choice| choice.id == SESSION_GRANT);
     match (dialect, decision) {
-        (_, Decision::Cancel) => None,
         (_, Decision::Decline) => of("reject_once").or_else(|| of("reject_always")),
         (Dialect::Antigravity, Decision::Accept) => of("allow_once").or_else(|| of("allow_always")),
         (Dialect::Antigravity, Decision::AcceptForSession) => of("allow_always").or_else(|| of("allow_once")),
@@ -1449,7 +1447,7 @@ mod tests {
 
         let done = r#"{"stopReason":"end_turn","usage":{"inputTokens":10,"cachedReadTokens":90,"outputTokens":5,"thoughtTokens":2}}"#;
         let out = answer(&mut machine, 3, done);
-        let usage = TokenUsage { input: 100, cached_input: 90, cache_write_input: 0, output: 7, reasoning_output: 2 };
+        let usage = TokenUsage { input: 100, cached_input: 90, cache_write_input: 0, output: 7 };
         let ended = Event::TurnCompleted {
             status: TurnStatus::Completed,
             stop_reason: "end_turn".into(),
@@ -1677,7 +1675,6 @@ mod tests {
             (Decision::Accept, json!({"outcome": "selected", "optionId": "y"})),
             (Decision::AcceptForSession, json!({"outcome": "selected", "optionId": "a"})),
             (Decision::Decline, json!({"outcome": "selected", "optionId": "n"})),
-            (Decision::Cancel, json!({"outcome": "cancelled"})),
         ] {
             let mut machine = open(&Options::default());
             machine.command(say("go", "m1"));

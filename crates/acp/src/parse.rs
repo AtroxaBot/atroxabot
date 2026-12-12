@@ -439,13 +439,12 @@ pub(crate) fn usage(usage: &Value) -> Option<TokenUsage> {
         return None;
     }
     let count = |key: &str| field(usage, key).as_u64().unwrap_or_default();
-    let (cached, thought) = (count("cachedReadTokens"), count("thoughtTokens"));
+    let cached = count("cachedReadTokens");
     Some(TokenUsage {
         input: count("inputTokens").saturating_add(cached),
         cached_input: cached,
         cache_write_input: count("cachedWriteTokens"),
-        output: count("outputTokens").saturating_add(thought),
-        reasoning_output: thought,
+        output: count("outputTokens").saturating_add(count("thoughtTokens")),
     })
 }
 
@@ -837,8 +836,7 @@ mod tests {
 
         let counted =
             usage(&json!({"inputTokens": 100, "cachedReadTokens": 900, "outputTokens": 20, "thoughtTokens": 30}));
-        let expected =
-            TokenUsage { input: 1000, cached_input: 900, cache_write_input: 0, output: 50, reasoning_output: 30 };
+        let expected = TokenUsage { input: 1000, cached_input: 900, cache_write_input: 0, output: 50 };
         assert_eq!(counted, Some(expected));
         assert_eq!(usage(&Value::Null), None);
         assert_eq!(usage(&json!({"inputTokens": "many"})), Some(TokenUsage::default()));

@@ -28,7 +28,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use atroxabot_cli::{parse_version, under};
+pub use atroxabot_cli::under;
 pub use process::{cli_version, command, find_binary, run};
 pub use serde_json::Value;
 pub use session::{Session, info};
@@ -149,8 +149,6 @@ pub enum Decision {
     AcceptForSession,
     /// Do not; the agent carries on and may try something else.
     Decline,
-    /// Do not, and leave the question unanswered, as stopping the turn does.
-    Cancel,
 }
 
 /// What an agent offers for an account, from [`info`].
@@ -441,8 +439,6 @@ pub struct TokenUsage {
     pub cache_write_input: u64,
     /// Output tokens, thinking included.
     pub output: u64,
-    /// Output tokens spent on thinking.
-    pub reasoning_output: u64,
 }
 
 /// How a turn ended.
