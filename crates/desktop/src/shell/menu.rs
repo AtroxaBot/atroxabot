@@ -1005,8 +1005,6 @@ impl Shell {
         }
         p.set_clip(clip);
         scroll.finish(ui, content, list.h);
-        p.set_clip(clip);
-        scroll.finish(ui, content, list.h);
         scroll.bar(p, ui, list, content);
         // The earlier models open to the right of their `More models` row.
         let group = items.iter().find(|item| !item.more.is_empty());

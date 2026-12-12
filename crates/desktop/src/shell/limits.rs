@@ -389,13 +389,13 @@ impl Shell {
     /// The limit that stopped `session` is behind it, or another account
     /// takes over: it goes on, with what the user sent meanwhile if anything.
     /// With "Continue using different account" it moves to an account that
-    /// has usage left. Returns whether it went.
-    pub(super) fn go_on(&mut self, session: &str, actions: &mut Vec<Action>) -> bool {
+    /// has usage left.
+    pub(super) fn go_on(&mut self, session: &str, actions: &mut Vec<Action>) {
         let Some(thread) = self.threads.get_mut(session).filter(|thread| thread.loaded && !thread.busy) else {
-            return false;
+            return;
         };
         thread.resume = None;
-        let Some(agent) = self.agent_of(session) else { return false };
+        let Some(agent) = self.agent_of(session) else { return };
         if self.out_of_limits() == OutOfLimits::Switch
             && let Some(fresh) = self.fresh_account(&agent)
             && fresh != agent.connection
@@ -414,14 +414,12 @@ impl Shell {
         }
         // What the user sent meanwhile goes with it; the agent is told why it goes on either way.
         self.going_on = true;
-        let went = if self.threads.get(session).is_some_and(|thread| !thread.follow_ups.is_empty()) {
+        if self.threads.get(session).is_some_and(|thread| !thread.follow_ups.is_empty()) {
             self.send_follow_ups(session, false, actions);
-            self.threads.get(session).is_some_and(|thread| thread.busy)
         } else {
-            self.send_to(session, "", &[], (false, false), actions)
-        };
+            self.send_to(session, "", &[], (false, false), actions);
+        }
         self.going_on = false;
-        went
     }
 
     /// The user takes `session` back: it no longer goes on by itself.
@@ -472,9 +470,7 @@ impl Shell {
                 let lifts = if switching { self.kin_lifts(&agent) } else { vec![later] };
                 self.wait(session, lifts, resume.all_out);
             }
-            _ => {
-                self.go_on(session, actions);
-            }
+            _ => self.go_on(session, actions),
         }
     }
 
@@ -537,9 +533,7 @@ impl Shell {
         words.truncate(p.fonts, button.x - tray.x - 44.0);
         p.text(&words, tray.x + 34.0, mid - words.height() * 0.5, t.text_muted);
         match pick {
-            Some(Pick::Now) => {
-                self.go_on(&session, actions);
-            }
+            Some(Pick::Now) => self.go_on(&session, actions),
             Some(Pick::Cancel) => self.cancel_resume(&session),
             None => {}
         }
