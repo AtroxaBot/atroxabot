@@ -20,7 +20,6 @@ use serde_json::Value;
 use winit::window::CursorIcon;
 
 use super::change;
-use super::elapsed;
 use super::find::Find;
 use super::limits::Resume;
 use super::menu::folder_name;
@@ -1493,7 +1492,7 @@ impl Thread {
             let at = Rect::new(x + f32::from(dot) * 11.0, y + 7.0 - 3.0 * lift, 6.0, 6.0);
             p.rect(at, mix(t.text_faint, color, if ui.still { 0.5 } else { lift }), 3.0);
         }
-        let seconds = elapsed(self.started);
+        let seconds = self.started.map_or(0, |started| started.elapsed().as_secs());
         // What the engine says it is doing, else the task in hand, else how long it has been.
         let label = match (self.status.as_str(), self.doing.as_str()) {
             ("", "") if seconds >= 3 => format!("{seconds}s"),

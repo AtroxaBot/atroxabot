@@ -2313,11 +2313,6 @@ fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// When a turn started, for "12s".
-fn elapsed(since: Option<Instant>) -> u64 {
-    since.map_or(0, |since| since.elapsed().as_secs())
-}
-
 /// A folder as a chip shows it: its name, or "Home" for none.
 fn folder_label(folder: &str) -> &str {
     if folder.is_empty() { "Home" } else { folder_name(folder) }
