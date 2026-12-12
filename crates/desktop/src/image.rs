@@ -152,7 +152,7 @@ impl ImageAtlas {
                 (pixels, w, h)
             }
             Err(e) => {
-                eprintln!("atroxabot: no thumbnail for {}: {e}", key.path);
+                crate::log::error(format!("no thumbnail for {}: {e}", key.path));
                 self.failed.insert(key.path);
                 return;
             }
