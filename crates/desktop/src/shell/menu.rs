@@ -133,9 +133,6 @@ pub(super) fn autonomy_glyph(level: Autonomy) -> char {
     }
 }
 
-/// What a provider's own picture is filed under in the user's `icons`
-/// folder: `claude`, `anthropic`, or the name in an API's address
-/// (`openrouter` of `openrouter.ai`).
 /// The kind of provider whose mark is filed under `key` (what [`icon_key`]
 /// gives): an API's where it is no account's.
 pub(super) fn kind_of_mark(key: &str) -> ConnectionKind {
@@ -149,6 +146,9 @@ pub(super) fn kind_of_mark(key: &str) -> ConnectionKind {
     }
 }
 
+/// What a provider's own picture is filed under in the user's `icons`
+/// folder: `claude`, `anthropic`, or the name in an API's address
+/// (`openrouter` of `openrouter.ai`).
 pub(super) fn icon_key(connection: &Connection) -> String {
     match connection.kind {
         ConnectionKind::ClaudeAgent => "claude".to_owned(),
@@ -331,7 +331,7 @@ impl Shell {
         }
     }
 
-    /// One line on a provider: a Claude account's sign-in, or where an API goes.
+    /// One line on a provider: an account's sign-in, or where an API goes.
     pub(super) fn provider_detail(&self, connection: &Connection) -> String {
         if connection.kind == ConnectionKind::Codex {
             return match self.codex.get(&connection.id) {
@@ -1059,8 +1059,6 @@ impl Shell {
             }
         }
 
-        // A click anywhere else puts it away.
-        // Letting go of its scroll bar outside it keeps it open.
         // The earlier models stay open while the mouse is on their row, on them, or on the way between.
         // The row reaches across the list's edge to them, and the mouse may cut across other rows on its way.
         let on_row = more_row.is_some_and(|row| {
@@ -1084,6 +1082,8 @@ impl Shell {
         if !on_row && !near && !on_the_way && !ui.held {
             flyout_open = false;
         }
+        // A click anywhere else puts it away.
+        // Letting go of its scroll bar outside it keeps it open.
         let outside = ui.released
             && !ui.held
             && !rect.contains(ui.mouse)

@@ -287,7 +287,6 @@ impl SkillsPage {
         }
         y += 18.0;
 
-        // The repositories.
         if Settings::heading(p, ui, (x, y, w), "Repositories", (!self.adding).then_some("Add repository")) {
             self.adding = true;
             self.address.replace(0, "");

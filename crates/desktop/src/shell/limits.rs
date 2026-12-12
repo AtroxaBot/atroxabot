@@ -637,12 +637,12 @@ mod tests {
         assert_eq!(OutOfLimits::from_key(Some("later")), OutOfLimits::Wait);
     }
 
-    /// Two Claude accounts, both signed in, and a session at work on the
-    /// first (with Opus at high effort) when the settings say `out`.
     fn window(name: &str, used: f64, resets: u64) -> LimitWindow {
         LimitWindow { name: name.into(), used, resets, label: String::new() }
     }
 
+    /// Two Claude accounts, both signed in, and a session at work on the
+    /// first (with Opus at high effort) when the settings say `out`.
     fn two_accounts(out: OutOfLimits) -> (Shell, String, Vec<Action>) {
         let mut config = Config::default();
         config.connections.push(Connection {

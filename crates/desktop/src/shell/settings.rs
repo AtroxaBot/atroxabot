@@ -1,5 +1,5 @@
 //! The settings, a modal with a section per page: how the app looks, the
-//! providers agents think through (Claude accounts and API providers), the
+//! providers agents think through (accounts and API providers), the
 //! voice providers, the integrations (MCP servers, and what Claude
 //! accounts bring of their own), and the skills (`skills.rs`).
 //!
@@ -43,7 +43,7 @@ const VARS: usize = 3;
 pub(super) enum Tab {
     /// How the app looks, and where its data is.
     General,
-    /// Claude accounts and API providers.
+    /// Accounts and API providers.
     Providers,
     /// Voice providers for calls.
     Voice,
@@ -638,7 +638,6 @@ impl Settings {
             y = Self::empty(p, (x, y, w), &format!("No {family} account yet."));
         }
         match self.adding {
-            // Which one: the account the tool has in the user's terminal, or one kept apart.
             Adding::PickAccount(of) if of == kind => {
                 let tile_w = (w - 10.0) * 0.5;
                 let about = format!("Whoever `{}` is signed in as there, with its settings.", cli.command());
@@ -727,7 +726,6 @@ impl Settings {
         }
         y = Self::note(p, (x, y - 12.0, w), ACCOUNTS_NOTE) + 30.0;
 
-        // API providers.
         let adding_provider = matches!(self.adding, Adding::PickProvider | Adding::Provider(_));
         if Self::heading(p, ui, (x, y, w), "API providers", (!adding_provider).then_some("Add provider")) {
             self.add(Adding::PickProvider);
@@ -761,7 +759,6 @@ impl Settings {
         }
         match self.adding {
             Adding::PickProvider => {
-                // Which one: a tile each.
                 let tile_w = (w - 20.0) / 3.0;
                 for (index, (_, name, _, about)) in PRESETS.iter().enumerate() {
                     let rect = Rect::new(

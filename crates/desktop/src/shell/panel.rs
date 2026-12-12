@@ -1,6 +1,6 @@
 //! The side panel, right of the session: what the session used and how full
 //! its context is, the agent's task list and the turn's subagents, where
-//! the Claude account's plan limits stand, and its folder's git repository
+//! the account's plan limits stand, and its folder's git repository
 //! (the branch, the pull request it is on and what changed: committing and
 //! pushing are the agent's to do). A changed file opens as a diff, a modal.
 
@@ -255,8 +255,8 @@ fn window_name(window: &LimitWindow) -> String {
 }
 
 /// How old plan limits last reported at `at` are at `now`, once they are
-/// no longer fresh: news of an account only comes with its replies in this
-/// app, so numbers that have stood a while say since when.
+/// no longer fresh: news of an account comes with its replies and when it
+/// is asked (`plan.rs`), so numbers that have stood a while say since when.
 fn limits_age(at: u64, now: u64) -> Option<String> {
     if at == 0 {
         return Some("Kept from an earlier run".to_owned());
