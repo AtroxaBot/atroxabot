@@ -13,7 +13,7 @@ use crate::editor::{Editor, stars};
 use crate::paint::{Painter, Rect, mix};
 use crate::text::TextLayout;
 use crate::theme;
-use crate::ui::{Ui, edit_key, id, move_line};
+use crate::ui::{Ui, edit_key, edit_secret, id, move_line};
 
 /// Space between a field's border and its text.
 pub const FIELD_PAD: (f32, f32) = (12.0, 10.0);
@@ -118,6 +118,7 @@ impl Fields {
                 }
                 true
             }
+            _ if self.secret == Some(focus) => edit_secret(&mut self.editors[focus], event, mods, cb),
             _ => edit_key(&mut self.editors[focus], event, mods, cb),
         }
     }

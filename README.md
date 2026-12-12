@@ -380,7 +380,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   say "interview me"), a card over the message box shows one question at a time with its options. Click
   or press an option's number to pick it, or type an answer of your own. Enter goes on, and sends once
   every question is answered; Tab moves between questions; Esc dismisses. An answer Codex asks for as a
-  secret shows as stars while you type it, and is neither shown in the conversation nor saved with it.
+  secret shows as stars while you type it, is neither shown in the conversation nor saved with it, and,
+  like an API key in the settings, cannot be copied or cut out of its field.
 - **Subagents.** An agent that delegates shows each subagent as a card in the conversation (what it is
   for, what it is doing, and what it took), and the side panel lists the turn's subagents under the tasks,
   each with how it is doing; above them, on a Claude account, those of earlier turns still at work (a

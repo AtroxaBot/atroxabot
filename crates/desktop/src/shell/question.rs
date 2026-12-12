@@ -14,7 +14,7 @@ use super::widgets::line_field;
 use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::theme;
-use crate::ui::{ButtonStyle, Ui, button, edit_key, icon, id};
+use crate::ui::{ButtonStyle, Ui, button, edit_key, edit_secret, icon, id};
 
 /// The tool whose calls are questions.
 pub(super) const TOOL: &str = "AskUserQuestion";
@@ -219,8 +219,10 @@ impl QuestionForm {
                 self.pick(c.parse::<usize>().unwrap_or(1) - 1);
             }
             _ => {
+                let secret = self.questions.get(self.step).is_some_and(|question| question.secret);
                 if let Some(other) = self.others.get_mut(self.step) {
-                    edit_key(other, event, mods, clipboard);
+                    let edit = if secret { edit_secret } else { edit_key };
+                    edit(other, event, mods, clipboard);
                 }
                 self.typed();
             }
