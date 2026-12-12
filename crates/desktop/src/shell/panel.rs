@@ -1266,17 +1266,7 @@ fn cost_tip(models: &[(String, Tally)], total: f64) -> Tip {
 /// The tooltip of a task: its subject in full, then what the agent wrote of it.
 fn todo_tip(todo: &Todo) -> Tip {
     let detail = todo.detail.trim();
-    let text = if detail.is_empty() {
-        todo.subject.clone()
-    } else {
-        format!(
-            "{}
-
-{detail}",
-            todo.subject
-        )
-    };
-    Tip::text(text)
+    Tip::text(if detail.is_empty() { todo.subject.clone() } else { format!("{}\n\n{detail}", todo.subject) })
 }
 
 #[cfg(test)]
@@ -1288,12 +1278,7 @@ mod tests {
     #[test]
     fn tooltips_say_what_a_row_cuts_short() {
         let todo = Todo { subject: "Fix it".into(), detail: " In the parser ".into(), ..Todo::default() };
-        assert_eq!(
-            todo_tip(&todo).text,
-            "Fix it
-
-In the parser"
-        );
+        assert_eq!(todo_tip(&todo).text, "Fix it\n\nIn the parser");
         assert_eq!(todo_tip(&Todo { subject: "Fix it".into(), ..Todo::default() }).text, "Fix it");
     }
 

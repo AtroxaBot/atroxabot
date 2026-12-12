@@ -594,25 +594,21 @@ impl Shell {
             let codex = self.codex.get(&connection.id).filter(|_| connection.kind == ConnectionKind::Codex);
             let acp = self.acp.get(&connection.id).filter(|_| connection.kind.is_acp());
             let tool = connection.kind.label();
-            let note = match (connection.kind, self.claude.get(&connection.id), self.models.get(&connection.id)) {
-                _ if matches!(codex, Some(CodexAccount::Missing)) => "Codex is not installed".to_owned(),
-                _ if matches!(acp, Some(AcpAccount::Missing)) => format!("{tool} is not installed"),
-                _ if matches!(acp, Some(AcpAccount::Ready(info)) if !info.signed_in) => {
-                    format!("{tool} is not signed in")
-                }
-                _ if matches!(acp, Some(AcpAccount::Failed(_))) => {
-                    let why = if let Some(AcpAccount::Failed(why)) = acp { why.as_str() } else { "" };
+            let note = match (codex, acp) {
+                (Some(CodexAccount::Missing), _) => "Codex is not installed".to_owned(),
+                (_, Some(AcpAccount::Missing)) => format!("{tool} is not installed"),
+                (_, Some(AcpAccount::Ready(info))) if !info.signed_in => format!("{tool} is not signed in"),
+                (Some(CodexAccount::Failed(why)), _) | (_, Some(AcpAccount::Failed(why))) => {
                     format!("The models could not be listed: {why}")
                 }
-                _ if matches!(codex, Some(CodexAccount::Failed(_))) => {
-                    let why = if let Some(CodexAccount::Failed(why)) = codex { why.as_str() } else { "" };
-                    format!("The models could not be listed: {why}")
-                }
-                (ConnectionKind::ClaudeAgent, Some(Account::Missing), _) => "Claude Code is not installed".to_owned(),
-                (ConnectionKind::ClaudeAgent, Some(Account::Failed(why)), _) | (_, _, Some(Models::Failed(why))) => {
-                    format!("The models could not be listed: {why}")
-                }
-                _ => "Loading the models…".to_owned(),
+                _ => match (connection.kind, self.claude.get(&connection.id), self.models.get(&connection.id)) {
+                    (ConnectionKind::ClaudeAgent, Some(Account::Missing), _) => {
+                        "Claude Code is not installed".to_owned()
+                    }
+                    (ConnectionKind::ClaudeAgent, Some(Account::Failed(why)), _)
+                    | (_, _, Some(Models::Failed(why))) => format!("The models could not be listed: {why}"),
+                    _ => "Loading the models…".to_owned(),
+                },
             };
             items.push(Item { label: note, inert: true, ..Item::default() });
         }
