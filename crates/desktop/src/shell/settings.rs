@@ -101,6 +101,19 @@ fn add_voice(voice: &mut VoiceSettings, index: usize, key: String) {
     }
 }
 
+/// Forgets the key of the voice provider at `index` of [`VOICE_PROVIDERS`]. Calls go on with the other one
+/// where that has a key: the page says so, and a call must not ask for the key that was just deleted.
+fn remove_voice(voice: &mut VoiceSettings, index: usize) {
+    let (gone, left, other) = match index {
+        0 => (&mut voice.fish_key, &voice.elevenlabs_key, 1),
+        _ => (&mut voice.elevenlabs_key, &voice.fish_key, 0),
+    };
+    *gone = None;
+    if left.is_some() {
+        VOICE_PROVIDERS[other].0.clone_into(&mut voice.provider);
+    }
+}
+
 /// What the settings say under the accounts: the one thing no control says.
 const ACCOUNTS_NOTE: &str = "An account runs the tool you installed, as it is, on your own plan. Signing in opens \
                              it in a terminal: AtroxaBot never sees your credentials.";
@@ -914,10 +927,7 @@ impl Settings {
             let default = index == in_use || only;
             row(p, rect, (icon::AUDIO, None), name, if default { "Used for calls" } else { "Key saved" }, 170.0);
             if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::TRASH, true) {
-                match index {
-                    0 => shell.config.voice.fish_key = None,
-                    _ => shell.config.voice.elevenlabs_key = None,
-                }
+                remove_voice(&mut shell.config.voice, index);
                 changed = true;
             }
             if !default
@@ -1238,5 +1248,22 @@ mod tests {
         add_voice(&mut voice, 0, "fish".into());
         assert_eq!(voice.fish_key.as_deref(), Some("fish"));
         assert_eq!(voice.provider, "elevenlabs", "another one added waits for \"Use for calls\"");
+    }
+
+    #[test]
+    fn calls_go_on_with_the_voice_provider_that_is_left() {
+        let mut voice = VoiceSettings::default();
+        add_voice(&mut voice, 0, "fish".into());
+        add_voice(&mut voice, 1, "eleven".into());
+        // The one not in use goes: nothing changes for calls.
+        remove_voice(&mut voice, 1);
+        assert_eq!((voice.provider.as_str(), voice.elevenlabs_key.as_deref()), ("fish", None));
+        // The one in use goes: the other, which the page then shows as used, is the one a call asks for.
+        add_voice(&mut voice, 1, "eleven".into());
+        remove_voice(&mut voice, 0);
+        assert_eq!((voice.provider.as_str(), voice.fish_key.as_deref()), ("elevenlabs", None));
+        // The last one goes: what was in use stays the choice for when its key is added again.
+        remove_voice(&mut voice, 1);
+        assert_eq!((voice.provider.as_str(), voice.elevenlabs_key.as_deref()), ("elevenlabs", None));
     }
 }
