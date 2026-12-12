@@ -166,10 +166,6 @@ impl Client {
     /// # Errors
     /// Network failure or a non-success response.
     pub fn models(&self) -> Result<Vec<Model>> {
-        #[derive(Deserialize)]
-        struct Body {
-            data: Vec<Value>,
-        }
         // ponytail: Cloudflare lists no models (`GET /ai/v1/models` is a 405),
         // so their names are typed; read its list once cloudflare/ai#549 adds one.
         if self.cloudflare {
@@ -178,11 +174,10 @@ impl Client {
         if self.anthropic {
             let request = self.agent.get(format!("{}/models?limit=1000", self.base));
             let response = self.authorize(request.header("anthropic-version", ANTHROPIC_VERSION)).call()?;
-            return crate::messages::models(response);
+            return Ok(crate::messages::models(&listing(response)?));
         }
         let response = self.authorize(self.agent.get(format!("{}/models", self.base))).call()?;
-        let body: Body = read_json(response)?;
-        Ok(body.data.iter().filter_map(listed_model).collect())
+        Ok(listing(response)?.iter().filter_map(listed_model).collect())
     }
 
     /// Whether replies from `model` use Messages: every model on Anthropic
@@ -257,11 +252,15 @@ fn listed_model(entry: &Value) -> Option<Model> {
     Some(model)
 }
 
-/// Decodes a JSON body after checking the status code.
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(response: Response<ureq::Body>) -> Result<T> {
+/// The entries (`data`) of a `/models` answer, after checking the status code.
+fn listing(response: Response<ureq::Body>) -> Result<Vec<Value>> {
+    #[derive(Deserialize)]
+    struct Body {
+        data: Vec<Value>,
+    }
     let mut response = check_status(response)?;
     let text = response.body_mut().read_to_string()?;
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str::<Body>(&text)?.data)
 }
 
 /// Turns non-2xx responses into [`Error::Api`], extracting the server's

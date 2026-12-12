@@ -6,7 +6,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Model};
@@ -72,15 +71,11 @@ pub(crate) fn stream(
     Ok(done)
 }
 
-/// Claude's models, from `GET /v1/models`. Efforts are offered only for those
-/// that think adaptively, the one way [`body`] asks for thinking.
-pub(crate) fn models(response: ureq::http::Response<ureq::Body>) -> Result<Vec<Model>> {
-    #[derive(Deserialize)]
-    struct Body {
-        data: Vec<Value>,
-    }
-    let body: Body = crate::client::read_json(response)?;
-    let models = body.data.iter().filter_map(|entry| {
+/// Claude's models, from the `entries` of `GET /v1/models`. Efforts are
+/// offered only for those that think adaptively, the one way [`body`] asks
+/// for thinking.
+pub(crate) fn models(entries: &[Value]) -> Vec<Model> {
+    let models = entries.iter().filter_map(|entry| {
         let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let supported = |path: &str| entry.pointer(path).and_then(Value::as_bool) == Some(true);
         let reasoning_levels = if supported("/capabilities/thinking/types/adaptive/supported") {
@@ -108,7 +103,7 @@ pub(crate) fn models(response: ureq::http::Response<ureq::Body>) -> Result<Vec<M
         };
         (!model.id.is_empty()).then_some(model)
     });
-    Ok(models.collect())
+    models.collect()
 }
 
 /// USD per million input, output and cache-read tokens of the Claude model
