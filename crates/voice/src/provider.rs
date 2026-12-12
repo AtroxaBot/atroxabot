@@ -1,4 +1,4 @@
-//! The Fish Audio and ElevenLabs HTTP APIs: voices, speech-to-text and streaming text-to-speech.
+//! The Fish Audio and ElevenLabs HTTP APIs: speech-to-text and streaming text-to-speech.
 //!
 //! Requests are built and responses parsed by pure functions, so both are tested without a network.
 
@@ -26,42 +26,11 @@ const ELEVENLABS_DEFAULT_VOICE: &str = "JBFqnCBsd6RMkjVDRZzb";
 const MIN_TRANSCRIBE_SAMPLES: usize = turn::RATE as usize / 10;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 
-/// A voice to speak with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Voice {
-    /// What goes into [`VoiceConfig::voice_id`].
-    pub id: String,
-    /// The voice's name.
-    pub name: String,
-    /// The provider's description of it; may be empty.
-    pub description: String,
-}
-
-/// One HTTP request: a POST when it has a body, a GET otherwise.
+/// One HTTP POST.
 pub(crate) struct Request {
     pub(crate) url: String,
     pub(crate) headers: Vec<(&'static str, String)>,
-    pub(crate) body: Option<Vec<u8>>,
-}
-
-/// The voices to choose from: the account's own first, then (Fish Audio) the most popular public ones.
-///
-/// One bounded page per list, so at most 150 voices.
-///
-/// # Errors
-/// When the key is missing, the provider cannot be reached or it answers with an error.
-pub fn voices(config: &VoiceConfig) -> Result<Vec<Voice>, Error> {
-    require_key(config)?;
-    let mut all: Vec<Voice> = Vec::new();
-    for request in voices_requests(config) {
-        let body = read_text(config.provider, send(config, &request)?)?;
-        for voice in parse_voices(config.provider, &body)? {
-            if !all.iter().any(|known| known.id == voice.id) {
-                all.push(voice);
-            }
-        }
-    }
-    Ok(all)
+    pub(crate) body: Vec<u8>,
 }
 
 /// Transcribes 16 kHz mono audio; blocks until the provider answers. Silence gives an empty string.
@@ -184,16 +153,6 @@ fn encode_path_segment(segment: &str) -> String {
     out
 }
 
-pub(crate) fn voices_requests(config: &VoiceConfig) -> Vec<Request> {
-    let get = |url: String| Request { url, headers: vec![auth(config)], body: None };
-    match config.provider {
-        Provider::Fish => {
-            vec![get(format!("{FISH}/model?self=true&page_size=100")), get(format!("{FISH}/model?page_size=50"))]
-        }
-        Provider::ElevenLabs => vec![get(format!("{ELEVENLABS}/v2/voices?page_size=100"))],
-    }
-}
-
 pub(crate) fn tts_request(config: &VoiceConfig, text: &str) -> Request {
     let model = or_default(&config.tts_model, config.provider.default_tts_model());
     let mut headers = vec![auth(config), ("Content-Type", "application/json".to_owned())];
@@ -223,7 +182,7 @@ pub(crate) fn tts_request(config: &VoiceConfig, text: &str) -> Request {
             format!("{ELEVENLABS}/v1/text-to-speech/{voice}/stream?output_format=pcm_{PLAYBACK_RATE}")
         }
     };
-    Request { url, headers, body: Some(Value::Object(body).to_string().into_bytes()) }
+    Request { url, headers, body: Value::Object(body).to_string().into_bytes() }
 }
 
 pub(crate) fn stt_request(config: &VoiceConfig, pcm: &[i16]) -> Request {
@@ -252,7 +211,7 @@ pub(crate) fn stt_request(config: &VoiceConfig, pcm: &[i16]) -> Request {
         }
     };
     headers.push(("Content-Type", content_type));
-    Request { url, headers, body: Some(body) }
+    Request { url, headers, body }
 }
 
 /// A `multipart/form-data` body with text fields and one file (`(field, file name, content type)`).
@@ -290,27 +249,6 @@ pub(crate) fn multipart(fields: &[(&str, &str)], file: (&str, &str, &str), data:
 
 fn parse_json(provider: Provider, body: &str) -> Result<Value, Error> {
     serde_json::from_str(body).map_err(|error| Error::Response { provider, message: error.to_string() })
-}
-
-pub(crate) fn parse_voices(provider: Provider, body: &str) -> Result<Vec<Voice>, Error> {
-    let json = parse_json(provider, body)?;
-    let (list, id, name) = match provider {
-        Provider::Fish => ("items", "_id", "title"),
-        Provider::ElevenLabs => ("voices", "voice_id", "name"),
-    };
-    let entries = json
-        .get(list)
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::Response { provider, message: format!("no \"{list}\" list") })?;
-    let text = |entry: &Value, key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let voices = entries.iter().filter_map(|entry| {
-        // Fish Audio also lists voice-conversion models and ones that are still training.
-        let usable = entry.get("type").and_then(Value::as_str).is_none_or(|kind| kind == "tts")
-            && entry.get("state").and_then(Value::as_str).is_none_or(|state| state == "trained");
-        let voice = Voice { id: text(entry, id), name: text(entry, name), description: text(entry, "description") };
-        (usable && !voice.id.is_empty()).then_some(voice)
-    });
-    Ok(voices.collect())
 }
 
 pub(crate) fn parse_transcript(provider: Provider, body: &str) -> Result<String, Error> {
@@ -374,19 +312,11 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
 
 fn send(config: &VoiceConfig, request: &Request) -> Result<ureq::http::Response<ureq::Body>, Error> {
     let provider = config.provider;
-    let result = if let Some(body) = &request.body {
-        let mut builder = AGENT.post(&request.url);
-        for (name, value) in &request.headers {
-            builder = builder.header(*name, value);
-        }
-        builder.send(body.as_slice())
-    } else {
-        let mut builder = AGENT.get(&request.url);
-        for (name, value) in &request.headers {
-            builder = builder.header(*name, value);
-        }
-        builder.call()
-    };
+    let mut builder = AGENT.post(&request.url);
+    for (name, value) in &request.headers {
+        builder = builder.header(*name, value);
+    }
+    let result = builder.send(request.body.as_slice());
     let response = result.map_err(|error| Error::Http { provider, message: error.to_string() })?;
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
@@ -428,11 +358,11 @@ mod tests {
     }
 
     fn json_body(request: &Request) -> Value {
-        serde_json::from_slice(request.body.as_deref().unwrap()).unwrap()
+        serde_json::from_slice(&request.body).unwrap()
     }
 
     fn text_body(request: &Request) -> String {
-        String::from_utf8_lossy(request.body.as_deref().unwrap()).into_owned()
+        String::from_utf8_lossy(&request.body).into_owned()
     }
 
     #[test]
@@ -516,7 +446,7 @@ mod tests {
         assert!(body.contains("name=\"audio\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF"));
         assert!(!body.contains("name=\"language\""));
         let wav = encode_wav(&[1, 2, 3], 16_000);
-        assert!(request.body.as_deref().unwrap().windows(wav.len()).any(|window| window == wav));
+        assert!(request.body.windows(wav.len()).any(|window| window == wav));
     }
 
     #[test]
@@ -534,7 +464,7 @@ mod tests {
         assert_eq!(request.url, "https://api.elevenlabs.io/v1/speech-to-text");
         assert_eq!(header(&request, "xi-api-key"), Some(KEY));
         assert_eq!(header(&request, "model"), None);
-        let body = request.body.as_deref().unwrap();
+        let body = &request.body;
         let text = text_body(&request);
         assert!(text.contains("name=\"model_id\"\r\n\r\nscribe_v2\r\n"));
         assert!(text.contains("name=\"file_format\"\r\n\r\npcm_s16le_16\r\n"));
@@ -543,21 +473,6 @@ mod tests {
         assert!(text.contains("name=\"file\"; filename=\"audio.pcm\"\r\nContent-Type: application/octet-stream\r\n"));
         let tail = b"\r\n\r\n\x02\x01\xFE\xFF\r\n--atroxabot-voice-boundary--\r\n";
         assert!(body.ends_with(tail));
-    }
-
-    #[test]
-    fn voices_requests_stay_on_the_provider_host() {
-        let fish = voices_requests(&config(Provider::Fish));
-        let urls: Vec<&str> = fish.iter().map(|request| request.url.as_str()).collect();
-        assert_eq!(
-            urls,
-            ["https://api.fish.audio/model?self=true&page_size=100", "https://api.fish.audio/model?page_size=50"]
-        );
-        assert!(fish.iter().all(|request| header(request, "Authorization").is_some() && request.body.is_none()));
-        let elevenlabs = voices_requests(&config(Provider::ElevenLabs));
-        assert_eq!(elevenlabs.len(), 1);
-        assert_eq!(elevenlabs[0].url, "https://api.elevenlabs.io/v2/voices?page_size=100");
-        assert_eq!(header(&elevenlabs[0], "xi-api-key"), Some(KEY));
     }
 
     #[test]
@@ -579,43 +494,8 @@ mod tests {
     }
 
     #[test]
-    fn fish_voices_are_parsed_and_filtered() {
-        let body = r#"{"total": 4, "items": [
-            {"_id": "a1", "type": "tts", "title": "Ann", "description": "Warm", "state": "trained"},
-            {"_id": "b2", "type": "svc", "title": "Singer", "state": "trained"},
-            {"_id": "c3", "type": "tts", "title": "Busy", "state": "training"},
-            {"_id": "d4", "title": "Bare"}
-        ]}"#;
-        let voices = parse_voices(Provider::Fish, body).unwrap();
-        assert_eq!(
-            voices,
-            [
-                Voice { id: "a1".into(), name: "Ann".into(), description: "Warm".into() },
-                Voice { id: "d4".into(), name: "Bare".into(), description: String::new() },
-            ]
-        );
-    }
-
-    #[test]
-    fn elevenlabs_voices_are_parsed() {
-        let body = r#"{"voices": [
-            {"voice_id": "v1", "name": "George", "description": "Warm storyteller", "category": "premade"},
-            {"voice_id": "v2", "name": "Clone", "description": null}
-        ], "has_more": false, "total_count": 2, "next_page_token": null}"#;
-        let voices = parse_voices(Provider::ElevenLabs, body).unwrap();
-        assert_eq!(
-            voices,
-            [
-                Voice { id: "v1".into(), name: "George".into(), description: "Warm storyteller".into() },
-                Voice { id: "v2".into(), name: "Clone".into(), description: String::new() },
-            ]
-        );
-    }
-
-    #[test]
     fn unexpected_answers_are_errors() {
-        assert!(matches!(parse_voices(Provider::Fish, "<html>"), Err(Error::Response { .. })));
-        assert!(matches!(parse_voices(Provider::ElevenLabs, r#"{"items": []}"#), Err(Error::Response { .. })));
+        assert!(matches!(parse_transcript(Provider::Fish, "<html>"), Err(Error::Response { .. })));
         assert!(matches!(parse_transcript(Provider::Fish, r#"{"duration": 1}"#), Err(Error::Response { .. })));
     }
 
@@ -657,22 +537,18 @@ mod tests {
     #[test]
     fn calls_without_a_key_fail_before_any_request() {
         let config = VoiceConfig::default();
-        assert!(matches!(voices(&config), Err(Error::MissingKey(Provider::Fish))));
-        assert!(matches!(transcribe(&config, &vec![0; 16_000]), Err(Error::MissingKey(_))));
+        assert!(matches!(transcribe(&config, &vec![0; 16_000]), Err(Error::MissingKey(Provider::Fish))));
         let cancel = AtomicBool::new(false);
         assert!(matches!(synthesize(&config, "Hi", &cancel, &mut |_| {}), Err(Error::MissingKey(_))));
     }
 
-    /// Lists voices, speaks a sentence and transcribes it again. Skips (passes) without the key.
+    /// Speaks a sentence and transcribes it again. Skips (passes) without the key.
     fn live_round_trip(provider: Provider, key_variable: &str) {
         let Ok(api_key) = std::env::var(key_variable) else {
             eprintln!("{key_variable} is not set: skipped");
             return;
         };
         let config = VoiceConfig { provider, api_key, language: "en".into(), ..VoiceConfig::default() };
-        let listed = voices(&config).unwrap();
-        assert!(!listed.is_empty());
-
         let mut speech = Vec::new();
         let cancel = AtomicBool::new(false);
         synthesize(&config, "The quick brown fox jumps over the lazy dog.", &cancel, &mut |pcm| {
@@ -695,11 +571,8 @@ mod tests {
             let config =
                 VoiceConfig { provider, api_key: "atroxabot-voice-test-not-a-key".into(), ..Default::default() };
             let cancel = AtomicBool::new(false);
-            let results = [
-                voices(&config).map(drop),
-                transcribe(&config, &vec![0; 16_000]).map(drop),
-                synthesize(&config, "Hello.", &cancel, &mut |_| {}),
-            ];
+            let results =
+                [transcribe(&config, &vec![0; 16_000]).map(drop), synthesize(&config, "Hello.", &cancel, &mut |_| {})];
             for result in results {
                 let Err(Error::Api { status, message, .. }) = result else { panic!("{provider:?}: {result:?}") };
                 assert!(status == 401 || status == 402 || status == 403, "{provider:?}: {status} {message}");

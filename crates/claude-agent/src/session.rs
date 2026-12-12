@@ -12,10 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::{build_args, command};
 use crate::parse::{Parsed, answer, is_refusal, parse_line};
-use crate::{
-    ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PermissionMode, PlanUsage, find_cli,
-    initialize_request,
-};
+use crate::{ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PlanUsage, find_cli, initialize_request};
 
 /// Longest line accepted from the binary; a longer one is dropped and reported.
 const MAX_LINE: usize = 8 * 1024 * 1024;
@@ -245,14 +242,6 @@ impl Session {
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
     pub fn stop_task(&self, task_id: &str) -> Result<(), Error> {
         self.request(&json!({"subtype": "stop_task", "task_id": task_id}))
-    }
-
-    /// Changes the permission mode. A refusal arrives as an [`Event::Error`].
-    ///
-    /// # Errors
-    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), Error> {
-        self.request(&json!({"subtype": "set_permission_mode", "mode": mode.as_str()}))
     }
 
     /// Asks how the session's MCP servers are doing; the answer arrives as an [`Event::McpStatus`]. Servers

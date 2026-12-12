@@ -15,9 +15,7 @@ use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::error::{Error, Result};
-use crate::responses::{
-    Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, ToolChoice, Usage, read_events,
-};
+use crate::responses::{Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events};
 
 /// Most tool calls one reply may make; a hostile stream can't grow past it.
 const MAX_CALLS: usize = 64;
@@ -107,13 +105,6 @@ fn body(request: &ResponseRequest<'_>) -> Value {
             .map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.parameters, "strict": false }))
             .collect();
         body["tools"] = tools.into();
-    }
-    if let Some(choice) = request.tool_choice {
-        body["tool_choice"] = match choice {
-            ToolChoice::None => "none".into(),
-            ToolChoice::Required => "required".into(),
-            ToolChoice::Function(name) => json!({ "type": "function", "name": name }),
-        };
     }
     if reasons(request.model) {
         let mut reasoning = json!({ "summary": "auto" });
@@ -322,7 +313,6 @@ mod tests {
             reasoning: Some("high"),
             input: &input,
             tools: &tools,
-            tool_choice: None,
             web: false,
             cache_key: Some("s1"),
         };

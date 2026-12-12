@@ -57,13 +57,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns `true` when the server rejected the API key (a `401`), so the
-    /// user has to enter it again.
-    #[must_use]
-    pub fn is_unauthorized(&self) -> bool {
-        matches!(self, Self::Api { status: 401, .. })
-    }
-
     /// The machine-readable API error code, if any.
     #[must_use]
     pub fn code(&self) -> Option<&str> {
@@ -263,17 +256,6 @@ mod tests {
         );
         assert!(
             api(503).is_retryable() && api(429).is_retryable() && !api(402).is_retryable() && !api(401).is_retryable()
-        );
-        let coded = |status, code: &str| Error::Api {
-            status,
-            code: Some(code.into()),
-            message: String::new(),
-            retry_after: None,
-        };
-        assert!(
-            api(401).is_unauthorized()
-                && !api(403).is_unauthorized()
-                && !coded(402, "insufficient_balance").is_unauthorized()
         );
         let said =
             |status, message: &str| Error::Api { status, code: None, message: message.into(), retry_after: None };

@@ -11,9 +11,7 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, Model};
 use crate::error::{Error, Result};
-use crate::responses::{
-    Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, ToolChoice, Usage, read_events,
-};
+use crate::responses::{Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events};
 
 /// Output cap sent with every request: the smallest any served Claude model allows.
 const MAX_TOKENS: u64 = 64_000;
@@ -237,11 +235,6 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
     }
     if !tools.is_empty() {
         body["tools"] = tools.into();
-        // Current Claude models refuse to be made to call a tool, and so does
-        // any model while it thinks: the prompt asks for the tools instead.
-        if let Some(choice) = request.tool_choice {
-            body["tool_choice"] = json!({ "type": if choice == ToolChoice::None { "none" } else { "auto" } });
-        }
     }
     if let Some(effort) = request.reasoning.filter(|effort| EFFORTS.contains(effort)) {
         body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
@@ -484,7 +477,6 @@ mod tests {
             reasoning: Some("high"),
             input: &input,
             tools: &tools,
-            tool_choice: Some(ToolChoice::Function("speak")),
             web: false,
             cache_key: None,
         };
@@ -502,15 +494,13 @@ mod tests {
         assert_eq!((answers[0].get("is_error"), &answers[1]["is_error"]), (None, &json!(true)));
         assert!(body.get("context_management").is_none(), "betas only go to Anthropic itself");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(body["tool_choice"], json!({ "type": "auto" }), "never forced");
         assert_eq!(body["tools"][0]["input_schema"], schema);
         assert_eq!(body["output_config"]["effort"], "high");
         assert_eq!(body["thinking"]["display"], "summarized");
 
-        let plain =
-            ResponseRequest { reasoning: Some("none"), tools: &[], tool_choice: Some(ToolChoice::None), ..request };
+        let plain = ResponseRequest { reasoning: Some("none"), tools: &[], ..request };
         let plain = super::body(&plain, false, false);
-        assert!(plain.get("thinking").is_none() && plain.get("tool_choice").is_none(), "not Claude's");
+        assert!(plain.get("thinking").is_none(), "not Claude's");
 
         // A reply replayed as it arrived is its own turn, and Anthropic gets the betas.
         let thinking = json!({ "type": "thinking", "thinking": "Hm.", "signature": "sig" });

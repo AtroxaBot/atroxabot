@@ -212,8 +212,6 @@ pub enum StreamEvent {
         /// Its arguments as JSON text.
         input: String,
     },
-    /// What a failed response was billed for; sent just before the error.
-    Charged(Usage),
     /// The response finished, possibly cut short (see [`Completion::incomplete`]).
     Completed(Completion),
 }
@@ -255,8 +253,6 @@ pub struct ResponseRequest<'a> {
     pub input: &'a [InputItem],
     /// Functions the model may call; empty for plain chat.
     pub tools: &'a [ToolSpec<'a>],
-    /// Whether and which tools the model must call; `None` lets it decide.
-    pub tool_choice: Option<ToolChoice<'a>>,
     /// Let Claude search and read the web with Anthropic's server tools.
     /// Ignored by Chat Completions.
     pub web: bool,
@@ -264,17 +260,6 @@ pub struct ResponseRequest<'a> {
     /// session's id): OpenRouter's `session_id`, OpenAI's
     /// `prompt_cache_key`. Anthropic needs none.
     pub cache_key: Option<&'a str>,
-}
-
-/// What a response must do with its tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolChoice<'a> {
-    /// Call none of them.
-    None,
-    /// Call at least one of them.
-    Required,
-    /// Call this one.
-    Function(&'a str),
 }
 
 impl Client {

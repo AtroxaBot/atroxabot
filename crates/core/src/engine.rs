@@ -1154,7 +1154,6 @@ impl ApiEngine {
                 reasoning: self.effort.as_deref(),
                 input: &input,
                 tools: specs,
-                tool_choice: None,
                 web: self.web,
                 cache_key: Some(&key),
             };
@@ -1185,10 +1184,7 @@ impl ApiEngine {
                     );
                 }
                 StreamEvent::Completed(done) => completion = Some(done),
-                StreamEvent::Ping
-                | StreamEvent::ToolCallStarted { .. }
-                | StreamEvent::ToolCallDelta { .. }
-                | StreamEvent::Charged(_) => {}
+                StreamEvent::Ping | StreamEvent::ToolCallStarted { .. } | StreamEvent::ToolCallDelta { .. } => {}
             });
             let error = match (result, completion) {
                 (Ok(true), Some(completion)) => return Ok(Some(completion)),
@@ -1400,7 +1396,6 @@ impl ApiEngine {
             reasoning: None,
             input: &input,
             tools: &[],
-            tool_choice: None,
             web: false,
             cache_key: None,
         };

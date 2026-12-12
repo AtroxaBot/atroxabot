@@ -4,8 +4,8 @@
 //! sentence segmentation → streaming text-to-speech → speakers, with barge-in. Fish Audio and ElevenLabs are
 //! both supported for speech-to-text and text-to-speech.
 //!
-//! Everything is blocking I/O on std threads. [`Call`] runs a whole call; [`voices`], [`transcribe`] and
-//! [`synthesize`] are the provider calls it is built from.
+//! Everything is blocking I/O on std threads. [`Call`] runs a whole call; [`transcribe`] and [`synthesize`]
+//! are the provider calls it is built from.
 //!
 //! There is no echo cancellation: with loudspeakers the agent's own voice can reach the microphone and count
 //! as a barge-in. Use a headset, raise [`CallOptions::barge_in_rms`] or turn [`CallOptions::barge_in`] off.
@@ -22,7 +22,7 @@ use std::fmt;
 
 pub use audio::{Device, input_devices, output_devices};
 pub use call::{Call, CallEvent, CallOptions, CallState};
-pub use provider::{PLAYBACK_RATE, Voice, synthesize, transcribe, voices};
+pub use provider::{PLAYBACK_RATE, synthesize, transcribe};
 
 /// A speech provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

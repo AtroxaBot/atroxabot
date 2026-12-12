@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{Client, parse_error_body};
 use crate::error::{Error, Result};
-use crate::responses::{Completion, InputItem, ResponseRequest, StreamEvent, ToolCall, ToolChoice, Usage, read_events};
+use crate::responses::{Completion, InputItem, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
 
 /// Most tool calls one reply may make; a hostile stream can't grow past it.
 const MAX_CALLS: usize = 64;
@@ -119,13 +119,6 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
             .map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.parameters } }))
             .collect();
         body["tools"] = tools.into();
-    }
-    if let Some(choice) = request.tool_choice {
-        body["tool_choice"] = match choice {
-            ToolChoice::None => "none".into(),
-            ToolChoice::Required => "required".into(),
-            ToolChoice::Function(name) => json!({ "type": "function", "function": { "name": name } }),
-        };
     }
     if let Some(effort) = request.reasoning {
         if dialect.openrouter {
@@ -366,7 +359,6 @@ mod tests {
             reasoning: Some("high"),
             input,
             tools,
-            tool_choice: None,
             web: false,
             cache_key: Some("session-1"),
         }
@@ -388,9 +380,7 @@ mod tests {
         ];
         let schema = json!({ "type": "object" });
         let tools = [ToolSpec { name: "speak", description: "d", parameters: &schema }];
-        let mut request = request(&input, &tools, "m");
-        request.tool_choice = Some(ToolChoice::Function("speak"));
-        let body = body(&request, Dialect::default());
+        let body = body(&request(&input, &tools, "m"), Dialect::default());
         let messages = body["messages"].as_array().unwrap();
         let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "assistant"]);
@@ -399,7 +389,6 @@ mod tests {
         assert_eq!(messages[3]["tool_call_id"], "a");
         assert!(messages[5]["content"].is_null());
         assert_eq!(body["tools"][0]["function"]["name"], "speak");
-        assert_eq!(body["tool_choice"], json!({ "type": "function", "function": { "name": "speak" } }));
         assert_eq!(body["reasoning_effort"], "high");
         assert!(
             body.get("reasoning").is_none() && body.get("cache_control").is_none() && body.get("session_id").is_none(),
