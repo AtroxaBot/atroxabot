@@ -378,10 +378,8 @@ fn batch_ssh(repository: &Path) -> Option<String> {
     if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
         return None;
     }
-    let own = crate::git::git(repository, &["config", "--get", "core.sshCommand"])
-        .ok()
-        .map(|said| String::from_utf8_lossy(&said).trim().to_owned())
-        .filter(|command| !command.is_empty());
+    let own =
+        crate::git::out(repository, &["config", "--get", "core.sshCommand"]).filter(|command| !command.is_empty());
     batch_mode(own.as_deref().unwrap_or("ssh"))
 }
 

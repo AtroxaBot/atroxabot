@@ -605,24 +605,26 @@ fn copy_tree(from: &Path, to: &Path, budget: &mut Budget) -> Result<(), String> 
     Ok(())
 }
 
-/// Deletes a folder and everything in it, read-only files too (Git makes its objects read-only).
-pub(crate) fn remove_tree(dir: &Path) -> Result<(), String> {
-    fn writable(dir: &Path) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                writable(&entry.path());
-            } else if let Ok(meta) = entry.metadata() {
-                let mut permissions = meta.permissions();
-                if permissions.readonly() {
-                    #[expect(clippy::permissions_set_readonly_false, reason = "only to delete the file")]
-                    permissions.set_readonly(false);
-                    let _ = fs::set_permissions(entry.path(), permissions);
-                }
+/// Makes the read-only files below `dir` writable, for deleting them. Links are not followed.
+pub(crate) fn writable(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            writable(&entry.path());
+        } else if let Ok(meta) = entry.metadata() {
+            let mut permissions = meta.permissions();
+            if permissions.readonly() {
+                #[expect(clippy::permissions_set_readonly_false, reason = "only to delete the file")]
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(entry.path(), permissions);
             }
         }
     }
+}
+
+/// Deletes a folder and everything in it, read-only files too (Git makes its objects read-only).
+pub(crate) fn remove_tree(dir: &Path) -> Result<(), String> {
     if fs::remove_dir_all(dir).is_ok() || !dir.exists() {
         return Ok(());
     }

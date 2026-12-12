@@ -877,6 +877,13 @@ pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The id of the session whose JSON file is at `path`; `None` for any other
+/// file: a session is its JSON file, and its log is read with it.
+fn id_of(path: &Path) -> Option<&str> {
+    let json = path.extension().is_some_and(|ext| ext == "json");
+    path.file_stem().and_then(|s| s.to_str()).filter(|id| json && valid_id(id))
+}
+
 /// On-disk shape of [`INDEX_FILE`].
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1109,12 +1116,7 @@ impl SessionStore {
         for entry in entries.into_iter().flatten() {
             let entry = entry?;
             let path = entry.path();
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|id| valid_id(id)) else {
-                continue;
-            };
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
+            let Some(id) = id_of(&path) else { continue };
             on_disk.insert(id.to_owned());
             let known = index.iter().position(|s| s.id == id);
             let modified = entry.metadata().and_then(|m| m.modified()).ok();
@@ -1323,11 +1325,7 @@ impl SessionStore {
     #[must_use]
     pub fn all(&self) -> Vec<Session> {
         let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
-        let ids = entries.flatten().filter_map(|entry| {
-            let path = entry.path();
-            let json = path.extension().is_some_and(|ext| ext == "json");
-            path.file_stem().and_then(|s| s.to_str()).filter(|id| json && valid_id(id)).map(str::to_owned)
-        });
+        let ids = entries.flatten().filter_map(|entry| id_of(&entry.path()).map(str::to_owned));
         // Unreadable files are skipped; `list` reports them.
         ids.filter_map(|id| self.load(&id).ok()).collect()
     }
@@ -1351,13 +1349,7 @@ impl SessionStore {
         }
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|id| valid_id(id)) else {
-                continue;
-            };
-            // A session is its JSON file; its log is read with it.
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
+            let Some(id) = id_of(&path) else { continue };
             // Unreadable files are skipped; `list` reports them.
             let Ok(session) = self.load(id) else { continue };
             let found = session.lines().find(|line| line.to_lowercase().contains(&needle));

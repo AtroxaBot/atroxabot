@@ -98,6 +98,11 @@ pub(crate) fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     })
 }
 
+/// What git prints for `args` in `folder`, trimmed; `None` when it fails.
+pub(crate) fn out(folder: &Path, args: &[&str]) -> Option<String> {
+    git(folder, args).ok().map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
 /// The repository `folder` is in, or `None` when it is in none (or git is
 /// not installed).
 #[must_use]
@@ -329,9 +334,7 @@ pub enum PullState {
 /// gives `None` without it, without a remote, or when GitHub has none.
 #[must_use]
 pub fn pull_request(folder: &Path) -> (String, Option<PullRequest>) {
-    let branch = git(folder, &["branch", "--show-current"])
-        .map(|name| String::from_utf8_lossy(&name).trim().to_owned())
-        .unwrap_or_default();
+    let branch = out(folder, &["branch", "--show-current"]).unwrap_or_default();
     // A repository nobody pushes anywhere has no pull requests: `gh` is not even started.
     let remotes = git(folder, &["remote"]).unwrap_or_default();
     if branch.is_empty() || branch.starts_with('-') || remotes.iter().all(u8::is_ascii_whitespace) {

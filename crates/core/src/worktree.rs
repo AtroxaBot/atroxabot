@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, create_private_dir};
-use crate::git::git;
+use crate::git::{git, out};
 use crate::session::{Session, unix_now};
 
 /// What the app's own branches start with.
@@ -273,9 +273,9 @@ fn carry(from: &Path, to: &Path) -> Option<String> {
     })
 }
 
-/// What git prints for `args` in `folder`, trimmed; `None` when it fails.
-fn out(folder: &Path, args: &[&str]) -> Option<String> {
-    git(folder, args).ok().map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+/// The branch checked out in `folder`; `None` when it is on none.
+fn checked_out(folder: &Path) -> Option<String> {
+    out(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"])
 }
 
 /// A path git printed, the way the platform writes it.
@@ -319,6 +319,11 @@ fn folder_part(name: &str) -> String {
     if kept.is_empty() { "repo".to_owned() } else { kept }
 }
 
+/// Whether `name` is a commit of `repo`'s.
+fn resolves(repo: &Path, name: &str) -> bool {
+    !name.is_empty() && git(repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).is_ok()
+}
+
 /// Whether `repo` has a local branch called `branch`.
 fn has_branch(repo: &Path, branch: &str) -> bool {
     git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
@@ -339,9 +344,7 @@ fn create(root: &Path, folder: &Path, id: &str, title: &str) -> Result<(Worktree
         .filter(|start| !start.is_empty())
         .ok_or("This repository has no commit yet: commit something first, then a worktree can be made.")?;
     // The branch it is on; a commit when it is on none.
-    let base = out(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .filter(|base| !base.is_empty())
-        .unwrap_or_else(|| start.clone());
+    let base = checked_out(folder).filter(|base| !base.is_empty()).unwrap_or_else(|| start.clone());
     // Where in the repository the session works: the same place in the worktree.
     let inside = out(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
 
@@ -405,12 +408,9 @@ fn ensure(worktree: &Worktree) -> Result<(Worktree, Option<String>), String> {
         git(repo, &["worktree", "add", "--", &worktree.path, &worktree.branch])?;
     } else {
         // Its work landed and the branch went with it: a new one, from where the old one came.
-        let resolves = |name: &str| {
-            !name.is_empty() && git(repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).is_ok()
-        };
         let from = [worktree.base.as_str(), worktree.start.as_str(), "HEAD"]
             .into_iter()
-            .find(|name| resolves(name))
+            .find(|name| resolves(repo, name))
             .ok_or("The repository has no commit to start the worktree from.")?;
         git(repo, &["worktree", "add", "-b", &worktree.branch, "--", &worktree.path, from])?;
         remember_base(repo, &worktree.branch, &worktree.base);
@@ -424,12 +424,11 @@ fn ensure(worktree: &Worktree) -> Result<(Worktree, Option<String>), String> {
 /// What `tip` is compared with to see whether its work is merged: the
 /// branch it came from and what that tracks, as far as they exist.
 fn targets(repo: &Path, base: &str) -> Vec<String> {
-    let resolves = |name: &str| git(repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).is_ok();
     let mut targets = Vec::new();
-    if !base.is_empty() && resolves(base) {
+    if resolves(repo, base) {
         targets.push(base.to_owned());
         let upstream = format!("{base}@{{upstream}}");
-        if resolves(&upstream) {
+        if resolves(repo, &upstream) {
             targets.push(upstream);
         }
     }
@@ -497,7 +496,7 @@ pub fn state(worktree: &Worktree) -> State {
     }
     let changes = out(path, &["status", "--porcelain", "--untracked-files=normal"])
         .map_or(0, |listing| listing.lines().filter(|line| !line.trim().is_empty()).count());
-    let branch = out(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    let branch = checked_out(path).unwrap_or_default();
     let head = out(path, &["rev-parse", "HEAD"]).unwrap_or_default();
     let (unmerged, merged) = unmerged(path, "HEAD", &targets(path, &worktree.base));
     State {
@@ -519,7 +518,7 @@ fn drop_branch(repo: &Path, branch: &str, base: &str) -> bool {
     }
     let noted = out(repo, &["config", "--get", &format!("branch.{branch}.{BASE_KEY}")]).unwrap_or_default();
     let base = [base, noted.as_str()].into_iter().find(|base| !base.is_empty()).map(str::to_owned);
-    let base = base.or_else(|| out(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])).unwrap_or_default();
+    let base = base.or_else(|| checked_out(repo)).unwrap_or_default();
     // With nothing to compare it with, what it holds cannot be called merged.
     let done = base != branch && unmerged(repo, branch, &targets(repo, &base)).1;
     if !done {
@@ -539,22 +538,7 @@ fn delete_folder(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     // Windows refuses to delete a read-only file: git's own, and what build tools leave.
-    let mut folders = vec![path.to_owned()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                folders.push(entry.path());
-            } else if let Ok(meta) = entry.metadata() {
-                let mut permissions = meta.permissions();
-                if permissions.readonly() {
-                    #[expect(clippy::permissions_set_readonly_false, reason = "the file is deleted right after")]
-                    permissions.set_readonly(false);
-                    let _ = fs::set_permissions(entry.path(), permissions);
-                }
-            }
-        }
-    }
+    crate::skills::writable(path);
     fs::remove_dir_all(path)
 }
 
@@ -727,7 +711,7 @@ fn orphan(folder: &Path) -> Result<Option<String>, Orphan> {
         };
     }
     let repo = repository(folder).map(|repo| repo.display().to_string()).unwrap_or_default();
-    let branch = out(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    let branch = checked_out(folder).unwrap_or_default();
     let worktree = Worktree { repo: repo.clone(), path: path.clone(), branch: branch.clone(), ..Worktree::default() };
     let changes = state(&worktree).changes;
     if changes > 0 || repo.is_empty() {
@@ -778,7 +762,7 @@ fn remove_orphan_in(root: &Path, path: &str) -> Result<(), String> {
     }
     let _gate = gate();
     let repo = if is_worktree(folder) { repository(folder) } else { None };
-    let branch = out(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    let branch = checked_out(folder).unwrap_or_default();
     let worktree = Worktree {
         repo: repo.map(|repo| repo.display().to_string()).unwrap_or_default(),
         path: path.to_owned(),
@@ -991,7 +975,7 @@ mod tests {
             State { exists: true, branch: worktree.branch.clone(), changes: 0, unmerged: 0, landed: false }
         );
         // The user's own checkout is where it was.
-        assert_eq!(out(&repo, &["symbolic-ref", "--short", "HEAD"]).as_deref(), Some("main"));
+        assert_eq!(checked_out(&repo).as_deref(), Some("main"));
 
         // A second message finds it there; the session's own id names it.
         let again = prepare_in(&root, &session).expect("still there");
