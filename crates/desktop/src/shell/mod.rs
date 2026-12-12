@@ -2217,9 +2217,7 @@ impl Shell {
             CallEvent::Problem(text) => self.notify(text),
             CallEvent::Ended(reason) => {
                 self.end_call(actions);
-                if let Some(reason) = reason {
-                    self.notify(format!("The call ended: {reason}"));
-                }
+                self.notify(format!("The call ended: {reason}"));
             }
         }
     }

@@ -101,8 +101,8 @@ pub enum CallEvent {
     BargeIn,
     /// A recoverable problem (one failed transcription/synthesis); the call goes on.
     Problem(String),
-    /// The call ended by itself (device lost); nothing follows.
-    Ended(Option<String>),
+    /// The call ended by itself (device lost), and why; nothing follows.
+    Ended(String),
 }
 
 enum Message {
@@ -483,7 +483,7 @@ impl Engine {
             Message::Problem(problem) => self.emit(CallEvent::Problem(problem)),
             Message::DeviceLost(reason) => {
                 self.shared.stop();
-                self.emit(CallEvent::Ended(Some(reason)));
+                self.emit(CallEvent::Ended(reason));
                 return false;
             }
         }
@@ -871,7 +871,7 @@ mod tests {
     fn a_lost_device_ends_the_call() {
         let mut call = Harness::new();
         assert!(!call.engine.message(Message::DeviceLost("unplugged".into())));
-        assert_eq!(call.events(), [CallEvent::Ended(Some("unplugged".into()))]);
+        assert_eq!(call.events(), [CallEvent::Ended("unplugged".into())]);
         assert!(call.shared.stopped());
         assert!(next_text(&call.shared, 1000).is_none());
         call.shared.say("Too late. ");

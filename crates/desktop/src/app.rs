@@ -1270,7 +1270,7 @@ impl App {
                 match started {
                     Ok(call) => self.call = Some(call),
                     Err(e) => {
-                        let _ = self.proxy.send_event(WorkerEvent::Call(CallEvent::Ended(Some(e.to_string()))));
+                        let _ = self.proxy.send_event(WorkerEvent::Call(CallEvent::Ended(e.to_string())));
                     }
                 }
             }
