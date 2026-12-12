@@ -122,9 +122,8 @@ impl Client {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(120)))
-            // Streams may legitimately idle while a model thinks, and the
-            // caller gives up on silent ones by itself. This only bounds how
-            // long a dead connection can keep its worker thread blocked.
+            // Streams may legitimately idle while a model thinks. This only bounds
+            // how long a dead connection can keep its worker thread blocked.
             .timeout_recv_body(Some(BODY_TIMEOUT))
             .user_agent(concat!("atroxabot/", env!("CARGO_PKG_VERSION")))
             .build()

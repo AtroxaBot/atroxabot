@@ -234,7 +234,7 @@ pub struct ResponseRequest<'a> {
     /// Functions the model may call; empty for plain chat.
     pub tools: &'a [ToolSpec<'a>],
     /// Let Claude search and read the web with Anthropic's server tools.
-    /// Ignored by Chat Completions.
+    /// Only Messages takes it.
     pub web: bool,
     /// What names the conversation to the provider's prompt cache (the
     /// session's id): OpenRouter's `session_id`, OpenAI's

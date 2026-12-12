@@ -905,11 +905,9 @@ fn kept_outputs() -> Option<&'static Path> {
     KEPT.get().and_then(Option::as_deref)
 }
 
-/// Keeps `output` whole in a file of this process's own folder in the
-/// temporary folder, and returns where; the oldest of more than
-/// [`KEPT_OUTPUTS`] goes. The folder is made new and closed to other
-/// users, so nothing in it is anyone else's, and the ones earlier runs of
-/// the app left are removed.
+/// Keeps `output` whole in a file of this process's own folder
+/// ([`kept_dir`]), and returns where; the oldest of more than
+/// [`KEPT_OUTPUTS`] goes.
 fn keep(output: &str) -> Option<PathBuf> {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let dir = kept_dir()?;

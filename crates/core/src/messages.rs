@@ -223,7 +223,7 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
         body["system"] =
             json!([{ "type": "text", "text": request.instructions, "cache_control": { "type": "ephemeral" } }]);
     }
-    // Eager: a long tool input (a file's contents) shows as it is written,
+    // Eager: a long tool input (a file's contents) streams as it is written,
     // not when its call is done. The caller checks the JSON it adds up to.
     let mut tools: Vec<Value> = request
         .tools
