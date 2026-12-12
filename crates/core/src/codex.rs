@@ -466,6 +466,36 @@ fn failure(kind: &str, http_status: Option<u16>, message: &str, details: Option<
     }
 }
 
+/// The end of a turn of `model`, of a binary that says no cost: what the turn used (`turn`), the end of
+/// its reply with what the context holds (`usage`), the model's `window` where one was said, and why the
+/// turn failed if it did.
+pub(crate) fn turn_ended(
+    model: &str,
+    turn: Usage,
+    usage: Usage,
+    window: u64,
+    problem: Option<String>,
+    out: &mut Vec<AgentEvent>,
+) {
+    if !turn.is_empty() {
+        let turn = vec![Spent { model: model.to_owned(), usage: turn, cost: 0.0 }];
+        out.push(AgentEvent::Spent { turn, total: Vec::new() });
+    }
+    out.push(AgentEvent::ReplyEnded {
+        wire: crate::Wire::Messages,
+        raw: Vec::new(),
+        model: model.to_owned(),
+        usage,
+        cost: 0.0,
+        problem: problem.clone().unwrap_or_default(),
+    });
+    if window > 0 {
+        out.push(AgentEvent::Window(window));
+    }
+    out.push(AgentEvent::Status(String::new()));
+    out.push(AgentEvent::TurnEnded { problem });
+}
+
 impl Mapper {
     /// Starts the turn's reply if nothing did yet. The whole turn is one
     /// reply: Codex keeps the conversation, so nothing is replayed from it.
@@ -696,23 +726,7 @@ impl Mapper {
             cache_write_tokens: self.last.cache_write_input,
         };
         let turn = std::mem::take(&mut self.spent);
-        if !turn.is_empty() {
-            let turn = vec![Spent { model: self.model.clone(), usage: turn, cost: 0.0 }];
-            out.push(AgentEvent::Spent { turn, total: Vec::new() });
-        }
-        out.push(AgentEvent::ReplyEnded {
-            wire: crate::Wire::Messages,
-            raw: Vec::new(),
-            model: self.model.clone(),
-            usage,
-            cost: 0.0,
-            problem: problem.clone().unwrap_or_default(),
-        });
-        if self.window > 0 {
-            out.push(AgentEvent::Window(self.window));
-        }
-        out.push(AgentEvent::Status(String::new()));
-        out.push(AgentEvent::TurnEnded { problem });
+        turn_ended(&self.model, turn, usage, self.window, problem, out);
         // What was handed over and not taken in goes again from the app.
         let mut shared = lock(&self.shared);
         shared.follow_ups.clear();

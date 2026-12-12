@@ -28,7 +28,7 @@ use crate::agent::{Agent, Autonomy};
 use crate::config::{Config, Connection, ConnectionKind, McpServer, write_private};
 use crate::engine::{AgentEvent, Ask, FollowUp, Verdict};
 use crate::responses::Usage;
-use crate::session::{Session, Spent, ToolUse};
+use crate::session::{Session, ToolUse};
 
 /// What is particular to one agent in what the engine says and keeps.
 #[derive(Debug, Clone, Copy, Default)]
@@ -680,26 +680,10 @@ impl Mapper {
             cached_tokens: spent.cached_input,
             cache_write_tokens: spent.cache_write_input,
         };
-        if !turn.is_empty() {
-            let turn = vec![Spent { model: self.model.clone(), usage: turn, cost: 0.0 }];
-            out.push(AgentEvent::Spent { turn, total: Vec::new() });
-        }
         let (held, size) = self.context;
         // What the context holds is what the next request reads: the turn's own count where it says none.
         let usage = Usage { input_tokens: if held > 0 { held } else { spent.input }, ..turn };
-        out.push(AgentEvent::ReplyEnded {
-            wire: crate::Wire::Messages,
-            raw: Vec::new(),
-            model: self.model.clone(),
-            usage,
-            cost: 0.0,
-            problem: problem.clone().unwrap_or_default(),
-        });
-        if size > 0 {
-            out.push(AgentEvent::Window(size));
-        }
-        out.push(AgentEvent::Status(String::new()));
-        out.push(AgentEvent::TurnEnded { problem });
+        crate::codex::turn_ended(&self.model, turn, usage, size, problem, out);
         // What was handed over and not taken in goes again from the app.
         let mut shared = lock(&self.shared);
         shared.follow_ups.clear();
@@ -979,7 +963,7 @@ mod tests {
         let ended = mapper.map(completed(sdk::TurnStatus::Completed, "end_turn", None));
         // What the turn used is what Antigravity counted for it; how full the context is, is said apart.
         let used = Usage { input_tokens: 900, output_tokens: 40, cached_tokens: 700, cache_write_tokens: 0 };
-        let turn = vec![Spent { model: "gemini-3-pro".into(), usage: used, cost: 0.0 }];
+        let turn = vec![crate::session::Spent { model: "gemini-3-pro".into(), usage: used, cost: 0.0 }];
         assert_eq!(ended[0], AgentEvent::Spent { turn, total: Vec::new() });
         let AgentEvent::ReplyEnded { usage, model, problem, .. } = &ended[1] else { panic!("the reply ends") };
         assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (12_000, 700, 40));
