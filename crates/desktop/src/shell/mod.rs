@@ -620,11 +620,18 @@ impl Shell {
         if self.loading() {
             return;
         }
+        // Another model or effort goes to the process that runs, asked with the next message
+        // (`App::start_turn`): only another provider needs another process.
+        let moved = self.agent_in_use().is_none_or(|was| was.connection != agent.connection);
         if let Some(thread) = self.thread_mut() {
             thread.session.keep_choice(&agent);
             actions.push(Action::SaveSession(Box::new(thread.session.clone())));
         }
-        self.update_agent(agent, actions);
+        if moved {
+            self.update_agent(agent, actions);
+        } else {
+            self.store_agent(agent, actions);
+        }
         if let Some(session) = self.current.clone() {
             self.touch_summary(&session);
         }
@@ -1500,6 +1507,12 @@ impl Shell {
             thread.live = false;
             actions.push(Action::CloseLive(thread.session.id.clone()));
         }
+        self.store_agent(agent, actions);
+    }
+
+    /// Stores a changed agent and leaves the processes of its sessions be: for what they take as they run
+    /// (another model or effort).
+    fn store_agent(&mut self, agent: Agent, actions: &mut Vec<Action>) {
         match self.agents.iter_mut().find(|a| a.id == agent.id) {
             Some(existing) => *existing = agent.clone(),
             None => self.agents.push(agent.clone()),
@@ -2910,6 +2923,52 @@ mod tests {
         assert_eq!(model.as_deref(), Some("haiku"));
         assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
         assert_eq!(shell.threads[&session].background.len(), 1, "the build is still watched");
+    }
+
+    /// Nor is a process with nothing to do closed for another model or effort: it takes them as it runs,
+    /// asked with the next message. Another provider is another process.
+    #[test]
+    fn another_model_or_effort_keeps_an_idle_process() {
+        let mut config = Config::default();
+        config.connections.push(Connection { id: "or".into(), kind: ConnectionKind::OpenAi, ..Connection::default() });
+        let mut shell = Shell::new(config, vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let mut info = ClaudeInfo::default();
+        info.account.email = "me@example.com".into();
+        let model = |value: &str, resolved: &str| atroxabot_core::ClaudeModel {
+            value: value.into(),
+            resolved: resolved.into(),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            ..atroxabot_core::ClaudeModel::default()
+        };
+        info.models = vec![model("default", "claude-sonnet-5-5"), model("haiku", "claude-haiku-5-5")];
+        shell.claude_info(Connection::CLAUDE_AGENT, Ok(info));
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert!(!shell.threads[&session].at_work());
+        actions.clear();
+        shell.choose(Menu::Model, "haiku", &mut actions);
+        let mut agent = shell.agent_in_use().expect("agent");
+        agent.effort = "high".into();
+        shell.choose_thinking(agent, &mut actions);
+        assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))), "the process that runs is kept");
+        assert!(shell.threads[&session].live);
+        let own = shell.selected_agent().expect("agent");
+        assert_eq!((own.model.as_str(), own.effort.as_str()), ("haiku", "high"), "its next sessions start so");
+        shell.send("And now?", false, Vec::new(), &mut actions);
+        let sent = actions.iter().find_map(|a| match a {
+            Action::Send { agent, .. } => Some((agent.model.clone(), agent.effort.clone())),
+            _ => None,
+        });
+        assert_eq!(sent, Some(("haiku".into(), "high".into())), "which is asked for them with the message");
+        assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
+        // Through another provider nothing of that process is of use.
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        actions.clear();
+        shell.choose(Menu::Provider, "or", &mut actions);
+        assert!(actions.iter().any(|a| matches!(a, Action::CloseLive(closed) if *closed == session)));
+        assert!(!shell.threads[&session].live);
     }
 
     #[test]
