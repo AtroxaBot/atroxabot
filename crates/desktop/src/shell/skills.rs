@@ -43,7 +43,7 @@ pub(super) struct SkillsView {
     pub catalogs: HashMap<Source, Fetched>,
     /// Skills being installed or removed, by name.
     busy: HashSet<String>,
-    /// Changes not yet reported back.
+    /// Jobs that answer with the library (a change, or reading it) not yet reported back.
     pending: usize,
     /// The repositories installed skills came from were looked at for updates.
     checked: bool,
@@ -71,8 +71,8 @@ impl SkillsView {
                 self.busy.insert(name.clone());
                 self.pending += 1;
             }
-            Job::AddRepository(_) | Job::RemoveRepository(_) => self.pending += 1,
-            Job::Load => {}
+            // Reading the library answers as a change does: counted, or its answer would end one still at work.
+            Job::AddRepository(_) | Job::RemoveRepository(_) | Job::Load => self.pending += 1,
         }
         actions.push(Action::Skills(job));
     }
@@ -638,6 +638,20 @@ mod tests {
         // The repository drops the skill: said on its row, where the bin is.
         view.report(Report::Fetched { source: source.clone(), catalog: Ok(Box::default()) });
         assert_eq!(view.standing("pdf"), Some((Standing::Gone, &source)));
+    }
+
+    #[test]
+    fn the_library_read_at_start_does_not_end_a_change_at_work() {
+        let mut view = SkillsView::default();
+        let source = Source::parse("me/skills").unwrap();
+        let mut actions = Vec::new();
+        view.start(Job::Load, &mut actions);
+        view.start(Job::Install(Box::new(skill("pdf", "1")), source), &mut actions);
+        let library = || Report::Library { skills: Vec::new(), record: Record::default(), problem: None };
+        view.report(library());
+        assert!(view.busy.contains("pdf"), "what was read is not what is being installed");
+        view.report(library());
+        assert!(view.busy.is_empty(), "the change came back");
     }
 
     #[test]
