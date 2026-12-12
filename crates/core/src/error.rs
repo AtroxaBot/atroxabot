@@ -39,13 +39,6 @@ pub enum Error {
     Decode(serde_json::Error),
     /// A filesystem operation failed.
     Io(std::io::Error),
-    /// The configuration file is malformed.
-    Config {
-        /// One-based line number of the offending line.
-        line: usize,
-        /// What is wrong with it.
-        message: &'static str,
-    },
     /// The user's home directory could not be determined.
     NoHomeDir,
     /// A file was saved by a newer version of AtroxaBot, in a format this one
@@ -57,13 +50,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns `true` when the server rejected the API key (a `401`), so the
-    /// user has to enter it again.
-    #[must_use]
-    pub fn is_unauthorized(&self) -> bool {
-        matches!(self, Self::Api { status: 401, .. })
-    }
-
     /// The machine-readable API error code, if any.
     #[must_use]
     pub fn code(&self) -> Option<&str> {
@@ -106,7 +92,7 @@ impl Error {
             Self::Response { code, .. } => {
                 matches!(code.as_deref(), Some("server_error" | "rate_limit_exceeded") | None)
             }
-            Self::Decode(_) | Self::Config { .. } | Self::NoHomeDir | Self::Newer { .. } => false,
+            Self::Decode(_) | Self::NoHomeDir | Self::Newer { .. } => false,
         }
     }
 
@@ -203,7 +189,6 @@ impl fmt::Display for Error {
             // Data that is not what it should be says why in a sentence.
             Self::Io(e) if e.kind() == std::io::ErrorKind::InvalidData && e.get_ref().is_some() => write!(f, "{e}"),
             Self::Io(e) => write!(f, "I/O error: {e}"),
-            Self::Config { line, message } => write!(f, "config line {line}: {message}"),
             Self::NoHomeDir => f.write_str("could not determine the home directory"),
             Self::Newer { what } => {
                 write!(f, "this {what} was saved by a newer version of AtroxaBot; update AtroxaBot to open it")
@@ -218,9 +203,7 @@ impl std::error::Error for Error {
             Self::Transport(e) => Some(e.as_ref()),
             Self::Decode(e) => Some(e),
             Self::Io(e) => Some(e),
-            Self::Api { .. } | Self::Response { .. } | Self::Config { .. } | Self::NoHomeDir | Self::Newer { .. } => {
-                None
-            }
+            Self::Api { .. } | Self::Response { .. } | Self::NoHomeDir | Self::Newer { .. } => None,
         }
     }
 }
@@ -263,17 +246,6 @@ mod tests {
         );
         assert!(
             api(503).is_retryable() && api(429).is_retryable() && !api(402).is_retryable() && !api(401).is_retryable()
-        );
-        let coded = |status, code: &str| Error::Api {
-            status,
-            code: Some(code.into()),
-            message: String::new(),
-            retry_after: None,
-        };
-        assert!(
-            api(401).is_unauthorized()
-                && !api(403).is_unauthorized()
-                && !coded(402, "insufficient_balance").is_unauthorized()
         );
         let said =
             |status, message: &str| Error::Api { status, code: None, message: message.into(), retry_after: None };

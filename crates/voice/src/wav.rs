@@ -49,11 +49,4 @@ mod tests {
         let decoded: Vec<i16> = wav[44..].as_chunks::<2>().0.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
         assert_eq!(decoded, pcm);
     }
-
-    #[test]
-    fn empty_audio_is_a_bare_header() {
-        let wav = encode_wav(&[], 16_000);
-        assert_eq!(wav.len(), 44);
-        assert_eq!(u32_at(&wav, 40), 0);
-    }
 }

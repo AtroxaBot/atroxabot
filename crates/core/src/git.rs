@@ -1,7 +1,7 @@
 //! What the app shows and does about a folder's git repository, through the
-//! user's own `git`: the branch, what changed, a file's diff, committing,
-//! pushing and switching branch; and, through the user's own `gh`, the pull
-//! request the branch is on. Every call blocks; run it off the UI thread.
+//! user's own `git`: the branch, what changed, a file's diff and switching
+//! branch; and, through the user's own `gh`, the pull request the branch is
+//! on. Every call blocks; run it off the UI thread.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -96,6 +96,11 @@ pub(crate) fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     } else {
         said.to_owned()
     })
+}
+
+/// What git prints for `args` in `folder`, trimmed; `None` when it fails.
+pub(crate) fn out(folder: &Path, args: &[&str]) -> Option<String> {
+    git(folder, args).ok().map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
 /// The repository `folder` is in, or `None` when it is in none (or git is
@@ -209,11 +214,7 @@ pub fn diff(folder: &Path, file: &GitFile) -> Result<String, String> {
     };
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.len() > DIFF_LIMIT {
-        let mut end = DIFF_LIMIT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        text.truncate(text.floor_char_boundary(DIFF_LIMIT));
         text.push_str("\n… the rest of this diff is too long to show");
     }
     Ok(text)
@@ -329,9 +330,7 @@ pub enum PullState {
 /// gives `None` without it, without a remote, or when GitHub has none.
 #[must_use]
 pub fn pull_request(folder: &Path) -> (String, Option<PullRequest>) {
-    let branch = git(folder, &["branch", "--show-current"])
-        .map(|name| String::from_utf8_lossy(&name).trim().to_owned())
-        .unwrap_or_default();
+    let branch = out(folder, &["branch", "--show-current"]).unwrap_or_default();
     // A repository nobody pushes anywhere has no pull requests: `gh` is not even started.
     let remotes = git(folder, &["remote"]).unwrap_or_default();
     if branch.is_empty() || branch.starts_with('-') || remotes.iter().all(u8::is_ascii_whitespace) {

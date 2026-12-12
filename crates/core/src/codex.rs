@@ -265,19 +265,30 @@ impl CodexAgent {
 /// A message as Codex takes it: the words (with the paths of files that
 /// are not pictures), then the pictures, which Codex reads itself.
 fn input(text: &str, files: &[String]) -> Vec<sdk::Input> {
-    let picture = |file: &&String| {
+    message(text, files, sdk::Input::Text, sdk::Input::LocalImage)
+}
+
+/// A message for a binary that reads pictures itself: its `words` (with the paths of files that are not
+/// pictures), then each `picture`.
+pub(crate) fn message<I>(
+    text: &str,
+    files: &[String],
+    words: impl FnOnce(String) -> I,
+    picture: impl Fn(PathBuf) -> I,
+) -> Vec<I> {
+    let is_picture = |file: &&String| {
         let small =
             std::fs::metadata(file.as_str()).is_ok_and(|meta| meta.is_file() && meta.len() <= attach::MAX_IMAGE);
         small && attach::media_type(file).is_some()
     };
-    let (pictures, named): (Vec<&String>, Vec<&String>) = files.iter().partition(picture);
+    let (pictures, named): (Vec<&String>, Vec<&String>) = files.iter().partition(is_picture);
     let named: Vec<&str> = named.into_iter().map(String::as_str).collect();
     let text = attach::with_paths(text, &named);
     let mut input = Vec::new();
     if !text.trim().is_empty() || pictures.is_empty() {
-        input.push(sdk::Input::Text(text));
+        input.push(words(text));
     }
-    input.extend(pictures.into_iter().map(|file| sdk::Input::LocalImage(PathBuf::from(file))));
+    input.extend(pictures.into_iter().map(|file| picture(PathBuf::from(file))));
     input
 }
 
@@ -455,6 +466,36 @@ fn failure(kind: &str, http_status: Option<u16>, message: &str, details: Option<
     }
 }
 
+/// The end of a turn of `model`, of a binary that says no cost: what the turn used (`turn`), the end of
+/// its reply with what the context holds (`usage`), the model's `window` where one was said, and why the
+/// turn failed if it did.
+pub(crate) fn turn_ended(
+    model: &str,
+    turn: Usage,
+    usage: Usage,
+    window: u64,
+    problem: Option<String>,
+    out: &mut Vec<AgentEvent>,
+) {
+    if !turn.is_empty() {
+        let turn = vec![Spent { model: model.to_owned(), usage: turn, cost: 0.0 }];
+        out.push(AgentEvent::Spent { turn, total: Vec::new() });
+    }
+    out.push(AgentEvent::ReplyEnded {
+        wire: crate::Wire::Messages,
+        raw: Vec::new(),
+        model: model.to_owned(),
+        usage,
+        cost: 0.0,
+        problem: problem.clone().unwrap_or_default(),
+    });
+    if window > 0 {
+        out.push(AgentEvent::Window(window));
+    }
+    out.push(AgentEvent::Status(String::new()));
+    out.push(AgentEvent::TurnEnded { problem });
+}
+
 impl Mapper {
     /// Starts the turn's reply if nothing did yet. The whole turn is one
     /// reply: Codex keeps the conversation, so nothing is replayed from it.
@@ -495,7 +536,7 @@ impl Mapper {
         let result = |id: String, output: String, is_error: bool| AgentEvent::ToolResult { id, output, is_error };
         match item {
             // A message that streamed was written already. A plan it proposes is words of its reply too.
-            sdk::Item::AgentMessage { id, text, .. } | sdk::Item::Plan { id, text } => {
+            sdk::Item::AgentMessage { id, text } | sdk::Item::Plan { id, text } => {
                 if done && !self.streamed.remove(&id) && !text.trim().is_empty() {
                     self.text(&id, text, out);
                 }
@@ -509,7 +550,7 @@ impl Mapper {
                     out.push(AgentEvent::Thinking(whole));
                 }
             }
-            sdk::Item::Command { id, command, cwd, status, output, exit_code, .. } => {
+            sdk::Item::Command { id, command, cwd, status, output, exit_code } => {
                 self.call(&id, "Bash", &json!({ "command": command, "cwd": cwd }), out);
                 if done {
                     let printed = self.printed.remove(&id);
@@ -638,10 +679,11 @@ impl Mapper {
                 {
                     agent.said.clone_from(text);
                 }
-                let (was_replying, text_of) = (self.replying, self.text_of.take());
+                // Nor is its context the session's: one summarised is not the conversation summarised.
+                let (was_replying, text_of, compacted) = (self.replying, self.text_of.take(), self.compacted);
                 self.replying = true;
                 self.item(item, done, &mut own);
-                (self.replying, self.text_of) = (was_replying, text_of);
+                (self.replying, self.text_of, self.compacted) = (was_replying, text_of, compacted);
                 for event in own {
                     match event {
                         AgentEvent::ToolCall(_) | AgentEvent::Thinking(_) => out.push(inside(event)),
@@ -685,23 +727,7 @@ impl Mapper {
             cache_write_tokens: self.last.cache_write_input,
         };
         let turn = std::mem::take(&mut self.spent);
-        if !turn.is_empty() {
-            let turn = vec![Spent { model: self.model.clone(), usage: turn, cost: 0.0 }];
-            out.push(AgentEvent::Spent { turn, total: Vec::new() });
-        }
-        out.push(AgentEvent::ReplyEnded {
-            wire: crate::Wire::Messages,
-            raw: Vec::new(),
-            model: self.model.clone(),
-            usage,
-            cost: 0.0,
-            problem: problem.clone().unwrap_or_default(),
-        });
-        if self.window > 0 {
-            out.push(AgentEvent::Window(self.window));
-        }
-        out.push(AgentEvent::Status(String::new()));
-        out.push(AgentEvent::TurnEnded { problem });
+        turn_ended(&self.model, turn, usage, self.window, problem, out);
         // What was handed over and not taken in goes again from the app.
         let mut shared = lock(&self.shared);
         shared.follow_ups.clear();
@@ -765,7 +791,7 @@ impl Mapper {
             sdk::Event::ItemStarted(item) => self.item(item, false, &mut out),
             sdk::Event::ItemCompleted(item) => self.item(item, true, &mut out),
             // The agent's plan is its task list: the app reads it from a call of that name.
-            sdk::Event::Plan { steps, .. } => {
+            sdk::Event::Plan { steps } => {
                 let todos: Vec<Value> = steps
                     .iter()
                     .map(|step| {
@@ -842,8 +868,9 @@ impl Mapper {
                             .iter()
                             .map(|(label, description)| json!({ "label": label, "description": description }))
                             .collect();
+                        // `secret` is the card's to keep: what is typed for it is not shown.
                         json!({ "question": asked.question, "header": asked.header, "options": options,
-                                "multiSelect": false })
+                                "multiSelect": false, "secret": asked.is_secret })
                     })
                     .collect();
                 let summary = asked.first().map(|(_, words)| words.clone()).unwrap_or_default();
@@ -853,9 +880,6 @@ impl Mapper {
                     tool: "AskUserQuestion".to_owned(),
                     input: json!({ "questions": questions }).to_string(),
                     summary,
-                    reason: String::new(),
-                    call: String::new(),
-                    always: false,
                     ..Ask::default()
                 }));
             }
@@ -910,7 +934,7 @@ impl Mapper {
                 }
                 out.push(AgentEvent::Disconnected(why));
             }
-            // Its own user message, warnings between turns, stderr lines.
+            // Its own user message, warnings between turns.
             _ => {}
         }
         out
@@ -933,7 +957,6 @@ mod tests {
             status,
             output: output.map(str::to_owned),
             exit_code,
-            duration_ms: None,
         }
     }
 
@@ -965,7 +988,7 @@ mod tests {
         assert!(mapper.map(sdk::Event::UserMessage { client_id: None, text: "Run the tests".into() }).is_empty());
         assert_eq!(mapper.map(delta("m1", "I'll run ")), [AgentEvent::Text("I'll run ".into())]);
         assert_eq!(mapper.map(delta("m1", "them.")), [AgentEvent::Text("them.".into())]);
-        let whole = sdk::Item::AgentMessage { id: "m1".into(), text: "I'll run them.".into(), phase: None };
+        let whole = sdk::Item::AgentMessage { id: "m1".into(), text: "I'll run them.".into() };
         assert!(mapper.map(sdk::Event::ItemCompleted(whole)).is_empty(), "already streamed");
 
         // A command: reported when it starts, answered when it ends, with what it printed.
@@ -984,7 +1007,7 @@ mod tests {
 
         // A second message is a new paragraph; one that did not stream is written from its item.
         assert_eq!(mapper.map(delta("m2", "All")), [AgentEvent::Text("All".into())], "after a call: no break");
-        let unstreamed = sdk::Item::AgentMessage { id: "m3".into(), text: "Done.".into(), phase: None };
+        let unstreamed = sdk::Item::AgentMessage { id: "m3".into(), text: "Done.".into() };
         assert_eq!(
             mapper.map(sdk::Event::ItemCompleted(unstreamed)),
             [AgentEvent::Text("\n\n".into()), AgentEvent::Text("Done.".into())]
@@ -1088,7 +1111,6 @@ mod tests {
         // The plan is the task list the side panel shows.
         let step = |step: &str, status| sdk::PlanStep { step: step.into(), status };
         let plan = sdk::Event::Plan {
-            explanation: None,
             steps: vec![
                 step("Read the file", sdk::PlanStatus::Completed),
                 step("Fix the bug", sdk::PlanStatus::InProgress),
@@ -1160,6 +1182,24 @@ mod tests {
         let input: Value = serde_json::from_str(&ask.input).unwrap();
         assert_eq!(input["questions"][0]["options"][0]["label"], "JSON");
         assert_eq!(lock(&mapper.shared).questions["9"], [("q1".to_owned(), "Which format?".to_owned())]);
+        assert_eq!(input["questions"][0]["secret"], false);
+        // An answer Codex wants kept secret is asked as one: the card does not show what is typed.
+        let secret = sdk::Question {
+            id: "q2".into(),
+            question: "The token?".into(),
+            is_secret: true,
+            ..sdk::Question::default()
+        };
+        let request = sdk::QuestionRequest {
+            request_id: "10".into(),
+            item_id: "i".into(),
+            thread_id: "th".into(),
+            questions: vec![secret],
+        };
+        let asked = mapper.map(sdk::Event::Question(request));
+        let [AgentEvent::Permission(ask)] = &asked[..] else { panic!("a question") };
+        let input: Value = serde_json::from_str(&ask.input).unwrap();
+        assert_eq!(input["questions"][0]["secret"], true);
 
         // Retries are a passing note; what ends the turn is its problem, in words the user can act on.
         let error = |message: &str, will_retry, http_status| sdk::Event::Error {
@@ -1266,6 +1306,28 @@ mod tests {
         mapper.map(sdk::Event::ItemStarted(spawn));
         let ended = mapper.map(completed(sdk::TurnStatus::Completed, None));
         assert!(ended.contains(&AgentEvent::ToolResult { id: "a2".into(), output: String::new(), is_error: false }));
+    }
+
+    #[test]
+    fn a_sub_agent_summarised_is_not_the_session_summarised() {
+        let mut mapper = Mapper::default();
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        let spawn = sdk::Item::Collab {
+            id: "a1".into(),
+            tool: "spawnAgent".into(),
+            status: sdk::ItemStatus::Completed,
+            prompt: Some("Read everything".into()),
+            receivers: vec!["sub".into()],
+            states: Vec::new(),
+        };
+        mapper.map(sdk::Event::ItemCompleted(spawn));
+        let sub = |event| sdk::Event::Sub { thread_id: "sub".into(), event: Box::new(event) };
+        let summarised = sdk::Event::ItemCompleted(sdk::Item::Compaction { id: "k".into() });
+        assert!(mapper.map(sub(summarised)).is_empty(), "its own context is not the conversation's");
+        assert!(mapper.map(sub(sdk::Event::Compacted)).is_empty());
+        // The session's own, later in the same turn, is still said.
+        let own = mapper.map(sdk::Event::Compacted);
+        assert!(matches!(&own[..], [AgentEvent::Note(_)]), "{own:?}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The settings, a modal with a section per page: how the app looks, the
-//! providers agents think through (Claude accounts and API providers), the
+//! providers agents think through (accounts and API providers), the
 //! voice providers, the integrations (MCP servers, and what Claude
 //! accounts bring of their own), and the skills (`skills.rs`).
 //!
@@ -9,7 +9,7 @@
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
 use arboard::Clipboard;
-use atroxabot_core::{ClaudeMcpServer, Connection, ConnectionKind, McpServer, new_id};
+use atroxabot_core::{ClaudeMcpServer, Connection, ConnectionKind, McpServer, VoiceSettings, new_id};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -43,7 +43,7 @@ const VARS: usize = 3;
 pub(super) enum Tab {
     /// How the app looks, and where its data is.
     General,
-    /// Claude accounts and API providers.
+    /// Accounts and API providers.
     Providers,
     /// Voice providers for calls.
     Voice,
@@ -87,6 +87,32 @@ const CUSTOM: usize = PRESETS.len() - 1;
 /// The voice providers: what the config calls them, their name, and a line about them.
 const VOICE_PROVIDERS: [(&str, &str, &str); 2] =
     [("fish", "Fish Audio", "Expressive voices and clones"), ("elevenlabs", "ElevenLabs", "Fast, natural voices")];
+
+/// Saves `key` as the key of the voice provider at `index` of [`VOICE_PROVIDERS`]. The first one added is
+/// the one calls use; one added beside it leaves that to "Use for calls".
+fn add_voice(voice: &mut VoiceSettings, index: usize, key: String) {
+    let first = voice.fish_key.is_none() && voice.elevenlabs_key.is_none();
+    match index {
+        0 => voice.fish_key = Some(key),
+        _ => voice.elevenlabs_key = Some(key),
+    }
+    if first {
+        VOICE_PROVIDERS[index.min(VOICE_PROVIDERS.len() - 1)].0.clone_into(&mut voice.provider);
+    }
+}
+
+/// Forgets the key of the voice provider at `index` of [`VOICE_PROVIDERS`]. Calls go on with the other one
+/// where that has a key: the page says so, and a call must not ask for the key that was just deleted.
+fn remove_voice(voice: &mut VoiceSettings, index: usize) {
+    let (gone, left, other) = match index {
+        0 => (&mut voice.fish_key, &voice.elevenlabs_key, 1),
+        _ => (&mut voice.elevenlabs_key, &voice.fish_key, 0),
+    };
+    *gone = None;
+    if left.is_some() {
+        VOICE_PROVIDERS[other].0.clone_into(&mut voice.provider);
+    }
+}
 
 /// What the settings say under the accounts: the one thing no control says.
 const ACCOUNTS_NOTE: &str = "An account runs the tool you installed, as it is, on your own plan. Signing in opens \
@@ -272,7 +298,7 @@ impl Settings {
                 let width = p.layout(name, theme::LABEL, None).width().min(rect.w - 60.0 - room);
                 let hit = Rect::new(rect.x + 54.0, rect.y + 9.0, width + 8.0, 22.0);
                 if ui.hovered(hit) {
-                    ui.cursor = winit::window::CursorIcon::Text;
+                    ui.cursor = CursorIcon::Text;
                     if ui.clicked(hit) {
                         let mut editor = Editor::default();
                         editor.insert(name);
@@ -395,7 +421,13 @@ impl Settings {
 
     /// A section's heading with, at its right, a button to add to it.
     /// Returns whether the button was clicked.
-    fn heading(p: &mut Painter, ui: &mut Ui, (x, y, w): (f32, f32, f32), title: &str, add: Option<&str>) -> bool {
+    pub(super) fn heading(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        title: &str,
+        add: Option<&str>,
+    ) -> bool {
         let t = p.theme;
         p.label(title, theme::LABEL, x, y + 6.0, t.text);
         let Some(add) = add else { return false };
@@ -417,6 +449,15 @@ impl Settings {
         let note = p.layout(text, theme::TINY, Some(w));
         p.text(&note, x, y, p.theme.text_faint);
         y + note.height()
+    }
+
+    /// What stands in a list's place while nothing is on it. Returns where what follows starts.
+    pub(super) fn empty(p: &mut Painter, (x, y, w): (f32, f32, f32), text: &str) -> f32 {
+        let t = p.theme;
+        let empty = Rect::new(x, y, w, 58.0);
+        p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
+        p.label_centered(text, theme::SMALL, empty, t.text_faint);
+        y + 66.0
     }
 
     fn general(
@@ -620,13 +661,9 @@ impl Settings {
             changed = true;
         }
         if installed && accounts.is_empty() && !adding {
-            let empty = Rect::new(x, y, w, 58.0);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered(&format!("No {family} account yet."), theme::SMALL, empty, t.text_faint);
-            y += 66.0;
+            y = Self::empty(p, (x, y, w), &format!("No {family} account yet."));
         }
         match self.adding {
-            // Which one: the account the tool has in the user's terminal, or one kept apart.
             Adding::PickAccount(of) if of == kind => {
                 let tile_w = (w - 10.0) * 0.5;
                 let about = format!("Whoever `{}` is signed in as there, with its settings.", cli.command());
@@ -715,7 +752,6 @@ impl Settings {
         }
         y = Self::note(p, (x, y - 12.0, w), ACCOUNTS_NOTE) + 30.0;
 
-        // API providers.
         let adding_provider = matches!(self.adding, Adding::PickProvider | Adding::Provider(_));
         if Self::heading(p, ui, (x, y, w), "API providers", (!adding_provider).then_some("Add provider")) {
             self.add(Adding::PickProvider);
@@ -749,7 +785,6 @@ impl Settings {
         }
         match self.adding {
             Adding::PickProvider => {
-                // Which one: a tile each.
                 let tile_w = (w - 20.0) / 3.0;
                 for (index, (_, name, _, about)) in PRESETS.iter().enumerate() {
                     let rect = Rect::new(
@@ -892,10 +927,7 @@ impl Settings {
             let default = index == in_use || only;
             row(p, rect, (icon::AUDIO, None), name, if default { "Used for calls" } else { "Key saved" }, 170.0);
             if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::TRASH, true) {
-                match index {
-                    0 => shell.config.voice.fish_key = None,
-                    _ => shell.config.voice.elevenlabs_key = None,
-                }
+                remove_voice(&mut shell.config.voice, index);
                 changed = true;
             }
             if !default
@@ -914,10 +946,7 @@ impl Settings {
             y += 66.0;
         }
         if missing.len() == VOICE_PROVIDERS.len() && !adding {
-            let empty = Rect::new(x, y, w, 58.0);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered("No voice provider yet. Add one to call your agents.", theme::SMALL, empty, t.text_faint);
-            y += 66.0;
+            y = Self::empty(p, (x, y, w), "No voice provider yet. Add one to call your agents.");
         }
         match self.adding {
             Adding::PickVoice => {
@@ -936,7 +965,7 @@ impl Settings {
                 y += 42.0;
             }
             Adding::Voice(index) => {
-                let (key, name, _) = VOICE_PROVIDERS[index.min(VOICE_PROVIDERS.len() - 1)];
+                let (_, name, _) = VOICE_PROVIDERS[index.min(VOICE_PROVIDERS.len() - 1)];
                 let card = Rect::new(x, y, w, 148.0);
                 p.bordered(card, t.surface, theme::RADIUS, 1.0, t.border_focus);
                 p.label(name, theme::LABEL, card.x + 16.0, card.y + 14.0, t.text);
@@ -953,15 +982,7 @@ impl Settings {
                     ButtonStyle::Primary,
                     !typed.is_empty(),
                 ) {
-                    let voice = &mut shell.config.voice;
-                    match index {
-                        0 => voice.fish_key = Some(typed),
-                        _ => voice.elevenlabs_key = Some(typed),
-                    }
-                    // The first one added is the one calls use.
-                    if only || missing.len() == VOICE_PROVIDERS.len() {
-                        key.clone_into(&mut voice.provider);
-                    }
+                    add_voice(&mut shell.config.voice, index, typed);
                     changed = true;
                     self.add(Adding::Nothing);
                 }
@@ -1015,10 +1036,7 @@ impl Settings {
             changed = true;
         }
         if shell.config.mcp.is_empty() && !adding {
-            let empty = Rect::new(x, y, w, 58.0);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered("No servers yet.", theme::SMALL, empty, t.text_faint);
-            y += 66.0;
+            y = Self::empty(p, (x, y, w), "No servers yet.");
         }
         if let Adding::Mcp(remote) = self.adding {
             let card = Rect::new(x, y, w, 330.0);
@@ -1220,5 +1238,32 @@ mod tests {
         settings.tab = Tab::Integrations;
         settings.add(Adding::Mcp(true));
         assert_eq!((settings.visible(), settings.fields.focused()), (vec![NAME, URL, VARS], NAME));
+    }
+
+    #[test]
+    fn only_the_first_voice_provider_added_is_the_one_calls_use() {
+        let mut voice = VoiceSettings::default();
+        add_voice(&mut voice, 1, "eleven".into());
+        assert_eq!(voice.provider, "elevenlabs", "the first one added");
+        add_voice(&mut voice, 0, "fish".into());
+        assert_eq!(voice.fish_key.as_deref(), Some("fish"));
+        assert_eq!(voice.provider, "elevenlabs", "another one added waits for \"Use for calls\"");
+    }
+
+    #[test]
+    fn calls_go_on_with_the_voice_provider_that_is_left() {
+        let mut voice = VoiceSettings::default();
+        add_voice(&mut voice, 0, "fish".into());
+        add_voice(&mut voice, 1, "eleven".into());
+        // The one not in use goes: nothing changes for calls.
+        remove_voice(&mut voice, 1);
+        assert_eq!((voice.provider.as_str(), voice.elevenlabs_key.as_deref()), ("fish", None));
+        // The one in use goes: the other, which the page then shows as used, is the one a call asks for.
+        add_voice(&mut voice, 1, "eleven".into());
+        remove_voice(&mut voice, 0);
+        assert_eq!((voice.provider.as_str(), voice.fish_key.as_deref()), ("elevenlabs", None));
+        // The last one goes: what was in use stays the choice for when its key is added again.
+        remove_voice(&mut voice, 1);
+        assert_eq!((voice.provider.as_str(), voice.elevenlabs_key.as_deref()), ("elevenlabs", None));
     }
 }

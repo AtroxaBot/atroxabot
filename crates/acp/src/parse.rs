@@ -13,7 +13,7 @@ const SIGN_IN_LINK: &str = "Open the following link to authenticate the ACP serv
 /// What the binary answers a sign-in with when it has none and no browser to ask in.
 const NO_BROWSER: &str = "No browser is available here";
 /// The protocol's code for "sign in first".
-const AUTH_REQUIRED: i64 = -32000;
+pub(crate) const AUTH_REQUIRED: i64 = -32000;
 /// JSON-RPC's code for a failure inside the receiver.
 const INTERNAL_ERROR: i64 = -32603;
 /// The most of a tool's output that is kept, in bytes: its end.
@@ -186,7 +186,7 @@ pub(crate) fn abilities(answer: &Value) -> Abilities {
     let flag = |value: &Value, key: &str| field(value, key).as_bool() == Some(true);
     let prompt = field(field(field(can, "_meta"), "antigravity"), "systemPrompt");
     Abilities {
-        version: crate::process::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
+        version: atroxabot_cli::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
         resume: !field(field(can, "sessionCapabilities"), "resume").is_null(),
         load: flag(can, "loadSession"),
         images: flag(field(can, "promptCapabilities"), "image"),
@@ -439,13 +439,12 @@ pub(crate) fn usage(usage: &Value) -> Option<TokenUsage> {
         return None;
     }
     let count = |key: &str| field(usage, key).as_u64().unwrap_or_default();
-    let (cached, thought) = (count("cachedReadTokens"), count("thoughtTokens"));
+    let cached = count("cachedReadTokens");
     Some(TokenUsage {
         input: count("inputTokens").saturating_add(cached),
         cached_input: cached,
         cache_write_input: count("cachedWriteTokens"),
-        output: count("outputTokens").saturating_add(thought),
-        reasoning_output: thought,
+        output: count("outputTokens").saturating_add(count("thoughtTokens")),
     })
 }
 
@@ -468,10 +467,7 @@ fn bounded(text: &str) -> String {
     if text.len() <= OUTPUT_KEPT {
         return text.to_owned();
     }
-    let mut start = text.len() - OUTPUT_KEPT;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(text.len() - OUTPUT_KEPT);
     format!("{CUT}{}", text.get(start..).unwrap_or_default())
 }
 
@@ -541,13 +537,12 @@ pub(crate) fn tool(known: Option<Tool>, update: &Value) -> Option<Tool> {
         }
     }
     if let Some(locations) = field(update, "locations").as_array() {
-        let place = |location: &Value| Some((opt_text(location, "path")?, field(location, "line").as_u64()));
-        tool.locations = locations.iter().filter_map(place).collect();
+        tool.locations = locations.iter().filter_map(|location| opt_text(location, "path")).collect();
     }
     if tool.locations.is_empty() && !tool.mcp {
         // A call that says no place may still be given the file it is about.
         let given = first_text(&tool.input, &["file_path", "filePath", "TargetFile", "AbsolutePath"]);
-        tool.locations.extend(given.map(|path| (path, None)));
+        tool.locations.extend(given);
     }
     let mut said = None;
     if let Some(content) = field(update, "content").as_array() {
@@ -837,8 +832,7 @@ mod tests {
 
         let counted =
             usage(&json!({"inputTokens": 100, "cachedReadTokens": 900, "outputTokens": 20, "thoughtTokens": 30}));
-        let expected =
-            TokenUsage { input: 1000, cached_input: 900, cache_write_input: 0, output: 50, reasoning_output: 30 };
+        let expected = TokenUsage { input: 1000, cached_input: 900, cache_write_input: 0, output: 50 };
         assert_eq!(counted, Some(expected));
         assert_eq!(usage(&Value::Null), None);
         assert_eq!(usage(&json!({"inputTokens": "many"})), Some(TokenUsage::default()));
@@ -908,10 +902,10 @@ mod tests {
 
         // The place a call says counts; without one, the file it is given does.
         let read = json!({"toolCallId": "t", "kind": "read", "rawInput": {"file_path": "/work/a.rs"}});
-        assert_eq!(tool(None, &read).unwrap().locations, [("/work/a.rs".to_owned(), None)]);
+        assert_eq!(tool(None, &read).unwrap().locations, ["/work/a.rs"]);
         let edit = json!({"toolCallId": "t", "kind": "edit", "rawInput": {"TargetFile": "/work/b.rs"},
             "locations": [{"path": "/work/c.rs"}]});
-        assert_eq!(tool(None, &edit).unwrap().locations, [("/work/c.rs".to_owned(), None)]);
+        assert_eq!(tool(None, &edit).unwrap().locations, ["/work/c.rs"]);
 
         // What a command printed is given without the binary's lines on when it ran.
         let wrapped = "Created At: 10:00\nCompleted At: 10:01\nCommand exited with code 0.\n\nCommand output:\nok\n";
@@ -947,7 +941,7 @@ mod tests {
                         {"type": "diff", "newText": "nowhere"}]});
         let call = tool(None, &edit).unwrap();
         assert_eq!(call.kind, ToolKind::Edit);
-        assert_eq!(call.locations, [("/work/main.rs".to_owned(), Some(12))]);
+        assert_eq!(call.locations, ["/work/main.rs"]);
         assert_eq!(call.diffs.len(), 2);
         assert_eq!(call.diffs[0].old_text.as_deref(), Some("a"));
         assert_eq!(call.diffs[1], Diff { path: "/work/new.rs".into(), old_text: None, new_text: "c".into() });
@@ -1080,12 +1074,5 @@ mod tests {
         assert_eq!(questions[0].options, [("Red".into(), "Red".into()), ("b".into(), "Blue".into())]);
         assert_eq!(questions[1].options, [("OK".into(), "OK".into())]);
         assert!(super::questions(&json!({"questions": "no"})).is_empty());
-    }
-
-    #[test]
-    fn a_handshake_may_list_its_commands() {
-        let answer = json!({"agentCapabilities": {}, "_meta": {"availableCommands": [{"name": "/compact"}]}});
-        assert_eq!(abilities(&answer).commands[0].name, "compact");
-        assert!(abilities(&json!({})).commands.is_empty());
     }
 }

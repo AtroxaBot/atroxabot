@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use arboard::Clipboard;
-use atroxabot_core::stats::Ledger;
+use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
     CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, SearchHit, Session,
@@ -132,44 +132,25 @@ pub enum Cli {
 /// What an account says while its tool's installer is open and the tool is not found yet.
 const INSTALLING: &str = "Installing: finish in the installer's window";
 
-/// What is known of a Claude account: what Claude Code said when asked.
+/// What is known of an account: what its tool said when asked.
 #[derive(Debug, Clone)]
-enum Account {
-    /// Being asked.
-    Checking,
-    /// Claude Code is not installed.
-    Missing,
-    /// It could not be asked; why.
-    Failed(String),
-    /// Its models and who is signed in.
-    Ready(Box<ClaudeInfo>),
-}
-
-/// What is known of a Codex account: what Codex said when asked.
-#[derive(Debug, Clone)]
-enum CodexAccount {
-    /// Being asked.
-    Checking,
-    /// Codex is not installed.
-    Missing,
-    /// It could not be asked; why.
-    Failed(String),
-    /// Its models and who is signed in.
-    Ready(Box<CodexInfo>),
-}
-
-/// What is known of an Antigravity or Grok Build account: what the agent said when asked.
-#[derive(Debug, Clone)]
-enum AcpAccount {
+enum Known<T> {
     /// Being asked, or not asked yet.
     Checking,
-    /// The agent is not installed.
+    /// Its tool is not installed.
     Missing,
     /// It could not be asked; why.
     Failed(String),
-    /// Its models and whether it is signed in.
-    Ready(Box<AcpInfo>),
+    /// Its models and who is signed in.
+    Ready(Box<T>),
 }
+
+/// What Claude Code said of a Claude account.
+type Account = Known<ClaudeInfo>;
+/// What Codex said of a Codex account.
+type CodexAccount = Known<CodexInfo>;
+/// What Antigravity or Grok Build said of one of its accounts.
+type AcpAccount = Known<AcpInfo>;
 
 /// How an account of Codex, Antigravity or Grok Build stands, for its row in the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,13 +163,6 @@ pub(super) enum Standing {
     Missing,
     /// Not known yet.
     Unknown,
-}
-
-/// Something the user is told, on a card under the top bar, until they dismiss it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Notice {
-    /// What it says.
-    text: String,
 }
 
 /// The whole user interface.
@@ -231,8 +205,8 @@ pub struct Shell {
     found: HashMap<Cli, bool>,
     /// The tools whose updater was opened: their accounts are asked again when the user comes back.
     updated: HashSet<Cli>,
-    /// Problems to tell the user about, oldest first.
-    notices: Vec<Notice>,
+    /// Problems to tell the user about, each on a card under the top bar until they dismiss it; oldest first.
+    notices: Vec<String>,
     /// Warnings from the agents' processes already told this run: each process says them again as it starts.
     warned: HashSet<String>,
     call: Option<CallView>,
@@ -342,8 +316,8 @@ impl Shell {
         }
     }
 
-    /// Opens the selected agent's latest session and asks Claude Code about
-    /// every Claude account; call once after `new`.
+    /// Opens the selected agent's latest session and asks the tool of every
+    /// account what the account offers; call once after `new`.
     pub fn start(&mut self, actions: &mut Vec<Action>) {
         self.skills.start(atroxabot_core::skills::Job::Load, actions);
         // Which of the accounts' tools are installed, for the ones no account speaks for.
@@ -577,24 +551,20 @@ impl Shell {
         // One whose updater was opened says its version anew, signed in or not.
         let updated = std::mem::take(&mut self.updated);
         for connection in self.config.all_connections() {
-            let signed_in =
-                matches!(self.claude.get(&connection.id), Some(Account::Ready(info)) if !info.account.email.is_empty());
-            let checking = matches!(self.claude.get(&connection.id), Some(Account::Checking));
-            if connection.kind == ConnectionKind::ClaudeAgent {
-                if (!signed_in || updated.contains(&Cli::Claude)) && !checking {
+            let Some(cli) = Cli::of(connection.kind) else { continue };
+            if self.signed_in(&connection) && !updated.contains(&cli) {
+                continue;
+            }
+            match connection.kind {
+                ConnectionKind::ClaudeAgent if !matches!(self.claude.get(&connection.id), Some(Account::Checking)) => {
                     actions.push(Action::ProbeClaude(Box::new(connection)));
                 }
-            } else if connection.kind == ConnectionKind::Codex
-                && (!self.codex_signed_in(&connection.id) || updated.contains(&Cli::Codex))
-                && !matches!(self.codex.get(&connection.id), Some(CodexAccount::Checking))
-            {
-                actions.push(Action::ProbeCodex(Box::new(connection)));
-            } else if connection.kind.is_acp()
-                && (!self.acp_signed_in(&connection.id)
-                    || Cli::of(connection.kind).is_some_and(|cli| updated.contains(&cli)))
-            {
+                ConnectionKind::Codex if !matches!(self.codex.get(&connection.id), Some(CodexAccount::Checking)) => {
+                    actions.push(Action::ProbeCodex(Box::new(connection)));
+                }
                 // Found since its installer ran, signed in since, or updated: only asking it says.
-                self.ask_acp(&connection, true, actions);
+                kind if kind.is_acp() => self.ask_acp(&connection, true, actions),
+                _ => {}
             }
         }
     }
@@ -604,8 +574,8 @@ impl Shell {
     /// so, and the tray above its message box says when it goes on.
     pub fn notify(&mut self, text: String) {
         // Said again, it is the same card.
-        self.notices.retain(|notice| notice.text != text);
-        self.notices.push(Notice { text });
+        self.notices.retain(|notice| *notice != text);
+        self.notices.push(text);
         // Old ones make way: three are plenty to read.
         let extra = self.notices.len().saturating_sub(3);
         self.notices.drain(..extra);
@@ -650,12 +620,18 @@ impl Shell {
         if self.loading() {
             return;
         }
+        // Another model or effort goes to the process that runs, asked with the next message
+        // (`App::start_turn`): only another provider needs another process.
+        let moved = self.agent_in_use().is_none_or(|was| was.connection != agent.connection);
         if let Some(thread) = self.thread_mut() {
             thread.session.keep_choice(&agent);
             actions.push(Action::SaveSession(Box::new(thread.session.clone())));
         }
-        self.update_agent(agent, actions);
+        self.store_agent(agent, actions);
         if let Some(session) = self.current.clone() {
+            if moved {
+                self.close_idle(&session, actions);
+            }
             self.touch_summary(&session);
         }
     }
@@ -713,10 +689,14 @@ impl Shell {
         }
         self.config.use_folder(folder);
         actions.push(Action::SaveConfig);
+        // Its process runs in the folder it was started in.
+        if let Some(session) = self.current.clone() {
+            self.close_idle(&session, actions);
+        }
         // The agent's next session starts where this one works.
         if let Some(mut agent) = self.selected_agent().cloned() {
             folder.clone_into(&mut agent.workdir);
-            self.update_agent(agent, actions);
+            self.store_agent(agent, actions);
         }
     }
 
@@ -933,11 +913,10 @@ impl Shell {
             None if text == "/clear" => return,
             None => {
                 let Some(agent) = self.selected_agent().cloned() else { return };
-                let owner = agent.id.clone();
                 if self.ready(agent.clone()).is_none() {
                     return;
                 }
-                let mut session = Session::new(&owner);
+                let mut session = Session::new(&agent.id);
                 session.workdir.clone_from(&self.pending_folder);
                 // Asked for here, made when the message goes.
                 session.worktree = self.pending_worktree.then(atroxabot_core::Worktree::default);
@@ -1155,7 +1134,7 @@ impl Shell {
             };
             thread.session.entries.push(atroxabot_core::Entry::Note { text });
         }
-        // An account (Claude's or Codex's) that never saw this conversation is told what was said.
+        // An account that never saw this conversation is told what was said.
         let foreign = thread.session.remote.is_empty() || thread.session.account != connection.id;
         if connection.kind.is_account() && foreign {
             let earlier = thread.session.digest(TAKEOVER_BUDGET);
@@ -1173,6 +1152,15 @@ impl Shell {
             }
             thread.session.remote.clear();
             thread.session.account.clone_from(&connection.id);
+        }
+        // A turn elsewhere is one the account's own conversation misses: the account takes the session over
+        // again when it comes back, and a process still there (it was at work when the session left) goes.
+        if !connection.kind.is_account() && !thread.session.remote.is_empty() {
+            thread.session.remote.clear();
+            if thread.live {
+                thread.background_lost();
+                actions.push(Action::CloseLive(session.to_owned()));
+            }
         }
         // A session that kept no provider (or whose provider is gone) keeps what it answers with now.
         if thread.session.provider != chosen.connection {
@@ -1333,8 +1321,7 @@ impl Shell {
             }
             return;
         }
-        let on_call = self.call.as_ref().is_some_and(|call| call.session == session);
-        let speaking = on_call && self.call.as_ref().is_some_and(|call| !call.hold);
+        let speaking = self.call.as_ref().is_some_and(|call| call.session == session && !call.hold);
         let suggesting = self.suggesting();
         let Some(thread) = self.threads.get_mut(session) else { return };
         thread.session.apply(&event);
@@ -1356,28 +1343,18 @@ impl Shell {
                 entries: vec![atroxabot_core::Entry::from(reply)],
                 ..Session::default()
             };
-            if let Some(mut record) = Ledger::collect(std::slice::from_ref(&spent)).records.pop()
+            if let Some(record) = Ledger::collect(std::slice::from_ref(&spent)).records.pop()
                 && record.input + record.output > 0
             {
-                record.provider = ran_on(thread, &self.agents);
-                if let Some(connection) = self.config.connection(&record.provider) {
-                    record.provider_mark = menu::icon_key(&connection);
-                    record.provider_name = connection.name;
-                }
-                actions.push(Action::LogUsage(Box::new(record)));
+                actions.push(log_usage(record, thread, &self.agents, &self.config));
             }
         }
         // What a response used goes to the usage log, which outlives the session: a record, or one
         // for each model its turn's requests were counted for.
         if matches!(event, AgentEvent::ReplyEnded { .. }) {
-            for mut record in Ledger::latest(&thread.session) {
+            for record in Ledger::latest(&thread.session) {
                 if record.input + record.output > 0 || !record.tools.is_empty() {
-                    record.provider = ran_on(thread, &self.agents);
-                    if let Some(connection) = self.config.connection(&record.provider) {
-                        record.provider_mark = menu::icon_key(&connection);
-                        record.provider_name = connection.name;
-                    }
-                    actions.push(Action::LogUsage(Box::new(record)));
+                    actions.push(log_usage(record, thread, &self.agents, &self.config));
                 }
             }
         }
@@ -1536,12 +1513,28 @@ impl Shell {
     }
 
     /// Stores a changed agent; sessions of it that are idle start their
-    /// Claude Agent again with the new settings on the next message.
+    /// account's process again with the new settings on the next message.
     fn update_agent(&mut self, agent: Agent, actions: &mut Vec<Action>) {
-        for thread in self.threads.values_mut().filter(|t| t.session.agent == agent.id && !t.at_work()) {
-            thread.live = false;
-            actions.push(Action::CloseLive(thread.session.id.clone()));
+        let sessions: Vec<String> =
+            self.threads.values().filter(|t| t.session.agent == agent.id).map(|t| t.session.id.clone()).collect();
+        for session in sessions {
+            self.close_idle(&session, actions);
         }
+        self.store_agent(agent, actions);
+    }
+
+    /// Closes the process of `session` unless it is at work: what changed (its provider, its folder, its
+    /// agent) is for another one, started with the next message.
+    fn close_idle(&mut self, session: &str, actions: &mut Vec<Action>) {
+        if let Some(thread) = self.threads.get_mut(session).filter(|thread| !thread.at_work()) {
+            thread.live = false;
+            actions.push(Action::CloseLive(session.to_owned()));
+        }
+    }
+
+    /// Stores a changed agent and leaves the processes of its sessions be: for what they take as they run
+    /// (another model or effort), and for what is one session's own (its provider, its folder).
+    fn store_agent(&mut self, agent: Agent, actions: &mut Vec<Action>) {
         match self.agents.iter_mut().find(|a| a.id == agent.id) {
             Some(existing) => *existing = agent.clone(),
             None => self.agents.push(agent.clone()),
@@ -1966,7 +1959,7 @@ impl Shell {
         let mut y = canvas.y + theme::HEADER_HEIGHT + 8.0;
         let mut close = None;
         for (index, notice) in self.notices.iter().enumerate() {
-            let text = p.layout(&notice.text, theme::SMALL, Some(width - 60.0));
+            let text = p.layout(notice, theme::SMALL, Some(width - 60.0));
             let card = Rect::new(x, y, width, text.height() + 24.0);
             p.shadow(Rect::new(card.x, card.y + 4.0, card.w, card.h), t.shadow, theme::RADIUS, 14.0);
             p.bordered(card, t.surface, theme::RADIUS, 1.0, fade(t.danger, 0.5));
@@ -2211,8 +2204,7 @@ impl Shell {
                     }
                 }
                 None if finding => {
-                    let open = self.current.as_deref().and_then(|id| self.threads.get_mut(id));
-                    if let Some(find) = open.and_then(|thread| thread.find.as_mut()) {
+                    if let Some(find) = self.thread_mut().and_then(|thread| thread.find.as_mut()) {
                         find.editor.insert(text);
                     }
                 }
@@ -2253,9 +2245,7 @@ impl Shell {
             CallEvent::Problem(text) => self.notify(text),
             CallEvent::Ended(reason) => {
                 self.end_call(actions);
-                if let Some(reason) = reason {
-                    self.notify(format!("The call ended: {reason}"));
-                }
+                self.notify(format!("The call ended: {reason}"));
             }
         }
     }
@@ -2267,6 +2257,17 @@ fn ran_on(thread: &Thread, agents: &[Agent]) -> String {
     let own = || agents.iter().find(|agent| agent.id == thread.session.agent).map(|agent| &agent.connection);
     let known = [&thread.sent_on, &thread.session.provider].into_iter().find(|provider| !provider.is_empty());
     known.or_else(own).cloned().unwrap_or_default()
+}
+
+/// What logs `record` of what the turn of `thread` used: under the provider it runs on, with that
+/// provider's name and mark, which the log keeps for when the provider is gone.
+fn log_usage(mut record: Record, thread: &Thread, agents: &[Agent], config: &Config) -> Action {
+    record.provider = ran_on(thread, agents);
+    if let Some(connection) = config.connection(&record.provider) {
+        record.provider_mark = menu::icon_key(&connection);
+        record.provider_name = connection.name;
+    }
+    Action::LogUsage(Box::new(record))
 }
 
 /// Takes what a turn just reported of an account's limits into what is
@@ -2338,11 +2339,6 @@ fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// When a turn started, for "12s".
-fn elapsed(since: Option<Instant>) -> u64 {
-    since.map_or(0, |since| since.elapsed().as_secs())
-}
-
 /// A folder as a chip shows it: its name, or "Home" for none.
 fn folder_label(folder: &str) -> &str {
     if folder.is_empty() { "Home" } else { folder_name(folder) }
@@ -2350,7 +2346,7 @@ fn folder_label(folder: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use atroxabot_core::Entry;
+    use atroxabot_core::{Entry, Usage};
 
     use super::*;
 
@@ -2395,7 +2391,7 @@ mod tests {
         assert_eq!((folder_label(""), folder_label("C:\\code\\parser")), ("Home", "parser"));
     }
 
-    fn signed_in(shell: &mut Shell) {
+    pub(super) fn signed_in(shell: &mut Shell) {
         let mut info = ClaudeInfo::default();
         info.account.email = "me@example.com".into();
         shell.claude_info(Connection::CLAUDE_AGENT, Ok(info));
@@ -2495,15 +2491,27 @@ mod tests {
 
     /// Draws one frame of `shell` at 1440 by 900 with the mouse as `ui` has it.
     pub(super) fn paint(shell: &mut Shell, ui: &mut Ui) {
+        paints(shell, ui, 1);
+    }
+
+    /// Draws `frames` such frames: time for the view to ease where it is headed.
+    fn paints(shell: &mut Shell, ui: &mut Ui, frames: usize) {
+        paints_at(shell, ui, (1440.0, 900.0), frames);
+    }
+
+    /// Draws `frames` frames of `shell` in a window `size` large.
+    fn paints_at(shell: &mut Shell, ui: &mut Ui, size: (f32, f32), frames: usize) {
         let fonts = crate::text::Fonts::load();
         let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
-        let mut instances = Vec::new();
-        let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        let palette = Scheme::Black.palette();
-        ui.begin(0.016, 1.0);
-        let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
-        shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
-        ui.end();
+        let view = Rect::new(0.0, 0.0, size.0, size.1);
+        for _ in 0..frames {
+            let mut instances = Vec::new();
+            ui.begin(0.016, 1.0);
+            let mut p =
+                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+            shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
+            ui.end();
+        }
     }
 
     #[test]
@@ -2643,15 +2651,7 @@ mod tests {
         let call =
             atroxabot_core::ToolUse { id: "t".into(), name: "Read".into(), ..atroxabot_core::ToolUse::default() };
         shell.agent_event(&session, AgentEvent::ToolCall(call), &mut actions);
-        let ended = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::default(),
-            model: "claude-opus-5-5".into(),
-            usage: atroxabot_core::Usage::new(1_200, 40),
-            cost: 0.02,
-            problem: String::new(),
-        };
-        shell.agent_event(&session, ended, &mut actions);
+        shell.agent_event(&session, replied("claude-opus-5-5", Usage::new(1_200, 40)), &mut actions);
         let logged: Vec<_> =
             actions.iter().filter_map(|a| if let Action::LogUsage(record) = a { Some(record) } else { None }).collect();
         assert_eq!(logged.len(), 1, "one line per reply");
@@ -2665,16 +2665,8 @@ mod tests {
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         shell.send("/compact", false, Vec::new(), &mut actions);
         actions.clear();
-        let empty = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::default(),
-            model: String::new(),
-            usage: atroxabot_core::Usage::default(),
-            cost: 0.0,
-            problem: String::new(),
-        };
         shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
-        shell.agent_event(&session, empty, &mut actions);
+        shell.agent_event(&session, replied("", Usage::default()), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::LogUsage(_))));
         // Limits are kept as they come in.
         let limits = Limits { at: 5, status: "allowed".into(), ..Limits::default() };
@@ -2711,17 +2703,7 @@ mod tests {
 
     #[test]
     fn another_claude_account_is_told_what_was_said() {
-        let agent = Agent::new("Scout");
-        let mut config = Config::default();
-        config.connections.push(Connection {
-            id: "work".into(),
-            config_dir: "/accounts/work".into(),
-            ..Connection::claude_agent()
-        });
-        let mut shell = Shell::new(config, vec![agent], Vec::new());
-        let mut actions = Vec::new();
-        shell.start(&mut actions);
-        signed_in(&mut shell);
+        let (mut shell, mut actions) = two_claude_accounts();
         shell.send("Hello", false, Vec::new(), &mut actions);
         let session = shell.current.clone().unwrap();
         shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
@@ -2736,9 +2718,6 @@ mod tests {
 
         // The other account has no history of it: it gets the gist, and its own session.
         shell.choose(Menu::Provider, "work", &mut actions);
-        let mut info = ClaudeInfo::default();
-        info.account.email = "me@work.example".into();
-        shell.claude_info("work", Ok(info));
         actions.clear();
         shell.send("And now?", false, Vec::new(), &mut actions);
         let taken_over = actions.iter().find_map(|a| match a {
@@ -2817,7 +2796,6 @@ mod tests {
         assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
     }
 
-    /// A shell whose agent (on a Claude account) is answering "Fix the bug": the session's id.
     /// What an MCP server asks rides on the approval card as the server's: a yes to its page opens the page,
     /// and a no tells it only no, leaving what the user wrote for the agent.
     #[test]
@@ -2931,16 +2909,8 @@ mod tests {
         shell.start(&mut actions);
         let session = working(&mut shell, &mut actions);
         shell.config.panel = true;
-        let ended = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::Messages,
-            model: "claude-x".into(),
-            usage: atroxabot_core::Usage { input_tokens: 250_000, output_tokens: 10, ..Default::default() },
-            cost: 0.0,
-            problem: String::new(),
-        };
         shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
-        shell.agent_event(&session, ended, &mut actions);
+        shell.agent_event(&session, replied("claude-x", Usage::new(250_000, 10)), &mut actions);
         let until = unix_now() + 3_000;
         shell.agent_event(&session, AgentEvent::Cached(until), &mut actions);
         assert_eq!(shell.cache_turns(), None, "at work, every request keeps it");
@@ -2965,8 +2935,8 @@ mod tests {
         let watch = AgentEvent::Background { id: "b1".into(), what: "Watch the build".into(), ended: false };
         shell.agent_event(&session, watch, &mut actions);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
-        shell.choose(Menu::Model, "haiku", &mut actions);
         actions.clear();
+        shell.choose(Menu::Model, "haiku", &mut actions);
         shell.send("And now?", false, Vec::new(), &mut actions);
         let model = actions.iter().find_map(|a| match a {
             Action::Send { agent, .. } => Some(agent.model.clone()),
@@ -2975,6 +2945,52 @@ mod tests {
         assert_eq!(model.as_deref(), Some("haiku"));
         assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
         assert_eq!(shell.threads[&session].background.len(), 1, "the build is still watched");
+    }
+
+    /// Nor is a process with nothing to do closed for another model or effort: it takes them as it runs,
+    /// asked with the next message. Another provider is another process.
+    #[test]
+    fn another_model_or_effort_keeps_an_idle_process() {
+        let mut config = Config::default();
+        config.connections.push(Connection { id: "or".into(), kind: ConnectionKind::OpenAi, ..Connection::default() });
+        let mut shell = Shell::new(config, vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let mut info = ClaudeInfo::default();
+        info.account.email = "me@example.com".into();
+        let model = |value: &str, resolved: &str| atroxabot_core::ClaudeModel {
+            value: value.into(),
+            resolved: resolved.into(),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            ..atroxabot_core::ClaudeModel::default()
+        };
+        info.models = vec![model("default", "claude-sonnet-5-5"), model("haiku", "claude-haiku-5-5")];
+        shell.claude_info(Connection::CLAUDE_AGENT, Ok(info));
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert!(!shell.threads[&session].at_work());
+        actions.clear();
+        shell.choose(Menu::Model, "haiku", &mut actions);
+        let mut agent = shell.agent_in_use().expect("agent");
+        agent.effort = "high".into();
+        shell.choose_thinking(agent, &mut actions);
+        assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))), "the process that runs is kept");
+        assert!(shell.threads[&session].live);
+        let own = shell.selected_agent().expect("agent");
+        assert_eq!((own.model.as_str(), own.effort.as_str()), ("haiku", "high"), "its next sessions start so");
+        shell.send("And now?", false, Vec::new(), &mut actions);
+        let sent = actions.iter().find_map(|a| match a {
+            Action::Send { agent, .. } => Some((agent.model.clone(), agent.effort.clone())),
+            _ => None,
+        });
+        assert_eq!(sent, Some(("haiku".into(), "high".into())), "which is asked for them with the message");
+        assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
+        // Through another provider nothing of that process is of use.
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        actions.clear();
+        shell.choose(Menu::Provider, "or", &mut actions);
+        assert!(actions.iter().any(|a| matches!(a, Action::CloseLive(closed) if *closed == session)));
+        assert!(!shell.threads[&session].live);
     }
 
     #[test]
@@ -3055,36 +3071,6 @@ mod tests {
         shell.thread_mut().expect("open").open_agent(Some("old-agent".into()));
         shell.send("and the tests", false, Vec::new(), &mut actions);
         assert_eq!(shell.thread().expect("open").sub, None, "a follow-up");
-    }
-
-    /// Draws `frames` frames of `shell`, as [`paint`] does: time for the view to ease where it is headed.
-    fn paints(shell: &mut Shell, ui: &mut Ui, frames: usize) {
-        let fonts = crate::text::Fonts::load();
-        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
-        let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        for _ in 0..frames {
-            let mut instances = Vec::new();
-            ui.begin(0.016, 1.0);
-            let mut p =
-                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
-            shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
-            ui.end();
-        }
-    }
-
-    /// Draws `frames` frames of `shell` in a window `size` large.
-    fn paints_at(shell: &mut Shell, ui: &mut Ui, size: (f32, f32), frames: usize) {
-        let fonts = crate::text::Fonts::load();
-        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
-        let view = Rect::new(0.0, 0.0, size.0, size.1);
-        for _ in 0..frames {
-            let mut instances = Vec::new();
-            ui.begin(0.016, 1.0);
-            let mut p =
-                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
-            shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
-            ui.end();
-        }
     }
 
     /// A day's work in the open session, with how many tool calls its conversation shows.
@@ -3240,12 +3226,25 @@ mod tests {
         assert_eq!(shell.thread().expect("open").sub_progress(), Some(1.0), "at its end, not its start");
     }
 
+    /// Has the agent of `shell` (on a Claude account) answer "Fix the bug": the session's id.
     fn working(shell: &mut Shell, actions: &mut Vec<Action>) -> String {
         signed_in(shell);
         shell.send("Fix the bug", false, Vec::new(), actions);
         let session = shell.current.clone().expect("a session");
         shell.agent_event(&session, AgentEvent::Remote("r1".into()), actions);
         session
+    }
+
+    /// A reply of `model` ends, having used `usage`.
+    fn replied(model: &str, usage: Usage) -> AgentEvent {
+        AgentEvent::ReplyEnded {
+            raw: Vec::new(),
+            wire: atroxabot_core::Wire::default(),
+            model: model.into(),
+            usage,
+            cost: 0.0,
+            problem: String::new(),
+        }
     }
 
     fn sent_texts(actions: &[Action]) -> Vec<String> {
@@ -3547,6 +3546,68 @@ mod tests {
     }
 
     #[test]
+    fn an_account_takes_a_session_over_again_after_a_turn_elsewhere() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        let api = Connection { id: "api".into(), kind: ConnectionKind::ClaudeApi, ..Connection::default() };
+        shell.config.connections.push(api);
+        shell.send("One", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::Text("Answer one.".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        // A turn through an API, which the account's own conversation never sees.
+        shell.choose(Menu::Provider, "api", &mut actions);
+        shell.send("Two", false, Vec::new(), &mut actions);
+        assert_eq!(sent_to(&actions).len(), 2);
+        shell.agent_event(&session, AgentEvent::Text("Answer two.".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        shell.choose(Menu::Provider, Connection::CLAUDE_AGENT, &mut actions);
+        actions.clear();
+        shell.send("Three", false, Vec::new(), &mut actions);
+        let taken_over = (Connection::CLAUDE_AGENT.to_owned(), String::new(), true);
+        assert_eq!(sent_to(&actions), [taken_over], "told what was said, not resumed where it missed a turn");
+    }
+
+    #[test]
+    fn what_is_one_sessions_own_leaves_the_processes_of_the_others_be() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        let mut idle = |shell: &mut Shell, remote: &str| {
+            shell.new_session();
+            shell.send("Go", false, Vec::new(), &mut actions);
+            let session = shell.current.clone().unwrap();
+            shell.agent_event(&session, AgentEvent::Remote(remote.into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+            session
+        };
+        let (other, open) = (idle(&mut shell, "r1"), idle(&mut shell, "r2"));
+        let closed = |actions: &[Action]| -> Vec<String> {
+            let closed = |action: &Action| match action {
+                Action::CloseLive(session) => Some(session.clone()),
+                _ => None,
+            };
+            actions.iter().filter_map(closed).collect()
+        };
+        // Another folder: the open session's process runs in the one it was started in.
+        let mut actions = Vec::new();
+        shell.set_folder("/tmp/elsewhere", &mut actions);
+        assert_eq!(closed(&actions), std::slice::from_ref(&open));
+        assert!(shell.threads[&other].live && !shell.threads[&open].live);
+        assert_eq!(shell.selected_agent().unwrap().workdir, "/tmp/elsewhere", "where its next sessions start");
+        // Another provider: the same.
+        shell.send("Go on", false, Vec::new(), &mut actions);
+        shell.agent_event(&open, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        actions.clear();
+        shell.choose(Menu::Provider, "work", &mut actions);
+        assert_eq!(closed(&actions), std::slice::from_ref(&open));
+        assert!(shell.threads[&other].live && !shell.threads[&open].live);
+        // The agent's own settings are those of every session of it.
+        let edited = Agent { instructions: "Be brief.".into(), ..shell.selected_agent().unwrap().clone() };
+        actions.clear();
+        shell.save_agent(edited, &mut actions);
+        assert!(closed(&actions).contains(&other));
+    }
+
+    #[test]
     fn what_is_sent_while_a_session_is_read_waits_for_its_messages() {
         let (mut shell, mut actions) = two_claude_accounts();
         // A saved session with a history, left on the other account with a model of its own.
@@ -3611,15 +3672,7 @@ mod tests {
         shell.choose(Menu::Provider, "work", &mut actions);
         actions.clear();
         shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
-        let ended = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::default(),
-            model: "claude-opus-5-5".into(),
-            usage: atroxabot_core::Usage::new(1_200, 40),
-            cost: 0.02,
-            problem: String::new(),
-        };
-        shell.agent_event(&session, ended, &mut actions);
+        shell.agent_event(&session, replied("claude-opus-5-5", Usage::new(1_200, 40)), &mut actions);
         let logged: Vec<_> =
             actions.iter().filter_map(|a| if let Action::LogUsage(record) = a { Some(record) } else { None }).collect();
         assert_eq!(logged.len(), 1);
@@ -3631,19 +3684,7 @@ mod tests {
 
     #[test]
     fn the_plan_usage_is_of_the_account_the_top_bar_names() {
-        let mut config = Config::default();
-        config.connections.push(Connection {
-            id: "work".into(),
-            config_dir: "/accounts/work".into(),
-            ..Connection::claude_agent()
-        });
-        let mut shell = Shell::new(config, vec![Agent::new("Scout")], Vec::new());
-        let mut actions = Vec::new();
-        shell.start(&mut actions);
-        signed_in(&mut shell);
-        let mut info = ClaudeInfo::default();
-        info.account.email = "me@work.example".into();
-        shell.claude_info("work", Ok(info));
+        let (mut shell, mut actions) = two_claude_accounts();
         shell.send("Hello", false, Vec::new(), &mut actions);
         let session = shell.current.clone().unwrap();
         assert_eq!(shell.limits_account().as_deref(), Some(Connection::CLAUDE_AGENT));
@@ -3807,7 +3848,7 @@ mod tests {
         actions.clear();
         shell.send("Hello", false, Vec::new(), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })) && shell.current.is_none());
-        assert!(shell.notices.last().is_some_and(|notice| notice.text.contains("is not signed in")));
+        assert!(shell.notices.last().is_some_and(|notice| notice.contains("is not signed in")));
 
         // Signed in (with where the plan's limits stand): it goes, with Codex's default model at its effort.
         let CodexAccount::Ready(info) = shell.codex[&account.id].clone() else { panic!("known") };
@@ -3906,7 +3947,7 @@ mod tests {
         assert_eq!(shell.standing(&account), Standing::Missing);
         shell.send("Hello", false, Vec::new(), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })));
-        assert!(shell.notices.iter().any(|notice| notice.text.contains("Antigravity is not installed")));
+        assert!(shell.notices.iter().any(|notice| notice.contains("Antigravity is not installed")));
 
         // Back in the window with the settings open, it is looked for again, once however often.
         shell.modal = Some(Modal::Settings(Box::new(settings::Settings::new(settings::Tab::Providers))));

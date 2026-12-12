@@ -25,11 +25,10 @@ use atroxabot_acp as sdk;
 use serde_json::{Map, Value, json};
 
 use crate::agent::{Agent, Autonomy};
-use crate::attach;
 use crate::config::{Config, Connection, ConnectionKind, McpServer, write_private};
 use crate::engine::{AgentEvent, Ask, FollowUp, Verdict};
 use crate::responses::Usage;
-use crate::session::{Session, Spent, ToolUse};
+use crate::session::{Session, ToolUse};
 
 /// What is particular to one agent in what the engine says and keeps.
 #[derive(Debug, Clone, Copy, Default)]
@@ -120,11 +119,10 @@ pub(crate) fn refresh_known(file: &Path, id: &str, version: &str, offered: &sdk:
     }
     let own = info.catalog.model.clone();
     info.catalog = if known.is_some() && listed(&own) {
-        let efforts = info.efforts.iter().find(|(of, _)| *of == own).map(|(_, levels)| levels.clone());
         sdk::Catalog {
             models: offered.models.clone(),
+            efforts: levels_of(&info.efforts, &own),
             model: own,
-            efforts: efforts.unwrap_or_default(),
             effort: info.catalog.effort.clone(),
         }
     } else {
@@ -133,6 +131,11 @@ pub(crate) fn refresh_known(file: &Path, id: &str, version: &str, offered: &sdk:
     if known.as_ref() != Some(&info) {
         keep_info(file, id, Some(&info));
     }
+}
+
+/// The levels of `model` among `efforts`, each a model and its levels; none where it is not among them.
+pub(crate) fn levels_of(efforts: &[(String, Vec<sdk::Effort>)], model: &str) -> Vec<sdk::Effort> {
+    efforts.iter().find(|(of, _)| of == model).map(|(_, levels)| levels.clone()).unwrap_or_default()
 }
 
 /// What an account offers, as it is kept.
@@ -183,7 +186,7 @@ fn info_of(kept: &Value) -> Option<sdk::Info> {
         })
         .collect();
     let model = text(kept, "model");
-    let in_use = efforts.iter().find(|(of, _)| *of == model).map(|(_, levels)| levels.clone()).unwrap_or_default();
+    let in_use = levels_of(&efforts, &model);
     let commands = list(kept, "commands")
         .iter()
         .map(|command| sdk::SlashCommand {
@@ -235,7 +238,7 @@ impl Policy {
     /// Whether every file `tool` touches is the agent's own: in its folder, or among its notes.
     fn within(&self, tool: &sdk::Tool) -> bool {
         let changed = tool.diffs.iter().map(|diff| diff.path.as_str());
-        let mut touched = changed.chain(tool.locations.iter().map(|(path, _)| path.as_str())).peekable();
+        let mut touched = changed.chain(tool.locations.iter().map(String::as_str)).peekable();
         touched.peek().is_some() && touched.all(|path| self.owns(Path::new(path)))
     }
 
@@ -361,12 +364,6 @@ pub(crate) fn start(
 }
 
 impl AcpAgent {
-    /// Which agent it is.
-    #[must_use]
-    pub fn dialect(&self) -> sdk::Dialect {
-        self.product.dialect
-    }
-
     /// Sends the user's message with the `files` that go with it (pictures
     /// for the model to look at, the rest named by path); the reply arrives
     /// as events.
@@ -447,20 +444,7 @@ impl AcpAgent {
 /// A message as the agent takes it: the words (with the paths of files
 /// that are not pictures), then the pictures.
 fn input(text: &str, files: &[String]) -> Vec<sdk::Input> {
-    let picture = |file: &&String| {
-        let small =
-            std::fs::metadata(file.as_str()).is_ok_and(|meta| meta.is_file() && meta.len() <= attach::MAX_IMAGE);
-        small && attach::media_type(file).is_some()
-    };
-    let (pictures, named): (Vec<&String>, Vec<&String>) = files.iter().partition(picture);
-    let named: Vec<&str> = named.into_iter().map(String::as_str).collect();
-    let text = attach::with_paths(text, &named);
-    let mut input = Vec::new();
-    if !text.trim().is_empty() || pictures.is_empty() {
-        input.push(sdk::Input::Text(text));
-    }
-    input.extend(pictures.into_iter().map(|file| sdk::Input::LocalImage(PathBuf::from(file))));
-    input
+    crate::codex::message(text, files, sdk::Input::Text, sdk::Input::LocalImage)
 }
 
 /// The app's MCP servers as the agent takes them, for this run only.
@@ -484,7 +468,7 @@ fn call_of(tool: &sdk::Tool) -> (String, Value) {
     let given = |key: &str| tool.input.get(key).and_then(Value::as_str).map(str::to_owned);
     let file = || {
         let changed = tool.diffs.first().map(|diff| diff.path.clone());
-        changed.or_else(|| tool.locations.first().map(|(path, _)| path.clone())).unwrap_or_default()
+        changed.or_else(|| tool.locations.first().cloned()).unwrap_or_default()
     };
     // What it is given says most; where it gives nothing, what it calls itself does.
     let or_given = |shaped: Value| if tool.input.is_object() { tool.input.clone() } else { shaped };
@@ -588,7 +572,7 @@ struct Mapper {
     product: Product,
     /// Whether a reply is being written.
     replying: bool,
-    /// The session asked to continue a conversation Antigravity has.
+    /// The session asked to continue a conversation the agent has.
     asked_resume: bool,
     /// The session is open.
     ready: bool,
@@ -696,31 +680,10 @@ impl Mapper {
             cached_tokens: spent.cached_input,
             cache_write_tokens: spent.cache_write_input,
         };
-        if !turn.is_empty() {
-            let turn = vec![Spent { model: self.model.clone(), usage: turn, cost: 0.0 }];
-            out.push(AgentEvent::Spent { turn, total: Vec::new() });
-        }
         let (held, size) = self.context;
         // What the context holds is what the next request reads: the turn's own count where it says none.
-        let usage = Usage {
-            input_tokens: if held > 0 { held } else { spent.input },
-            output_tokens: spent.output,
-            cached_tokens: spent.cached_input,
-            cache_write_tokens: spent.cache_write_input,
-        };
-        out.push(AgentEvent::ReplyEnded {
-            wire: crate::Wire::Messages,
-            raw: Vec::new(),
-            model: self.model.clone(),
-            usage,
-            cost: 0.0,
-            problem: problem.clone().unwrap_or_default(),
-        });
-        if size > 0 {
-            out.push(AgentEvent::Window(size));
-        }
-        out.push(AgentEvent::Status(String::new()));
-        out.push(AgentEvent::TurnEnded { problem });
+        let usage = Usage { input_tokens: if held > 0 { held } else { spent.input }, ..turn };
+        crate::codex::turn_ended(&self.model, turn, usage, size, problem, out);
         // What was handed over and not taken in goes again from the app.
         let mut shared = lock(&self.shared);
         shared.follow_ups.clear();
@@ -762,7 +725,7 @@ impl Mapper {
                 self.begin(&mut out);
             }
             // A message handed over during the turn is taken in: the model reads it here.
-            sdk::Event::UserMessage { client_id: Some(id), .. } => {
+            sdk::Event::UserMessage { client_id: Some(id) } => {
                 let taken = lock(&self.shared).follow_ups.remove(&id);
                 if let Some(FollowUp { id, text, files }) = taken {
                     self.text_of = None;
@@ -909,9 +872,8 @@ impl Mapper {
                 self.lingering.clear();
                 out.push(AgentEvent::Disconnected(why));
             }
-            // Its own prompt coming back, the mode it works in (which the answers above go by), and
-            // what the binary writes to its standard error.
-            sdk::Event::UserMessage { .. } | sdk::Event::Mode(_) | sdk::Event::Stderr(_) => {}
+            // Its own prompt coming back, and the mode it works in (which the answers above go by).
+            sdk::Event::UserMessage { .. } | sdk::Event::Mode(_) => {}
         }
         out
     }
@@ -942,6 +904,12 @@ mod tests {
         sdk::Tool { id: id.into(), title: "Running a tool".into(), kind, status, ..sdk::Tool::default() }
     }
 
+    /// A session that opened on a new conversation, answering with `model`.
+    fn ready(session_id: &str, model: &str) -> sdk::Event {
+        let catalog = sdk::Catalog { model: model.into(), ..sdk::Catalog::default() };
+        sdk::Event::Ready { session_id: session_id.into(), resumed: false, version: String::new(), catalog }
+    }
+
     fn completed(status: sdk::TurnStatus, stop_reason: &str, error: Option<&str>) -> sdk::Event {
         sdk::Event::TurnCompleted {
             status,
@@ -954,12 +922,11 @@ mod tests {
     #[test]
     fn a_turn_is_one_reply_with_its_calls_and_what_it_used() {
         let mut mapper = mapper();
-        let catalog = sdk::Catalog { model: "gemini-3-pro".into(), ..sdk::Catalog::default() };
-        let ready = sdk::Event::Ready { session_id: "s1".into(), resumed: false, version: "1.5.12".into(), catalog };
-        assert_eq!(mapper.map(ready), [AgentEvent::Remote("s1".into()), AgentEvent::Status(String::new())]);
+        let opened = mapper.map(ready("s1", "gemini-3-pro"));
+        assert_eq!(opened, [AgentEvent::Remote("s1".into()), AgentEvent::Status(String::new())]);
         assert_eq!(mapper.map(sdk::Event::TurnStarted), [AgentEvent::Working, AgentEvent::ReplyStarted]);
         // Its own prompt comes back, and is not a follow-up.
-        assert!(mapper.map(sdk::Event::UserMessage { client_id: None, text: "Run the tests".into() }).is_empty());
+        assert!(mapper.map(sdk::Event::UserMessage { client_id: None }).is_empty());
         let text = |of: &str, text: &str| sdk::Event::TextDelta { message_id: Some(of.into()), text: text.into() };
         assert_eq!(mapper.map(text("m1", "I'll run ")), [AgentEvent::Text("I'll run ".into())]);
         assert_eq!(mapper.map(text("m1", "them.")), [AgentEvent::Text("them.".into())]);
@@ -995,7 +962,7 @@ mod tests {
         let ended = mapper.map(completed(sdk::TurnStatus::Completed, "end_turn", None));
         // What the turn used is what Antigravity counted for it; how full the context is, is said apart.
         let used = Usage { input_tokens: 900, output_tokens: 40, cached_tokens: 700, cache_write_tokens: 0 };
-        let turn = vec![Spent { model: "gemini-3-pro".into(), usage: used, cost: 0.0 }];
+        let turn = vec![crate::session::Spent { model: "gemini-3-pro".into(), usage: used, cost: 0.0 }];
         assert_eq!(ended[0], AgentEvent::Spent { turn, total: Vec::new() });
         let AgentEvent::ReplyEnded { usage, model, problem, .. } = &ended[1] else { panic!("the reply ends") };
         assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (12_000, 700, 40));
@@ -1103,14 +1070,8 @@ mod tests {
         let mut mapper = Mapper { asked_resume: true, ..mapper() };
         // A conversation Antigravity lost is said once, in the app's words.
         assert!(mapper.map(sdk::Event::Warning("the conversation could not be continued (gone)".into())).is_empty());
-        let ready = sdk::Event::Ready {
-            session_id: "s2".into(),
-            resumed: false,
-            version: String::new(),
-            catalog: sdk::Catalog::default(),
-        };
         assert!(
-            matches!(&mapper.map(ready)[..], [AgentEvent::Remote(_), AgentEvent::Status(_), AgentEvent::Note(note)] if note.contains("starts over"))
+            matches!(&mapper.map(ready("s2", ""))[..], [AgentEvent::Remote(_), AgentEvent::Status(_), AgentEvent::Note(note)] if note.contains("starts over"))
         );
         assert_eq!(
             mapper.map(sdk::Event::Warning("Antigravity did not take the model x: no".into())),
@@ -1120,7 +1081,7 @@ mod tests {
         mapper.map(sdk::Event::TurnStarted);
         let follow_up = FollowUp { id: "f1".into(), text: "Also the docs".into(), files: Vec::new() };
         lock(&mapper.shared).follow_ups.insert("f1".into(), follow_up);
-        let taken = mapper.map(sdk::Event::UserMessage { client_id: Some("f1".into()), text: "Also the docs".into() });
+        let taken = mapper.map(sdk::Event::UserMessage { client_id: Some("f1".into()) });
         assert!(matches!(&taken[..], [AgentEvent::FollowUp { id, text, .. }] if id == "f1" && text == "Also the docs"));
 
         // Out of quota: the app is told, to wait for it or go on elsewhere.
@@ -1207,7 +1168,6 @@ mod tests {
 
     #[test]
     fn calls_are_named_as_the_app_knows_their_like() {
-        let named = |tool: &sdk::Tool| call_of(tool);
         // A server's tool by its server and its own name; one that says no server by its name alone.
         let served = sdk::Tool {
             mcp: true,
@@ -1216,23 +1176,23 @@ mod tests {
             input: json!({ "page": 2 }),
             ..tool("m", sdk::ToolKind::Execute, sdk::ToolStatus::InProgress)
         };
-        assert_eq!(named(&served), ("mcp__chrome-devtools__list_pages".into(), json!({ "page": 2 })));
+        assert_eq!(call_of(&served), ("mcp__chrome-devtools__list_pages".into(), json!({ "page": 2 })));
         let unsorted = sdk::Tool { mcp: true, name: "mcp_files_list".into(), ..served.clone() };
-        assert_eq!(named(&sdk::Tool { server: None, ..unsorted }).0, "mcp_files_list");
+        assert_eq!(call_of(&sdk::Tool { server: None, ..unsorted }).0, "mcp_files_list");
         // A tool of Antigravity's own that the app has no word for keeps its name, not the binary's sentence.
         let own = sdk::Tool {
             title: "Running html_render".into(),
             name: "html_render".into(),
             ..tool("o", sdk::ToolKind::Other, sdk::ToolStatus::InProgress)
         };
-        assert_eq!(named(&own).0, "html_render");
-        assert_eq!(named(&tool("o", sdk::ToolKind::Other, sdk::ToolStatus::InProgress)).0, "Running a tool");
+        assert_eq!(call_of(&own).0, "html_render");
+        assert_eq!(call_of(&tool("o", sdk::ToolKind::Other, sdk::ToolStatus::InProgress)).0, "Running a tool");
         // A search of the web says what it looks for.
         let web = sdk::Tool {
             input: json!({ "query": "rust 2024" }),
             ..tool("w", sdk::ToolKind::WebSearch, sdk::ToolStatus::InProgress)
         };
-        assert_eq!(named(&web), ("WebSearch".into(), json!({ "query": "rust 2024" })));
+        assert_eq!(call_of(&web), ("WebSearch".into(), json!({ "query": "rust 2024" })));
         // Another agent: what it is there for and what it is asked, one or several.
         let one = sdk::Tool {
             name: "invoke_subagent".into(),
@@ -1241,12 +1201,12 @@ mod tests {
         };
         let expected =
             json!({ "description": "Codebase Researcher", "prompt": "Find the parser.", "subagent_type": "research" });
-        assert_eq!(named(&one), ("Agent".into(), expected));
+        assert_eq!(call_of(&one), ("Agent".into(), expected));
         let several =
             json!({ "Subagents": [{ "Role": "Reader", "Prompt": "Read." }, { "Role": "Writer", "Prompt": "Write." }] });
-        let (_, input) = named(&sdk::Tool { input: several, ..one.clone() });
+        let (_, input) = call_of(&sdk::Tool { input: several, ..one.clone() });
         assert_eq!(input, json!({ "description": "Reader, Writer", "prompt": "Read.\n\nWrite." }));
-        let (_, input) = named(&sdk::Tool { input: Value::Null, ..one });
+        let (_, input) = call_of(&sdk::Tool { input: Value::Null, ..one });
         assert_eq!(input["description"], "invoke_subagent");
     }
 
@@ -1427,13 +1387,7 @@ mod tests {
     #[test]
     fn a_grok_session_says_its_limit_and_its_name() {
         let mut mapper = Mapper { product: crate::grok::PRODUCT, asked_resume: true, ..Mapper::default() };
-        let ready = sdk::Event::Ready {
-            session_id: "s".into(),
-            resumed: false,
-            version: String::new(),
-            catalog: sdk::Catalog::default(),
-        };
-        let opened = mapper.map(ready);
+        let opened = mapper.map(ready("s", ""));
         assert!(matches!(&opened[..], [_, _, AgentEvent::Note(note)] if note.starts_with("Grok Build no longer has")));
         mapper.map(sdk::Event::TurnStarted);
         let ended = mapper.map(completed(

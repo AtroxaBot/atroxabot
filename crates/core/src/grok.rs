@@ -139,8 +139,7 @@ fn merged(kept: Option<sdk::Info>, listed: sdk::Info) -> sdk::Info {
     } else {
         (info.catalog.model.clone(), String::new())
     };
-    info.catalog.efforts =
-        efforts.iter().find(|(of, _)| *of == model).map(|(_, levels)| levels.clone()).unwrap_or_default();
+    info.catalog.efforts = acp::levels_of(&efforts, &model);
     (info.catalog.model, info.catalog.effort, info.efforts) = (model, effort, efforts);
     info.commands = kept.commands;
     info

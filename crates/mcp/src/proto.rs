@@ -408,8 +408,6 @@ mod tests {
             notification("notifications/initialized", None),
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
         );
-        assert_eq!(meta()["io.modelcontextprotocol/protocolVersion"], MODERN);
-        assert_eq!(meta()["io.modelcontextprotocol/clientCapabilities"], json!({}));
     }
 
     #[test]

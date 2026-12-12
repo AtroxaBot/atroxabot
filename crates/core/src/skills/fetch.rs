@@ -72,10 +72,10 @@ impl Source {
             if path.to_ascii_lowercase().ends_with(".json") {
                 return Err("Add the repository the marketplace file is in, not the file.".to_owned());
             }
-            return git(text, "", "");
+            return git(text);
         }
         if text.starts_with("ssh://") || text.starts_with("git@") || is_scp_address(text) {
-            return git(text, "", "");
+            return git(text);
         }
         let (repo, reference) = text.split_once(['#', '@']).unwrap_or((text, ""));
         if is_repo(repo) && (reference.is_empty() || is_reference(reference)) {
@@ -136,7 +136,7 @@ impl Source {
 }
 
 impl fmt::Display for Source {
-    /// How it is shown: `owner/name@ref/folder`, an address, or a path.
+    /// How it is shown: `owner/name@ref · folder`, an address, or a path.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (place, reference, folder) = match self {
             Self::GitHub { repo, reference, folder } => (repo, reference, folder),
@@ -227,12 +227,12 @@ fn github_page(path: &str) -> Option<Source> {
 }
 
 /// A Git source at `url`, if the address is one Git can be trusted with.
-fn git(url: &str, reference: &str, folder: &str) -> Result<Source, String> {
+fn git(url: &str) -> Result<Source, String> {
     // No option-looking addresses, and none of Git's transports that run programs (`ext::`).
     if url.starts_with('-') || url.contains("::") || url.chars().any(char::is_whitespace) {
         return Err("That is not a Git address.".to_owned());
     }
-    Ok(Source::Git { url: url.to_owned(), reference: reference.to_owned(), folder: folder.to_owned() })
+    Ok(Source::Git { url: url.to_owned(), reference: String::new(), folder: String::new() })
 }
 
 /// Why getting a repository failed.
@@ -329,7 +329,8 @@ fn clone_private(repo: &str, reference: &str, dest: &Path) -> Result<(), String>
     let Err(ssh) = clone(&format!("git@github.com:{repo}.git"), reference, dest) else { return Ok(()) };
     Err(if no_access(&ssh) {
         format!(
-            "GitHub has no repository {repo} that is public or that Git on this computer may read (it tried HTTPS              and SSH)."
+            "GitHub has no repository {repo} that is public or that Git on this computer may read (it tried HTTPS \
+             and SSH)."
         )
     } else {
         ssh
@@ -378,10 +379,8 @@ fn batch_ssh(repository: &Path) -> Option<String> {
     if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
         return None;
     }
-    let own = crate::git::git(repository, &["config", "--get", "core.sshCommand"])
-        .ok()
-        .map(|said| String::from_utf8_lossy(&said).trim().to_owned())
-        .filter(|command| !command.is_empty());
+    let own =
+        crate::git::out(repository, &["config", "--get", "core.sshCommand"]).filter(|command| !command.is_empty());
     batch_mode(own.as_deref().unwrap_or("ssh"))
 }
 

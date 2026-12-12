@@ -14,11 +14,12 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use super::Shell;
+use super::settings::Settings;
 use super::widgets::row;
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::form::Fields;
-use crate::paint::{Painter, Rect, fade, mix};
+use crate::paint::{Painter, Rect, fade};
 use crate::theme;
 use crate::ui::{ButtonStyle, Ui, button, icon, icon_button, id};
 
@@ -42,7 +43,7 @@ pub(super) struct SkillsView {
     pub catalogs: HashMap<Source, Fetched>,
     /// Skills being installed or removed, by name.
     busy: HashSet<String>,
-    /// Changes not yet reported back.
+    /// Jobs that answer with the library (a change, or reading it) not yet reported back.
     pending: usize,
     /// The repositories installed skills came from were looked at for updates.
     checked: bool,
@@ -70,8 +71,8 @@ impl SkillsView {
                 self.busy.insert(name.clone());
                 self.pending += 1;
             }
-            Job::AddRepository(_) | Job::RemoveRepository(_) => self.pending += 1,
-            Job::Load => {}
+            // Reading the library answers as a change does: counted, or its answer would end one still at work.
+            Job::AddRepository(_) | Job::RemoveRepository(_) | Job::Load => self.pending += 1,
         }
         actions.push(Action::Skills(job));
     }
@@ -282,15 +283,11 @@ impl SkillsPage {
             y += STEP;
         }
         if view.installed.is_empty() {
-            let empty = Rect::new(x, y, w, ROW);
-            p.bordered(empty, fade(t.surface, 0.5), theme::RADIUS, 1.0, t.border);
-            p.label_centered("No skills yet. Install some from a repository.", theme::SMALL, empty, t.text_faint);
-            y += STEP;
+            y = Settings::empty(p, (x, y, w), "No skills yet. Install some from a repository.");
         }
         y += 18.0;
 
-        // The repositories.
-        if heading(p, ui, (x, y, w), "Repositories", (!self.adding).then_some("Add repository")) {
+        if Settings::heading(p, ui, (x, y, w), "Repositories", (!self.adding).then_some("Add repository")) {
             self.adding = true;
             self.address.replace(0, "");
             self.address.focus(0);
@@ -334,7 +331,7 @@ impl SkillsPage {
         if let Some(source) = opened {
             self.open(source, view, actions);
         }
-        note(
+        Settings::note(
             p,
             (x, y + 2.0, w),
             "A repository can be a Claude Code plugin marketplace or any repository with SKILL.md files; on GitHub \
@@ -590,24 +587,6 @@ fn title(p: &mut Painter, (x, y, w): (f32, f32, f32), title: &str, about: &str) 
     y + 36.0 + about.height() + 26.0
 }
 
-/// A section's heading with, at its right, a button to add to it. Returns whether it was clicked.
-fn heading(p: &mut Painter, ui: &mut Ui, (x, y, w): (f32, f32, f32), title: &str, add: Option<&str>) -> bool {
-    let t = p.theme;
-    p.label(title, theme::LABEL, x, y + 6.0, t.text);
-    let Some(add) = add else { return false };
-    let width = p.layout(add, theme::LABEL, None).width() + 44.0;
-    let rect = Rect::new(x + w - width, y, width, 30.0);
-    let hovered = ui.hovered(rect);
-    let hover = ui.anim(id(("add", title)), f32::from(u8::from(hovered)));
-    p.bordered(rect, mix(t.bg, t.hover, hover), theme::RADIUS_SM, 1.0, t.border_strong);
-    icon::draw(p, icon::PLUS, (rect.x + 17.0, rect.y + 15.0), 14.0, t.text);
-    p.label(add, theme::LABEL, rect.x + 30.0, rect.y + 6.0, t.text);
-    if hovered {
-        ui.cursor = CursorIcon::Pointer;
-    }
-    ui.clicked(rect)
-}
-
 /// A plugin's name over what it is for. Returns where its skills start.
 fn group_heading(p: &mut Painter, (x, y, w): (f32, f32, f32), name: &str, description: &str) -> f32 {
     let t = p.theme;
@@ -619,13 +598,6 @@ fn group_heading(p: &mut Painter, (x, y, w): (f32, f32, f32), name: &str, descri
         y += text.height() + 4.0;
     }
     y + 8.0
-}
-
-/// A small line of explanation. Returns where what follows starts.
-fn note(p: &mut Painter, (x, y, w): (f32, f32, f32), text: &str) -> f32 {
-    let note = p.layout(text, theme::TINY, Some(w));
-    p.text(&note, x, y, p.theme.text_faint);
-    y + note.height()
 }
 
 #[cfg(test)]
@@ -666,6 +638,20 @@ mod tests {
         // The repository drops the skill: said on its row, where the bin is.
         view.report(Report::Fetched { source: source.clone(), catalog: Ok(Box::default()) });
         assert_eq!(view.standing("pdf"), Some((Standing::Gone, &source)));
+    }
+
+    #[test]
+    fn the_library_read_at_start_does_not_end_a_change_at_work() {
+        let mut view = SkillsView::default();
+        let source = Source::parse("me/skills").unwrap();
+        let mut actions = Vec::new();
+        view.start(Job::Load, &mut actions);
+        view.start(Job::Install(Box::new(skill("pdf", "1")), source), &mut actions);
+        let library = || Report::Library { skills: Vec::new(), record: Record::default(), problem: None };
+        view.report(library());
+        assert!(view.busy.contains("pdf"), "what was read is not what is being installed");
+        view.report(library());
+        assert!(view.busy.is_empty(), "the change came back");
     }
 
     #[test]

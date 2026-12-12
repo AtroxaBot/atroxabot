@@ -155,10 +155,10 @@ pub struct Session {
     pub updated: u64,
     /// The folder it works in; empty for the user's home directory.
     pub workdir: String,
-    /// The Claude Agent's own session id, to resume its context; empty for
+    /// The account engine's own session id, to resume its context; empty for
     /// API engines, whose context is rebuilt from `entries`.
     pub remote: String,
-    /// The Claude account (a connection's id) `remote` belongs to: another
+    /// The account (a connection's id) `remote` belongs to: another
     /// account keeps its own history and cannot resume it.
     pub account: String,
     /// How many tokens the model's context holds, as the engine last said; 0 when unknown.
@@ -187,7 +187,7 @@ pub struct Session {
     /// over without it. Empty until then, and for the account engines.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub system: String,
-    /// What an account engine (Claude Code, Codex) was told of the agent's
+    /// What an account engine was told of the agent's
     /// notes when it first started the session ([`Agent::memory_section`]):
     /// every later start says the same, whatever the notes hold by then,
     /// so the engine resumes the conversation under the system prompt it
@@ -488,7 +488,6 @@ impl Session {
             let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
             let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
             match call.name.as_str() {
-                // An API agent's `todo` takes the same list.
                 "TodoWrite" | "todo" => {
                     let listed = input.get("todos").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
                     todos = (1..)
@@ -619,7 +618,7 @@ impl Session {
         )
     }
 
-    /// The agent's own prompt for an account engine (Claude Code, Codex)
+    /// The agent's own prompt for an account engine
     /// that starts or resumes this session: its instructions as they are
     /// now, where it works, and its notes as the session first saw them.
     /// The second value is what it says of the notes when that was made
@@ -877,6 +876,13 @@ pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The id of the session whose JSON file is at `path`; `None` for any other
+/// file: a session is its JSON file, and its log is read with it.
+fn id_of(path: &Path) -> Option<&str> {
+    let json = path.extension().is_some_and(|ext| ext == "json");
+    path.file_stem().and_then(|s| s.to_str()).filter(|id| json && valid_id(id))
+}
+
 /// On-disk shape of [`INDEX_FILE`].
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1109,12 +1115,7 @@ impl SessionStore {
         for entry in entries.into_iter().flatten() {
             let entry = entry?;
             let path = entry.path();
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|id| valid_id(id)) else {
-                continue;
-            };
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
+            let Some(id) = id_of(&path) else { continue };
             on_disk.insert(id.to_owned());
             let known = index.iter().position(|s| s.id == id);
             let modified = entry.metadata().and_then(|m| m.modified()).ok();
@@ -1323,11 +1324,7 @@ impl SessionStore {
     #[must_use]
     pub fn all(&self) -> Vec<Session> {
         let Ok(entries) = fs::read_dir(&self.dir) else { return Vec::new() };
-        let ids = entries.flatten().filter_map(|entry| {
-            let path = entry.path();
-            let json = path.extension().is_some_and(|ext| ext == "json");
-            path.file_stem().and_then(|s| s.to_str()).filter(|id| json && valid_id(id)).map(str::to_owned)
-        });
+        let ids = entries.flatten().filter_map(|entry| id_of(&entry.path()).map(str::to_owned));
         // Unreadable files are skipped; `list` reports them.
         ids.filter_map(|id| self.load(&id).ok()).collect()
     }
@@ -1351,13 +1348,7 @@ impl SessionStore {
         }
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|id| valid_id(id)) else {
-                continue;
-            };
-            // A session is its JSON file; its log is read with it.
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
+            let Some(id) = id_of(&path) else { continue };
             // Unreadable files are skipped; `list` reports them.
             let Ok(session) = self.load(id) else { continue };
             let found = session.lines().find(|line| line.to_lowercase().contains(&needle));
@@ -1716,6 +1707,16 @@ mod tests {
         }
     }
 
+    /// A session of three turns, saved in `store` after each: the first two are in its log.
+    fn three_turns(store: &mut SessionStore) -> Session {
+        let mut session = Session::new("scout");
+        for prompt in ["one", "two", "three"] {
+            turn(&mut session, prompt, 100);
+            store.save(&session).unwrap();
+        }
+        session
+    }
+
     /// The session as a store that never saw it reads it from `store`'s folder.
     fn read_back(store: &SessionStore, id: &str) -> Result<Session> {
         SessionStore::at(store.dir().to_path_buf()).load(id)
@@ -2024,11 +2025,7 @@ mod tests {
     #[test]
     fn a_crash_before_the_log_is_cut_back_leaves_the_session_as_it_was_saved() {
         let mut store = store("crash-cutting");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let mut session = three_turns(&mut store);
         let id = session.id.clone();
         let (old, (old_json, old_log)) = (session.clone(), files(&store, &id));
         assert_eq!(sealed(&store, &id), 4);
@@ -2100,11 +2097,7 @@ mod tests {
     #[test]
     fn a_hostile_log_is_an_unreadable_session_and_never_a_panic() {
         let mut store = store("hostile-log");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let session = three_turns(&mut store);
         let id = session.id.clone();
         let (good_json, good_log) = files(&store, &id);
         assert_eq!(sealed(&store, &id), 4);
@@ -2179,11 +2172,7 @@ mod tests {
     #[test]
     fn a_store_that_knows_nothing_of_a_log_writes_the_session_whole() {
         let mut store = store("knows-nothing");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let mut session = three_turns(&mut store);
         let id = session.id.clone();
         assert!(sealed(&store, &id) == 4 && !files(&store, &id).1.is_empty());
 
@@ -2213,11 +2202,7 @@ mod tests {
     #[test]
     fn what_a_read_found_is_not_taken_once_the_files_changed() {
         let mut writer = store("stale");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            writer.save(&session).unwrap();
-        }
+        let mut session = three_turns(&mut writer);
         let id = session.id.clone();
         // Read while a save was still waiting to be written: the files are not what was found.
         let (mut stale, kept) = SessionStore::at(writer.dir().to_path_buf()).load_kept(&id).unwrap();
@@ -2247,17 +2232,13 @@ mod tests {
     #[test]
     fn deleting_a_session_removes_its_log_too() {
         let mut store = store("delete-log");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let session = three_turns(&mut store);
         let (json, log) = store.paths(&session.id).unwrap();
         assert!(json.exists() && log.exists());
         // Its log is no session of its own: it is listed and found once.
         assert_eq!(store.list().unwrap().0.len(), 1);
         assert_eq!(store.search("done with one", 10).unwrap().len(), 1, "what the log holds is searched");
-        assert_eq!(store.all(), [session.clone()]);
+        assert_eq!(store.all(), std::slice::from_ref(&session));
         store.delete(&session.id).unwrap();
         assert!(!json.exists() && !log.exists() && store.written.is_empty());
         assert!(store.list().unwrap().0.is_empty());

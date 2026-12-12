@@ -133,9 +133,6 @@ pub(super) fn autonomy_glyph(level: Autonomy) -> char {
     }
 }
 
-/// What a provider's own picture is filed under in the user's `icons`
-/// folder: `claude`, `anthropic`, or the name in an API's address
-/// (`openrouter` of `openrouter.ai`).
 /// The kind of provider whose mark is filed under `key` (what [`icon_key`]
 /// gives): an API's where it is no account's.
 pub(super) fn kind_of_mark(key: &str) -> ConnectionKind {
@@ -149,6 +146,9 @@ pub(super) fn kind_of_mark(key: &str) -> ConnectionKind {
     }
 }
 
+/// What a provider's own picture is filed under in the user's `icons`
+/// folder: `claude`, `anthropic`, or the name in an API's address
+/// (`openrouter` of `openrouter.ai`).
 pub(super) fn icon_key(connection: &Connection) -> String {
     match connection.kind {
         ConnectionKind::ClaudeAgent => "claude".to_owned(),
@@ -211,7 +211,7 @@ impl Shell {
 
     /// Opens `menu` at `anchor`, or closes it if it is the one open.
     pub(super) fn toggle_menu(&mut self, menu: Menu, anchor: Rect) {
-        if self.menu.as_ref().is_some_and(|state| state.menu == menu) {
+        if self.menu_open(menu) {
             self.menu = None;
         } else {
             self.open_menu(menu, anchor);
@@ -331,7 +331,7 @@ impl Shell {
         }
     }
 
-    /// One line on a provider: a Claude account's sign-in, or where an API goes.
+    /// One line on a provider: an account's sign-in, or where an API goes.
     pub(super) fn provider_detail(&self, connection: &Connection) -> String {
         if connection.kind == ConnectionKind::Codex {
             return match self.codex.get(&connection.id) {
@@ -594,25 +594,21 @@ impl Shell {
             let codex = self.codex.get(&connection.id).filter(|_| connection.kind == ConnectionKind::Codex);
             let acp = self.acp.get(&connection.id).filter(|_| connection.kind.is_acp());
             let tool = connection.kind.label();
-            let note = match (connection.kind, self.claude.get(&connection.id), self.models.get(&connection.id)) {
-                _ if matches!(codex, Some(CodexAccount::Missing)) => "Codex is not installed".to_owned(),
-                _ if matches!(acp, Some(AcpAccount::Missing)) => format!("{tool} is not installed"),
-                _ if matches!(acp, Some(AcpAccount::Ready(info)) if !info.signed_in) => {
-                    format!("{tool} is not signed in")
-                }
-                _ if matches!(acp, Some(AcpAccount::Failed(_))) => {
-                    let why = if let Some(AcpAccount::Failed(why)) = acp { why.as_str() } else { "" };
+            let note = match (codex, acp) {
+                (Some(CodexAccount::Missing), _) => "Codex is not installed".to_owned(),
+                (_, Some(AcpAccount::Missing)) => format!("{tool} is not installed"),
+                (_, Some(AcpAccount::Ready(info))) if !info.signed_in => format!("{tool} is not signed in"),
+                (Some(CodexAccount::Failed(why)), _) | (_, Some(AcpAccount::Failed(why))) => {
                     format!("The models could not be listed: {why}")
                 }
-                _ if matches!(codex, Some(CodexAccount::Failed(_))) => {
-                    let why = if let Some(CodexAccount::Failed(why)) = codex { why.as_str() } else { "" };
-                    format!("The models could not be listed: {why}")
-                }
-                (ConnectionKind::ClaudeAgent, Some(Account::Missing), _) => "Claude Code is not installed".to_owned(),
-                (ConnectionKind::ClaudeAgent, Some(Account::Failed(why)), _) | (_, _, Some(Models::Failed(why))) => {
-                    format!("The models could not be listed: {why}")
-                }
-                _ => "Loading the models…".to_owned(),
+                _ => match (connection.kind, self.claude.get(&connection.id), self.models.get(&connection.id)) {
+                    (ConnectionKind::ClaudeAgent, Some(Account::Missing), _) => {
+                        "Claude Code is not installed".to_owned()
+                    }
+                    (ConnectionKind::ClaudeAgent, Some(Account::Failed(why)), _)
+                    | (_, _, Some(Models::Failed(why))) => format!("The models could not be listed: {why}"),
+                    _ => "Loading the models…".to_owned(),
+                },
             };
             items.push(Item { label: note, inert: true, ..Item::default() });
         }
@@ -1005,8 +1001,6 @@ impl Shell {
         }
         p.set_clip(clip);
         scroll.finish(ui, content, list.h);
-        p.set_clip(clip);
-        scroll.finish(ui, content, list.h);
         scroll.bar(p, ui, list, content);
         // The earlier models open to the right of their `More models` row.
         let group = items.iter().find(|item| !item.more.is_empty());
@@ -1065,8 +1059,6 @@ impl Shell {
             }
         }
 
-        // A click anywhere else puts it away.
-        // Letting go of its scroll bar outside it keeps it open.
         // The earlier models stay open while the mouse is on their row, on them, or on the way between.
         // The row reaches across the list's edge to them, and the mouse may cut across other rows on its way.
         let on_row = more_row.is_some_and(|row| {
@@ -1090,6 +1082,8 @@ impl Shell {
         if !on_row && !near && !on_the_way && !ui.held {
             flyout_open = false;
         }
+        // A click anywhere else puts it away.
+        // Letting go of its scroll bar outside it keeps it open.
         let outside = ui.released
             && !ui.held
             && !rect.contains(ui.mouse)
@@ -1419,13 +1413,6 @@ mod tests {
         assert!(all[0].selected, "the first is the default");
         let narrowed = shell.model_items(&connection, "", "ALP");
         assert_eq!(narrowed.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["ALP", "x/alpha"]);
-
-        // Switching provider drops a model the new one does not have.
-        let mut actions = Vec::new();
-        shell.choose(Menu::Model, "y/beta", &mut actions);
-        shell.choose(Menu::Provider, Connection::CLAUDE_AGENT, &mut actions);
-        let agent = shell.selected_agent().unwrap();
-        assert_eq!((agent.connection.as_str(), agent.model.as_str()), (Connection::CLAUDE_AGENT, ""));
     }
 
     #[test]

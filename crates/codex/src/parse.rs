@@ -190,7 +190,6 @@ pub(crate) fn notification(method: &str, mut params: Value) -> Option<(Option<St
             Event::OutputDelta { text: delta(), item_id }
         }
         "turn/plan/updated" => Event::Plan {
-            explanation: opt_text(&params, "explanation"),
             steps: list(field(&params, "plan"))
                 .iter()
                 .map(|step| PlanStep {
@@ -352,7 +351,7 @@ pub(crate) fn item(mut value: Value) -> Item {
     let id = text(&value, "id");
     let kind = text(&value, "type");
     match kind.as_str() {
-        "agentMessage" => Item::AgentMessage { id, text: text(&value, "text"), phase: opt_text(&value, "phase") },
+        "agentMessage" => Item::AgentMessage { id, text: text(&value, "text") },
         "reasoning" => Item::Reasoning {
             id,
             summary: strings(field(&value, "summary")),
@@ -365,7 +364,6 @@ pub(crate) fn item(mut value: Value) -> Item {
             status: status(&value),
             output: opt_text(&value, "aggregatedOutput"),
             exit_code: field(&value, "exitCode").as_i64(),
-            duration_ms: field(&value, "durationMs").as_u64(),
         },
         "fileChange" => Item::FileChange {
             id,
@@ -494,6 +492,7 @@ pub(crate) fn request(request_id: String, method: &str, params: Value) -> Asked 
 
 #[cfg(test)]
 mod tests {
+    use atroxabot_cli::preview;
     use serde_json::json;
 
     use super::*;
@@ -575,10 +574,6 @@ mod tests {
         // Ids that are neither text nor a number make a notification, which takes no answer.
         assert!(matches!(parse_line(r#"{"method":"x","id":null}"#), Incoming::Notification { .. }));
         assert!(matches!(parse_line(r#"{"method":"x","id":[1]}"#), Incoming::Notification { .. }));
-    }
-
-    fn preview(line: &str) -> String {
-        line.chars().take(60).collect()
     }
 
     #[test]
@@ -711,7 +706,7 @@ mod tests {
         assert_eq!(
             parse(json!({"type": "agentMessage", "id": "a", "text": "pong", "phase": "final_answer",
                 "memoryCitation": null, "delivery": null, "questions": null})),
-            Item::AgentMessage { id: "a".into(), text: "pong".into(), phase: Some("final_answer".into()) }
+            Item::AgentMessage { id: "a".into(), text: "pong".into() }
         );
         assert_eq!(
             parse(json!({"type": "reasoning", "id": "r", "summary": ["one", "two", 3], "content": []})),
@@ -729,7 +724,6 @@ mod tests {
                 status: ItemStatus::Failed,
                 output: Some("boom".into()),
                 exit_code: Some(-1),
-                duration_ms: Some(1234),
             }
         );
         assert_eq!(
@@ -742,7 +736,6 @@ mod tests {
                 status: ItemStatus::InProgress,
                 output: None,
                 exit_code: None,
-                duration_ms: None,
             }
         );
         assert_eq!(
@@ -872,7 +865,6 @@ mod tests {
         let item = || Item::Compaction { id: "k1".into() };
         assert_eq!(note(&line("item/started")), (Some("t1".into()), Event::ItemStarted(item())));
         assert_eq!(note(&line("item/completed")), (Some("t1".into()), Event::ItemCompleted(item())));
-        assert_eq!(item().id(), "k1");
     }
 
     #[test]
@@ -882,7 +874,6 @@ mod tests {
             {"step":"test","status":"pending"},{"step":"odd","status":"??"}]}}"#;
         let step = |step: &str, status| PlanStep { step: step.into(), status };
         let expected = Event::Plan {
-            explanation: None,
             steps: vec![
                 step("read", PlanStatus::Completed),
                 step("write", PlanStatus::InProgress),
@@ -1144,18 +1135,5 @@ mod tests {
             options: Vec::new(),
         };
         assert_eq!(request.questions, [first, second]);
-    }
-
-    #[test]
-    fn requests_this_client_does_not_serve() {
-        let elicitation = r#"{"method":"mcpServer/elicitation/request","id":5,"params":{"threadId":"t1",
-            "turnId":null,"serverName":"docs","mode":"form","_meta":null,"message":"Name?","requestedSchema":{}}}"#;
-        assert_eq!(asked(elicitation), Asked::Elicitation);
-        for method in
-            ["item/tool/call", "account/chatgptAuthTokens/refresh", "attestation/generate", "some/new/request"]
-        {
-            let line = json!({"method": method, "id": 6, "params": {"reason": "unauthorized"}});
-            assert_eq!(asked(&line.to_string()), Asked::Unsupported, "{method}");
-        }
     }
 }

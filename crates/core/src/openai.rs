@@ -15,12 +15,8 @@ use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::error::{Error, Result};
-use crate::responses::{
-    Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, ToolChoice, Usage, read_events,
-};
+use crate::responses::{Completion, InputItem, MAX_CALLS, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
 
-/// Most tool calls one reply may make; a hostile stream can't grow past it.
-const MAX_CALLS: usize = 64;
 /// Most output items one reply may keep for replaying.
 const MAX_ITEMS: usize = 512;
 
@@ -33,7 +29,7 @@ pub(crate) fn stream(
 ) -> Result<bool> {
     let response = client.post("/responses", &body(request))?;
     let mut items = Items::default();
-    let done = read_events(response, cancel, on_event, |event, on_event| items.event(&event.data, on_event))?;
+    let done = read_events(response, cancel, |data| items.event(data, on_event))?;
     if done {
         on_event(StreamEvent::Completed(items.completion()));
     }
@@ -64,10 +60,7 @@ fn body(request: &ResponseRequest<'_>) -> Value {
     for item in request.input {
         match item {
             InputItem::Message { text, .. } if text.trim().is_empty() => {}
-            InputItem::Message { role: Role::User, text } => input.push(json!({ "role": "user", "content": text })),
-            InputItem::Message { role: Role::Assistant, text } => {
-                input.push(json!({ "role": "assistant", "content": text }));
-            }
+            InputItem::Message { role, text } => input.push(json!({ "role": role, "content": text })),
             InputItem::Image { media_type, data } => {
                 let part = json!({ "type": "input_image", "image_url": format!("data:{media_type};base64,{data}"), "detail": "auto" });
                 input.push(json!({ "role": "user", "content": [part] }));
@@ -97,8 +90,8 @@ fn body(request: &ResponseRequest<'_>) -> Value {
         "store": false,
         "parallel_tool_calls": true,
     });
-    if let Some(text) = request.instructions.filter(|text| !text.trim().is_empty()) {
-        body["instructions"] = text.into();
+    if !request.instructions.trim().is_empty() {
+        body["instructions"] = request.instructions.into();
     }
     if !request.tools.is_empty() {
         let tools: Vec<Value> = request
@@ -107,13 +100,6 @@ fn body(request: &ResponseRequest<'_>) -> Value {
             .map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.parameters, "strict": false }))
             .collect();
         body["tools"] = tools.into();
-    }
-    if let Some(choice) = request.tool_choice {
-        body["tool_choice"] = match choice {
-            ToolChoice::None => "none".into(),
-            ToolChoice::Required => "required".into(),
-            ToolChoice::Function(name) => json!({ "type": "function", "name": name }),
-        };
     }
     if reasons(request.model) {
         let mut reasoning = json!({ "summary": "auto" });
@@ -174,7 +160,6 @@ impl Items {
                 let item = &value["item"];
                 if item["type"] == "function_call" && self.calls.len() < MAX_CALLS && self.call(index).is_none() {
                     let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-                    on_event(StreamEvent::ToolCallStarted { index, name: field("name") });
                     let call = ToolCall { call_id: field("call_id"), name: field("name"), arguments: String::new() };
                     self.calls.push((index, call));
                 }
@@ -184,7 +169,6 @@ impl Items {
                     && let Some(call) = self.call(index)
                 {
                     call.arguments.push_str(&delta);
-                    on_event(StreamEvent::ToolCallDelta { index, delta });
                 }
             }
             "response.output_item.done" => {
@@ -261,7 +245,6 @@ impl Items {
             .collect();
         Completion {
             usage: self.usage,
-            reasoning: String::new(),
             tool_calls,
             incomplete: self.incomplete.take(),
             content: std::mem::take(&mut self.output),
@@ -282,7 +265,7 @@ fn failure(error: &Value) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::responses::{Picture, ToolSpec};
+    use crate::responses::{Picture, Role, ToolSpec};
 
     #[test]
     fn reasoning_models_are_known_by_name() {
@@ -318,11 +301,10 @@ mod tests {
         let tools = [ToolSpec { name: "read", description: "d", parameters: &schema }];
         let request = ResponseRequest {
             model: "gpt-5.6-sol",
-            instructions: Some("rules"),
+            instructions: "rules",
             reasoning: Some("high"),
             input: &input,
             tools: &tools,
-            tool_choice: None,
             web: false,
             cache_key: Some("s1"),
         };
@@ -376,7 +358,7 @@ mod tests {
             "usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"output_tokens":9}}}"#;
         assert!(feed(&completed.replace('\n', "")));
         assert_eq!(
-            events[..4],
+            events,
             [
                 StreamEvent::Reasoning("First.".into()),
                 StreamEvent::Reasoning("\n\n".into()),
@@ -384,7 +366,6 @@ mod tests {
                 StreamEvent::Text("Hi".into()),
             ]
         );
-        assert_eq!(events[4], StreamEvent::ToolCallStarted { index: 2, name: "read".into() });
         let done = items.completion();
         assert_eq!(done.usage, Usage { input_tokens: 100, output_tokens: 9, cached_tokens: 60, cache_write_tokens: 0 });
         assert_eq!(

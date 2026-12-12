@@ -1,7 +1,7 @@
 //! Application state, event routing and background work.
 //!
 //! Threading model: the winit thread owns all state and renders. Model
-//! requests, tools, the Claude Agent's process, voice calls, dialogs and
+//! requests, tools, the agents' processes, voice calls, dialogs and
 //! file reads run on other threads that report back through
 //! [`WorkerEvent`]s posted to the event loop, and every file the app writes
 //! goes through one [`Writer`] thread, so the UI never blocks.
@@ -228,7 +228,7 @@ pub enum Action {
         model: Option<Box<Model>>,
         /// The session, with the prompt already in it.
         session: Box<Session>,
-        /// The prompt as the Claude Agent is sent it.
+        /// The prompt as an account's process is sent it.
         text: String,
     },
     /// Stop the turn of this session, with what was sent to it meanwhile.
@@ -383,7 +383,7 @@ pub enum Action {
     /// Open a link from a reply in the browser.
     OpenLink(String),
     /// Open a file or folder on this computer that a reply links to (`platform::open_file`).
-    OpenFile(std::path::PathBuf),
+    OpenFile(PathBuf),
     /// Look for a newer version, or download one: only ever because the user clicked.
     Update(update::Job),
     /// Move the downloaded version in and restart into it.
@@ -539,7 +539,7 @@ impl App {
             // Shown after the first frame so the user never sees a blank window.
             .with_visible(false)
             // The app draws its own title bar (`titlebar.rs`), in the scheme's colours.
-            .with_decorations(!crate::titlebar::CUSTOM);
+            .with_decorations(!titlebar::CUSTOM);
         // Undecorated, a window still casts the system's shadow.
         #[cfg(windows)]
         let attributes =
@@ -909,8 +909,10 @@ impl App {
             WorkerEvent::Tray(TrayEvent::Quit) | WorkerEvent::Quit => event_loop.exit(),
             WorkerEvent::Update(report) => self.shell.update_report(report),
             WorkerEvent::Thumbnail(key, pixels) => self.images.insert(key, pixels),
-            // From an engine that was replaced: nothing it says matters any more.
-            WorkerEvent::Agent { session, generation, .. } if self.generations.get(&session) != Some(&generation) => {}
+            // From an engine that was replaced: nothing it says matters any more, and nothing is drawn for it.
+            WorkerEvent::Agent { session, generation, .. } if self.generations.get(&session) != Some(&generation) => {
+                return;
+            }
             WorkerEvent::Agent { session, event, .. } => {
                 if matches!(event, AgentEvent::TurnEnded { .. }) {
                     self.turns.remove(&session);
@@ -1049,30 +1051,8 @@ impl App {
             }
             Action::Compact { agent, connection, model, session } => self.compact(&agent, &connection, model, *session),
             Action::StopJobs(session) => self.stop_jobs(&session),
-            Action::Stop(session) => {
-                // Not started yet: its worktree is still being made ready, or its process is taking another model.
-                if self.preparing.remove(&session) || self.retuning.remove(&session).is_some() {
-                    self.emitter(&session)(AgentEvent::TurnEnded { problem: None });
-                }
-                if let Some(turn) = self.turns.get(&session) {
-                    turn.stop();
-                }
-                if let Some(live) = self.live.get(&session) {
-                    live.interrupt(true);
-                }
-            }
-            Action::Interrupt(session) => {
-                if self.preparing.remove(&session) || self.retuning.remove(&session).is_some() {
-                    self.emitter(&session)(AgentEvent::TurnEnded { problem: None });
-                }
-                // An API turn ends; the shell sends what it had not read as the next message.
-                if let Some(turn) = self.turns.get(&session) {
-                    turn.stop();
-                }
-                if let Some(live) = self.live.get(&session) {
-                    live.interrupt(false);
-                }
-            }
+            Action::Stop(session) => self.halt(&session, true),
+            Action::Interrupt(session) => self.halt(&session, false),
             Action::FollowUp { session, message } => {
                 if let Some(live) = self.live.get(&session) {
                     live.follow_up(*message);
@@ -1101,7 +1081,7 @@ impl App {
             Action::StopTask { session, call } => match self.live.get(&session) {
                 Some(Live::Claude(agent)) => {
                     if !agent.stop_task(&call) {
-                        crate::log::error(format!("session {session}: Claude Code named no task for the call {call}"));
+                        log::error(format!("session {session}: Claude Code named no task for the call {call}"));
                     }
                 }
                 // Between turns the stop of Antigravity or Grok ends the commands it left running, all of
@@ -1134,6 +1114,11 @@ impl App {
                 self.approved.remove(&session);
                 self.skill_sets.remove(&session);
                 self.stop_jobs(&session);
+                // No engine answers it again. A turn that was only told to stop still has its end to say,
+                // which lets go of it and of its worktree: that one is heard out.
+                if !self.turns.contains_key(&session) {
+                    self.generations.remove(&session);
+                }
                 self.writer.send(Job::DeleteSession(session));
             }
             Action::SaveAgent(agent) => {
@@ -1164,26 +1149,14 @@ impl App {
                 connection: connection.id.clone(),
             }),
             Action::ClaudeLogin(connection) => {
-                // Claude Code's own sign-in, in a terminal the user sees: the app only starts it.
-                let started = atroxabot_core::claude_login(&connection)
-                    .ok_or_else(|| "Claude Code is not installed.".to_owned())
-                    .and_then(|login| in_terminal("Sign in to Claude", &login));
-                if let Err(e) = started {
-                    self.shell.notify(format!("The sign-in could not be opened: {e}"));
-                }
+                self.sign_in("Sign in to Claude", atroxabot_core::claude_login(&connection), "Claude Code");
             }
             Action::ProbeCodex(connection) => self.spawn(move || WorkerEvent::CodexInfo {
                 result: atroxabot_core::codex_info(&connection),
                 connection: connection.id.clone(),
             }),
             Action::CodexLogin(connection) => {
-                // Codex's own sign-in, in a terminal the user sees: the app only starts it.
-                let started = atroxabot_core::codex_login(&connection)
-                    .ok_or_else(|| "Codex is not installed.".to_owned())
-                    .and_then(|login| in_terminal("Sign in to Codex", &login));
-                if let Err(e) = started {
-                    self.shell.notify(format!("The sign-in could not be opened: {e}"));
-                }
+                self.sign_in("Sign in to Codex", atroxabot_core::codex_login(&connection), "Codex");
             }
             Action::ProbeAcp { connection, fresh } => self.spawn(move || WorkerEvent::AcpInfo {
                 result: atroxabot_core::acp_info(&connection, fresh),
@@ -1304,7 +1277,7 @@ impl App {
                 match started {
                     Ok(call) => self.call = Some(call),
                     Err(e) => {
-                        let _ = self.proxy.send_event(WorkerEvent::Call(CallEvent::Ended(Some(e.to_string()))));
+                        let _ = self.proxy.send_event(WorkerEvent::Call(CallEvent::Ended(e.to_string())));
                     }
                 }
             }
@@ -1376,6 +1349,31 @@ impl App {
         }
     }
 
+    /// Stops the turn of `session`, dropping what its agent's process was handed meanwhile (`cancel_queued`),
+    /// or only its step in progress, so that the process reads that at once.
+    fn halt(&mut self, session: &str, cancel_queued: bool) {
+        // Not started yet: its worktree is still being made ready, or its process is taking another model.
+        if self.preparing.remove(session) || self.retuning.remove(session).is_some() {
+            self.emitter(session)(AgentEvent::TurnEnded { problem: None });
+        }
+        // An API turn ends either way; the shell sends what it had not read as the next message.
+        if let Some(turn) = self.turns.get(session) {
+            turn.stop();
+        }
+        if let Some(live) = self.live.get(session) {
+            live.interrupt(cancel_queued);
+        }
+    }
+
+    /// Opens the own sign-in of `tool`, in a terminal the user sees: the app only starts it.
+    fn sign_in(&mut self, title: &str, login: Option<atroxabot_core::TerminalCommand>, tool: &str) {
+        let started =
+            login.ok_or_else(|| format!("{tool} is not installed.")).and_then(|login| in_terminal(title, &login));
+        if let Err(e) = started {
+            self.shell.notify(format!("The sign-in could not be opened: {e}"));
+        }
+    }
+
     /// Ends the voice call, if there is one. Its devices are let go on
     /// another thread, which may take a moment.
     fn hang_up(&mut self) {
@@ -1442,11 +1440,7 @@ impl App {
         text: &str,
     ) {
         let id = session.id.clone();
-        // What the latest prompt sends along.
-        let files = match session.entries.last() {
-            Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
-            _ => Vec::new(),
-        };
+        let files = sent_along(&session);
         if connection.kind.is_account() {
             if !self.live.contains_key(&id) {
                 self.renew(&id);
@@ -1553,10 +1547,7 @@ impl App {
         if let Err(why) = outcome {
             log::error(format!("session {session}: Claude Code did not take another model or effort: {why}"));
         }
-        let files = match saved.entries.last() {
-            Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
-            _ => Vec::new(),
-        };
+        let files = sent_along(&saved);
         let sent = outcome.is_ok() && self.live.get(session).is_some_and(|live| live.send(&text, &files).is_ok());
         if !sent {
             self.run(Action::CloseLive(session.to_owned()));
@@ -1992,9 +1983,9 @@ impl Live {
 /// copy in the app's own folder (`atroxabot_core::picture`). A pasted
 /// picture such a copy stands in for is the app's own file, and goes.
 /// Scaling a large picture takes a moment: not for the UI thread.
-fn attachable(picked: Vec<std::path::PathBuf>) -> Vec<String> {
+fn attachable(picked: Vec<PathBuf>) -> Vec<String> {
     let folder = Config::dir().map(|dir| dir.join("attachments")).ok();
-    let sent = |path: std::path::PathBuf| {
+    let sent = |path: PathBuf| {
         let Some(folder) = &folder else { return path };
         let sent = atroxabot_core::picture::sendable(&path, folder);
         if sent != path && path.starts_with(folder) {
@@ -2003,6 +1994,14 @@ fn attachable(picked: Vec<std::path::PathBuf>) -> Vec<String> {
         sent
     };
     picked.into_iter().map(|path| sent(path).display().to_string()).collect()
+}
+
+/// The files the latest prompt of `session` sends along.
+fn sent_along(session: &Session) -> Vec<String> {
+    match session.entries.last() {
+        Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// Runs `command` in a terminal the user sees, its window named `title`.
@@ -2385,19 +2384,20 @@ mod tests {
         assert_eq!(frame_interval(None, BUSY_FPS), Duration::from_secs_f64(1.0 / 30.0), "unknown: by the clock");
         assert_eq!(frame_interval(Some(0), STREAM_FPS), Duration::from_secs_f64(1.0 / 60.0));
         // A face at work asks for its next frame at every frame.
-        assert_eq!(frames_drawn(165, 1, frame_interval(Some(165_000), BUSY_FPS), 4), 33);
-        assert_eq!(frames_drawn(60, 1, frame_interval(Some(60_000), BUSY_FPS), 4), 30);
-        assert_eq!(frames_drawn(144, 1, frame_interval(Some(144_000), BUSY_FPS), 4), 36);
+        assert_eq!(frames_drawn(165, 1, frame_interval(Some(165_000), BUSY_FPS)), 33);
+        assert_eq!(frames_drawn(60, 1, frame_interval(Some(60_000), BUSY_FPS)), 30);
+        assert_eq!(frames_drawn(144, 1, frame_interval(Some(144_000), BUSY_FPS)), 36);
     }
 
-    /// The frames drawn in `seconds` of an agent's words arriving every `every` milliseconds on a screen
-    /// refreshing `hz` times a second, when each arrival asks for a frame `gap` after the last one.
-    fn frames_drawn(hz: u64, every: u64, gap: Duration, seconds: u64) -> u64 {
+    /// The frames drawn a second in `SECONDS` of an agent's words arriving every `every` milliseconds on a
+    /// screen refreshing `hz` times a second, when each arrival asks for a frame `gap` after the last one.
+    fn frames_drawn(hz: u64, every: u64, gap: Duration) -> u64 {
+        const SECONDS: u64 = 4;
         let start = Instant::now();
         let at = |micros: u64| start + Duration::from_micros(micros);
         let (mut last, mut wanted, mut frames) = (start, None::<Instant>, 0);
         // The screen's refreshes, one after the other: a frame asked for is drawn at the next.
-        for refresh in 1..=hz * seconds {
+        for refresh in 1..=hz * SECONDS {
             let (from, now) = ((refresh - 1) * 1_000_000 / hz, refresh * 1_000_000 / hz);
             for arrival in (from / (every * 1000) + 1)..=(now / (every * 1000)) {
                 let asked = at(arrival * every * 1000);
@@ -2408,20 +2408,20 @@ mod tests {
                 (last, wanted, frames) = (at(now), None, frames + 1);
             }
         }
-        frames / seconds
+        frames / SECONDS
     }
 
     #[test]
     fn words_arriving_often_are_not_each_a_frame() {
         // Words every four milliseconds (a few subagents at work), on a screen at 165 Hz.
-        let each = frames_drawn(165, 4, Duration::ZERO, 4);
+        let each = frames_drawn(165, 4, Duration::ZERO);
         assert_eq!(each, 165, "a frame for each arrival is a frame at every refresh");
-        let shown = frames_drawn(165, 4, frame_interval(Some(165_000), STREAM_FPS), 4);
+        let shown = frames_drawn(165, 4, frame_interval(Some(165_000), STREAM_FPS));
         assert!((80..=83).contains(&shown), "the session that is shown: {shown} frames a second");
-        let other = frames_drawn(165, 4, frame_interval(Some(165_000), BUSY_FPS), 4);
+        let other = frames_drawn(165, 4, frame_interval(Some(165_000), BUSY_FPS));
         assert!((32..=33).contains(&other), "a session in the sidebar: {other} frames a second");
         // Words that come slowly are drawn as they come.
-        assert_eq!(frames_drawn(165, 100, frame_interval(Some(165_000), STREAM_FPS), 4), 10);
+        assert_eq!(frames_drawn(165, 100, frame_interval(Some(165_000), STREAM_FPS)), 10);
         // The time has come: no waiting.
         let now = Instant::now();
         assert_eq!(due(now, now + Duration::from_millis(20), Duration::from_millis(12)), None);

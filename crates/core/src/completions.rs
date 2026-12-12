@@ -19,10 +19,8 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{Client, parse_error_body};
 use crate::error::{Error, Result};
-use crate::responses::{Completion, InputItem, ResponseRequest, StreamEvent, ToolCall, ToolChoice, Usage, read_events};
+use crate::responses::{Completion, InputItem, MAX_CALLS, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
 
-/// Most tool calls one reply may make; a hostile stream can't grow past it.
-const MAX_CALLS: usize = 64;
 /// Most reasoning details one reply may keep; a hostile stream can't grow past it.
 const MAX_DETAILS: usize = 256;
 /// Longest `session_id` OpenRouter takes.
@@ -35,10 +33,9 @@ pub(crate) fn stream(
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<bool> {
-    let dialect = Dialect { openrouter: client.openrouter };
-    let response = client.post("/chat/completions", &body(request, dialect))?;
+    let response = client.post("/chat/completions", &body(request, client.openrouter))?;
     let mut chunks = Chunks::default();
-    let done = read_events(response, cancel, on_event, |event, on_event| chunks.data(&event.data, on_event))?;
+    let done = read_events(response, cancel, |data| chunks.data(data, on_event))?;
     // Some servers close the stream after the last chunk without `[DONE]`.
     if done || (chunks.finish.is_some() && !cancel.load(Ordering::Relaxed)) {
         on_event(StreamEvent::Completed(chunks.completion()));
@@ -47,19 +44,13 @@ pub(crate) fn stream(
     Ok(false)
 }
 
-/// What a provider takes beyond plain Chat Completions.
-#[derive(Debug, Clone, Copy, Default)]
-struct Dialect {
-    /// OpenRouter: `reasoning`, `cache_control` and `session_id`.
-    openrouter: bool,
-}
-
 /// The Chat Completions body for `request`: instructions become the system
 /// message, a reply's calls join its assistant message, and a reply kept as
-/// it arrived goes back as it was.
-fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
-    let mut messages: Vec<Value> =
-        request.instructions.map(|text| json!({ "role": "system", "content": text })).into_iter().collect();
+/// it arrived goes back as it was. `openrouter` adds what OpenRouter takes
+/// beyond plain Chat Completions: `reasoning`, `cache_control` and
+/// `session_id`.
+fn body(request: &ResponseRequest<'_>, openrouter: bool) -> Value {
+    let mut messages = vec![json!({ "role": "system", "content": request.instructions })];
     // A tool message holds text only: the pictures results show follow the
     // last of them, in a message of their own.
     let mut shown: Vec<Value> = Vec::new();
@@ -75,7 +66,7 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
                 messages.push(json!({ "role": "user", "content": [part] }));
             }
             InputItem::ToolCall(call) => {
-                let call = json!({ "id": call.call_id, "type": "function", "function": { "name": call.name, "arguments": arguments(&call.arguments) } });
+                let call = sent_back(call);
                 match messages.last_mut() {
                     Some(last) if last["role"] == "assistant" => {
                         match last.get_mut("tool_calls").and_then(Value::as_array_mut) {
@@ -102,7 +93,7 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
                 if let Some(message) = kept.first().and_then(Value::as_object) {
                     let mut message = message.clone();
                     message.insert("role".to_owned(), "assistant".into());
-                    if !dialect.openrouter {
+                    if !openrouter {
                         message.remove("reasoning_details");
                     }
                     messages.push(Value::Object(message));
@@ -120,21 +111,14 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
             .collect();
         body["tools"] = tools.into();
     }
-    if let Some(choice) = request.tool_choice {
-        body["tool_choice"] = match choice {
-            ToolChoice::None => "none".into(),
-            ToolChoice::Required => "required".into(),
-            ToolChoice::Function(name) => json!({ "type": "function", "function": { "name": name } }),
-        };
-    }
     if let Some(effort) = request.reasoning {
-        if dialect.openrouter {
+        if openrouter {
             body["reasoning"] = json!({ "effort": effort });
         } else {
             body["reasoning_effort"] = effort.into();
         }
     }
-    if dialect.openrouter {
+    if openrouter {
         // Claude is only cached when asked; the breakpoint moves along with the conversation.
         if request.model.starts_with("anthropic/") {
             body["cache_control"] = json!({ "type": "ephemeral" });
@@ -154,9 +138,11 @@ fn show(messages: &mut Vec<Value>, shown: &mut Vec<Value>) {
     }
 }
 
-/// A call's arguments as sent back: some servers refuse an empty string.
-fn arguments(text: &str) -> &str {
-    if text.trim().is_empty() { "{}" } else { text }
+/// A call as an assistant message holds it; some servers refuse an empty
+/// string for its arguments.
+fn sent_back(call: &ToolCall) -> Value {
+    let arguments = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.as_str() };
+    json!({ "id": call.call_id, "type": "function", "function": { "name": call.name, "arguments": arguments } })
 }
 
 /// What the chunks of one streamed reply added up to.
@@ -239,7 +225,6 @@ impl Chunks {
                 Some(slot) => slot,
                 None if self.calls.len() < MAX_CALLS => {
                     self.calls.push((index, ToolCall::default()));
-                    on_event(StreamEvent::ToolCallStarted { index, name: field("/function/name").to_owned() });
                     self.calls.len() - 1
                 }
                 None => continue,
@@ -252,11 +237,7 @@ impl Chunks {
             if made.name.is_empty() {
                 field("/function/name").clone_into(&mut made.name);
             }
-            let arguments = field("/function/arguments");
-            if !arguments.is_empty() {
-                made.arguments.push_str(arguments);
-                on_event(StreamEvent::ToolCallDelta { index, delta: arguments.to_owned() });
-            }
+            made.arguments.push_str(field("/function/arguments"));
         }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             self.finish = Some(reason.to_owned());
@@ -312,11 +293,7 @@ impl Chunks {
         let content = if text.is_empty() && !tool_calls.is_empty() { Value::Null } else { text.into() };
         let mut message = json!({ "role": "assistant", "content": content });
         if !tool_calls.is_empty() {
-            let calls: Vec<Value> = tool_calls
-                .iter()
-                .map(|call| json!({ "id": call.call_id, "type": "function", "function": { "name": call.name, "arguments": arguments(&call.arguments) } }))
-                .collect();
-            message["tool_calls"] = calls.into();
+            message["tool_calls"] = tool_calls.iter().map(sent_back).collect();
         }
         if !self.reasoning_content.is_empty() {
             message["reasoning_content"] = std::mem::take(&mut self.reasoning_content).into();
@@ -324,14 +301,7 @@ impl Chunks {
         if !self.details.is_empty() {
             message["reasoning_details"] = std::mem::take(&mut self.details).into();
         }
-        Completion {
-            usage: self.usage,
-            reasoning: String::new(),
-            tool_calls,
-            incomplete,
-            content: vec![message],
-            ..Completion::default()
-        }
+        Completion { usage: self.usage, tool_calls, incomplete, content: vec![message], paused: false }
     }
 }
 
@@ -362,11 +332,10 @@ mod tests {
     fn request<'a>(input: &'a [InputItem], tools: &'a [ToolSpec<'a>], model: &'a str) -> ResponseRequest<'a> {
         ResponseRequest {
             model,
-            instructions: Some("rules"),
+            instructions: "rules",
             reasoning: Some("high"),
             input,
             tools,
-            tool_choice: None,
             web: false,
             cache_key: Some("session-1"),
         }
@@ -388,9 +357,7 @@ mod tests {
         ];
         let schema = json!({ "type": "object" });
         let tools = [ToolSpec { name: "speak", description: "d", parameters: &schema }];
-        let mut request = request(&input, &tools, "m");
-        request.tool_choice = Some(ToolChoice::Function("speak"));
-        let body = body(&request, Dialect::default());
+        let body = body(&request(&input, &tools, "m"), false);
         let messages = body["messages"].as_array().unwrap();
         let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "assistant"]);
@@ -399,7 +366,6 @@ mod tests {
         assert_eq!(messages[3]["tool_call_id"], "a");
         assert!(messages[5]["content"].is_null());
         assert_eq!(body["tools"][0]["function"]["name"], "speak");
-        assert_eq!(body["tool_choice"], json!({ "type": "function", "function": { "name": "speak" } }));
         assert_eq!(body["reasoning_effort"], "high");
         assert!(
             body.get("reasoning").is_none() && body.get("cache_control").is_none() && body.get("session_id").is_none(),
@@ -410,18 +376,17 @@ mod tests {
     #[test]
     fn openrouter_gets_its_own_fields() {
         let input = [InputItem::text(Role::User, "hi")];
-        let openrouter = Dialect { openrouter: true };
-        let claude = body(&request(&input, &[], "anthropic/claude-opus-5.5"), openrouter);
+        let claude = body(&request(&input, &[], "anthropic/claude-opus-5.5"), true);
         assert_eq!(claude["reasoning"], json!({ "effort": "high" }));
         assert!(claude.get("reasoning_effort").is_none());
         assert_eq!(claude["cache_control"], json!({ "type": "ephemeral" }), "Claude is cached only when asked");
         assert_eq!(claude["session_id"], "session-1");
-        let gemini = body(&request(&input, &[], "google/gemini-3-pro"), openrouter);
+        let gemini = body(&request(&input, &[], "google/gemini-3-pro"), true);
         assert!(gemini.get("cache_control").is_none(), "the others cache by themselves");
         let long = "x".repeat(400);
         let mut keyed = request(&input, &[], "m");
         keyed.cache_key = Some(&long);
-        assert_eq!(body(&keyed, openrouter)["session_id"].as_str().unwrap().len(), MAX_SESSION_ID);
+        assert_eq!(body(&keyed, true)["session_id"].as_str().unwrap().len(), MAX_SESSION_ID);
     }
 
     #[test]
@@ -445,9 +410,9 @@ mod tests {
             },
             InputItem::text(Role::User, "next"),
         ];
-        let openrouter = body(&request(&input, &[], "deepseek-reasoner"), Dialect { openrouter: true });
+        let openrouter = body(&request(&input, &[], "deepseek-reasoner"), true);
         assert_eq!(openrouter["messages"][2], kept, "unchanged, reasoning and all");
-        let body = body(&request(&input, &[], "deepseek-reasoner"), Dialect::default());
+        let body = body(&request(&input, &[], "deepseek-reasoner"), false);
         let messages = body["messages"].as_array().unwrap();
         let mut elsewhere = kept.clone();
         elsewhere.as_object_mut().unwrap().remove("reasoning_details");
@@ -475,9 +440,7 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":5}}}"#,
         );
         assert!(feed("[DONE]"));
-        assert_eq!(events[..2], [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
-        assert_eq!(events[2], StreamEvent::ToolCallStarted { index: 0, name: "speak".into() });
-        assert_eq!(events[4], StreamEvent::ToolCallDelta { index: 0, delta: ":1}".into() });
+        assert_eq!(events, [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
 
         let done = chunks.completion();
         assert_eq!(done.usage, Usage { input_tokens: 9, output_tokens: 4, cached_tokens: 5, cache_write_tokens: 0 });

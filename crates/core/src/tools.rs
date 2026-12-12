@@ -64,7 +64,7 @@ const KEPT_OUTPUTS: usize = 20;
 /// What the folder of this process's kept outputs is named by, in the temporary folder.
 const OUTPUTS: &str = "atroxabot-output-";
 /// How long another process's kept outputs are left alone.
-const OUTPUTS_AGE: Duration = Duration::from_secs(24 * 3600);
+const OUTPUTS_AGE: Duration = Duration::from_hours(24);
 /// How long a command may run unless it asks for longer, and the most it may ask for.
 const SHELL_TIMEOUT: (u64, u64) = (120, 900);
 /// Most a background command's output file keeps, in bytes; what it prints
@@ -443,6 +443,9 @@ fn read(path: &Path, offset: Option<usize>, limit: Option<usize>, workspace: &Wo
     if total == 0 {
         return Ok("(the file is empty)".to_owned());
     }
+    if first > total {
+        return Ok(format!("(the file ends at line {total}; there is nothing at offset {first})"));
+    }
     if last < total {
         let _ = write!(out, "\n[lines {first}-{last} of {total}; read on with offset {}]", last + 1);
     }
@@ -789,11 +792,7 @@ fn search(root: &Path, pattern: &str, glob: Option<&str>, names: bool, context: 
                 return false;
             }
             // The start of a line is enough of one that goes on and on.
-            let mut end = line.len().min(SEARCH_LINE.0);
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            if matcher.is_match(&line[..end]) {
+            if matcher.is_match(&line[..line.floor_char_boundary(SEARCH_LINE.0)]) {
                 hits.push(at);
             }
         }
@@ -905,11 +904,9 @@ fn kept_outputs() -> Option<&'static Path> {
     KEPT.get().and_then(Option::as_deref)
 }
 
-/// Keeps `output` whole in a file of this process's own folder in the
-/// temporary folder, and returns where; the oldest of more than
-/// [`KEPT_OUTPUTS`] goes. The folder is made new and closed to other
-/// users, so nothing in it is anyone else's, and the ones earlier runs of
-/// the app left are removed.
+/// Keeps `output` whole in a file of this process's own folder
+/// ([`kept_dir`]), and returns where; the oldest of more than
+/// [`KEPT_OUTPUTS`] goes.
 fn keep(output: &str) -> Option<PathBuf> {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let dir = kept_dir()?;
@@ -1048,23 +1045,13 @@ fn shell_description() -> &'static str {
 /// console window on Windows, and leading a process group of its own on
 /// Unix, so that whatever it starts can be ended with it ([`kill_tree`]).
 fn command(line: &str, dir: &Path) -> Command {
-    let mut process = match shell_kind() {
-        ShellKind::Bash(bash) => {
-            let mut process = Command::new(bash);
-            process.args(["-c", line]);
-            process
-        }
-        ShellKind::PowerShell(exe) => {
-            let mut process = Command::new(exe);
-            process.args(["-NoProfile", "-NonInteractive", "-Command", line]);
-            process
-        }
-        ShellKind::Sh => {
-            let mut process = Command::new("sh");
-            process.args(["-c", line]);
-            process
-        }
+    let (program, flags): (&Path, &[&str]) = match shell_kind() {
+        ShellKind::Bash(bash) => (bash, &["-c"]),
+        ShellKind::PowerShell(exe) => (exe, &["-NoProfile", "-NonInteractive", "-Command"]),
+        ShellKind::Sh => (Path::new("sh"), &["-c"]),
     };
+    let mut process = Command::new(program);
+    process.args(flags).arg(line);
     process.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -1615,6 +1602,19 @@ mod tests {
     }
 
     #[test]
+    fn a_read_past_the_end_says_where_the_file_ends() {
+        let ws = workspace("past-the-end");
+        call("write", &json!({ "path": "a.txt", "content": "one\ntwo\nthree\n" }), &ws).unwrap();
+        call("write", &json!({ "path": "empty.txt", "content": "" }), &ws).unwrap();
+        let past = call("read", &json!({ "path": "a.txt", "offset": 4 }), &ws).unwrap();
+        assert_eq!(past, "(the file ends at line 3; there is nothing at offset 4)");
+        // What is there reads as before, to its last line and from an empty file.
+        assert_eq!(call("read", &json!({ "path": "a.txt", "offset": 3 }), &ws).unwrap(), "    3  three\n");
+        assert_eq!(call("read", &json!({ "path": "empty.txt", "offset": 4 }), &ws).unwrap(), "(the file is empty)");
+        fs::remove_dir_all(&ws.dir).unwrap();
+    }
+
+    #[test]
     fn long_output_keeps_its_end_and_a_file_of_it_all() {
         let ws = workspace("output");
         let long = "x".repeat(LINE_CHARS + 5);
@@ -1635,16 +1635,7 @@ mod tests {
         );
         let note = cut.find("characters left out here").unwrap();
         assert!(note < OUTPUT_CHARS / 3, "most of what is kept is the end");
-        assert!(
-            cut[note..]
-                .split_once(
-                    "]
-
-"
-                )
-                .is_some_and(|(_, tail)| tail.starts_with("line ")),
-            "cut at a line"
-        );
+        assert!(cut[note..].split_once("]\n\n").is_some_and(|(_, tail)| tail.starts_with("line ")), "cut at a line");
         // All of it is in a file the agent may read and search, and nothing else may be done there.
         let path = cut.split("the whole output is in ").nth(1).and_then(|rest| rest.split(", which").next()).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), output);

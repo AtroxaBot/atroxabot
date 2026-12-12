@@ -101,8 +101,8 @@ pub enum CallEvent {
     BargeIn,
     /// A recoverable problem (one failed transcription/synthesis); the call goes on.
     Problem(String),
-    /// The call ended by itself (device lost); nothing follows.
-    Ended(Option<String>),
+    /// The call ended by itself (device lost), and why; nothing follows.
+    Ended(String),
 }
 
 enum Message {
@@ -262,9 +262,7 @@ impl Call {
         options: CallOptions,
         on_event: impl Fn(CallEvent) + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        if config.api_key.is_empty() {
-            return Err(Error::MissingKey(config.provider));
-        }
+        provider::require_key(&config)?;
         let shared = Arc::new(Shared::new());
         let config = Arc::new(config);
         let (sender, receiver) = mpsc::channel();
@@ -485,7 +483,7 @@ impl Engine {
             Message::Problem(problem) => self.emit(CallEvent::Problem(problem)),
             Message::DeviceLost(reason) => {
                 self.shared.stop();
-                self.emit(CallEvent::Ended(Some(reason)));
+                self.emit(CallEvent::Ended(reason));
                 return false;
             }
         }
@@ -672,14 +670,14 @@ mod tests {
 
     impl Harness {
         /// An engine without devices or a key: every transcription fails at once, without a request.
-        fn new(options: &CallOptions) -> Self {
+        fn new() -> Self {
             let shared = Arc::new(Shared::new());
             let (sender, receiver) = mpsc::channel();
             let events = Arc::new(Mutex::new(Vec::new()));
             let sink = Arc::clone(&events);
             let on_event = move |event| sink.lock().unwrap().push(event);
             let config = Arc::new(VoiceConfig::default());
-            let engine = Engine::new(Arc::clone(&shared), config, options, on_event, sender);
+            let engine = Engine::new(Arc::clone(&shared), config, &CallOptions::default(), on_event, sender);
             Self { engine, shared, receiver, events }
         }
 
@@ -722,7 +720,7 @@ mod tests {
 
     #[test]
     fn a_turn_goes_from_hearing_to_speaking_and_back_to_listening() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.frames(&LOUD, 20);
         assert_eq!(call.events(), [state(CallState::Hearing)]);
         call.frames(&SILENCE, 24);
@@ -753,7 +751,7 @@ mod tests {
 
     #[test]
     fn talking_over_the_agent_is_a_barge_in() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.shared.say("A long answer. More");
         call.shared.io.playback.lock().unwrap().queue.extend([1, 2, 3]);
         call.engine.refresh();
@@ -782,7 +780,7 @@ mod tests {
 
     #[test]
     fn audio_of_dropped_speech_is_not_played() {
-        let call = Harness::new(&CallOptions::default());
+        let call = Harness::new();
         call.shared.io.playback.lock().unwrap().queue.reserve_exact(64);
         call.shared.say("One. ");
         let (_, generation) = next_text(&call.shared, 1000).unwrap();
@@ -796,7 +794,7 @@ mod tests {
 
     #[test]
     fn waiting_sentences_are_sent_together_up_to_a_limit() {
-        let call = Harness::new(&CallOptions::default());
+        let call = Harness::new();
         let long = format!("{}. ", "x".repeat(290));
         for sentence in ["One. ", "Two. ", &long, "Three. "] {
             call.shared.say(sentence);
@@ -807,7 +805,7 @@ mod tests {
 
     #[test]
     fn noise_without_words_goes_back_to_listening() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.utterance();
         call.transcribed("");
         assert_eq!(
@@ -818,7 +816,7 @@ mod tests {
 
     #[test]
     fn a_failed_transcription_is_a_problem_and_the_call_goes_on() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.utterance();
         let message = call.receiver.recv().unwrap();
         assert!(call.engine.message(message));
@@ -830,7 +828,7 @@ mod tests {
 
     #[test]
     fn the_early_transcription_is_reused_when_nothing_was_said_after_the_pause() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.utterance();
         assert_eq!(call.engine.next_job, 1, "one transcription for the pause and the end");
         call.transcribed("Hello.");
@@ -839,7 +837,7 @@ mod tests {
 
     #[test]
     fn a_stale_early_transcription_is_ignored() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.frames(&LOUD, 20);
         call.frames(&SILENCE, 15); // a pause: transcription 0 starts
         call.frames(&LOUD, 10); // the user talks on
@@ -860,7 +858,7 @@ mod tests {
 
     #[test]
     fn a_muted_microphone_hears_nothing() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         call.shared.muted.store(true, Ordering::Relaxed);
         call.frames(&LOUD, 40);
         assert!(call.events().is_empty());
@@ -871,9 +869,9 @@ mod tests {
 
     #[test]
     fn a_lost_device_ends_the_call() {
-        let mut call = Harness::new(&CallOptions::default());
+        let mut call = Harness::new();
         assert!(!call.engine.message(Message::DeviceLost("unplugged".into())));
-        assert_eq!(call.events(), [CallEvent::Ended(Some("unplugged".into()))]);
+        assert_eq!(call.events(), [CallEvent::Ended("unplugged".into())]);
         assert!(call.shared.stopped());
         assert!(next_text(&call.shared, 1000).is_none());
         call.shared.say("Too late. ");
@@ -882,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_long_paragraph_is_spoken_in_bounded_requests() {
-        let call = Harness::new(&CallOptions::default());
+        let call = Harness::new();
         call.shared.say(&format!(
             "{}
 ",

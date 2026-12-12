@@ -157,7 +157,6 @@ const C_LIKE: &[&str] = &[
     "select",
     "from",
     "string",
-    "object",
     "dynamic",
     "lock",
     "checked",
@@ -166,9 +165,7 @@ const C_LIKE: &[&str] = &[
     "stackalloc",
     "event",
     "delegate",
-    "operator",
     "implicit",
-    "sealed",
     "noexcept",
     "constexpr",
     "nullptr_t",
@@ -592,11 +589,9 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
     let lang = lang(&language.to_ascii_lowercase());
     let mut out = Vec::new();
     let mut i = 0;
-    let rest = |i: usize| &code[i..];
     while i < code.len() {
-        let tail = rest(i);
+        let tail = &code[i..];
         let c = tail.chars().next().unwrap_or(' ');
-        // Comments.
         if let Some(prefix) = lang.line.iter().find(|p| tail.starts_with(**p)) {
             // `#` only starts a comment at a word boundary (not `a#b`, `#include` is fine).
             let boundary = i == 0 || !code[..i].ends_with(|p: char| p.is_alphanumeric());
@@ -660,7 +655,7 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
                 continue;
             }
         }
-        if c.is_ascii_digit() && !code[..i].ends_with(|p: char| ident_char(p)) {
+        if c.is_ascii_digit() && !code[..i].ends_with(ident_char) {
             let len = tail.find(|x: char| !(x.is_ascii_alphanumeric() || x == '_' || x == '.')).unwrap_or(tail.len());
             out.push((i..i + len, Token::Number));
             i += len;

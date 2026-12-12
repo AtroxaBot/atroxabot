@@ -202,8 +202,8 @@ impl Reader<'_> {
 /// the outline there.
 fn outline(data: &str, sink: &mut dyn OutlineBuilder) {
     let mut reader = Reader { bytes: data.as_bytes(), at: 0 };
-    // Where the pen is, where the subpath began, and the last control point (for `S` and `T`).
-    let (mut pen, mut start, mut control) = ((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32), None::<(f32, f32)>);
+    // Where the pen is, where the subpath began, and the last curve's kind and control point (for `S` and `T`).
+    let (mut pen, mut start, mut control) = ((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32), None::<(u8, (f32, f32))>);
     let mut command = 0_u8;
     let up = |(x, y): (f32, f32)| (x, BOX - y);
     loop {
@@ -225,6 +225,12 @@ fn outline(data: &str, sink: &mut dyn OutlineBuilder) {
             let (x, y) = (reader.number()?, reader.number()?);
             Some(if relative { (from.0 + x, from.1 + y) } else { (x, y) })
         };
+        // `S` and `T` mirror the control point of a curve of their own kind just before them;
+        // after anything else theirs is the pen.
+        let mirrored = |kind: u8| match control {
+            Some((last, at)) if last == kind => (2.0 * pen.0 - at.0, 2.0 * pen.1 - at.1),
+            _ => pen,
+        };
         let mut next_control = None;
         match command.to_ascii_uppercase() {
             b'M' => {
@@ -239,35 +245,26 @@ fn outline(data: &str, sink: &mut dyn OutlineBuilder) {
             }
             b'H' | b'V' => {
                 let Some(value) = reader.number() else { return };
-                let to = match (command, relative) {
-                    (b'H', _) => (value, pen.1),
-                    (b'h', _) => (pen.0 + value, pen.1),
-                    (b'V', _) => (pen.0, value),
+                let to = match command {
+                    b'H' => (value, pen.1),
+                    b'h' => (pen.0 + value, pen.1),
+                    b'V' => (pen.0, value),
                     _ => (pen.0, pen.1 + value),
                 };
                 sink.line_to(up(to).0, up(to).1);
                 pen = to;
             }
             kind @ (b'C' | b'S') => {
-                // `S` mirrors the last curve's second control point.
-                let first = if kind == b'C' {
-                    point(&mut reader)
-                } else {
-                    Some(control.map_or(pen, |last| (2.0 * pen.0 - last.0, 2.0 * pen.1 - last.1)))
-                };
+                let first = if kind == b'C' { point(&mut reader) } else { Some(mirrored(b'C')) };
                 let (Some(c1), Some(c2), Some(to)) = (first, point(&mut reader), point(&mut reader)) else { return };
                 sink.curve_to(up(c1).0, up(c1).1, up(c2).0, up(c2).1, up(to).0, up(to).1);
-                (pen, next_control) = (to, Some(c2));
+                (pen, next_control) = (to, Some((b'C', c2)));
             }
             kind @ (b'Q' | b'T') => {
-                let first = if kind == b'Q' {
-                    point(&mut reader)
-                } else {
-                    Some(control.map_or(pen, |last| (2.0 * pen.0 - last.0, 2.0 * pen.1 - last.1)))
-                };
+                let first = if kind == b'Q' { point(&mut reader) } else { Some(mirrored(b'Q')) };
                 let (Some(c), Some(to)) = (first, point(&mut reader)) else { return };
                 sink.quad_to(up(c).0, up(c).1, up(to).0, up(to).1);
-                (pen, next_control) = (to, Some(c));
+                (pen, next_control) = (to, Some((b'Q', c)));
             }
             b'A' => {
                 let (Some(rx), Some(ry), Some(turn)) = (reader.number(), reader.number(), reader.number()) else {
@@ -389,5 +386,36 @@ mod tests {
         for junk in ["", "hello", "M", "M1", "M1 1L", "M0 0A1 1 0 2 0 5 5", "Z", "M1e999 0L5 5 9 0z"] {
             let _ = draw(junk);
         }
+    }
+
+    #[test]
+    fn a_smooth_curve_mirrors_only_a_curve_of_its_kind() {
+        /// The first control point of every curve drawn, as the path wrote it (y down).
+        #[derive(Default)]
+        struct Controls(Vec<(f32, f32)>);
+        impl OutlineBuilder for Controls {
+            fn move_to(&mut self, _: f32, _: f32) {}
+            fn line_to(&mut self, _: f32, _: f32) {}
+            fn quad_to(&mut self, x1: f32, y1: f32, _: f32, _: f32) {
+                self.0.push((x1, BOX - y1));
+            }
+            fn curve_to(&mut self, x1: f32, y1: f32, _: f32, _: f32, _: f32, _: f32) {
+                self.0.push((x1, BOX - y1));
+            }
+            fn close(&mut self) {}
+        }
+        let controls = |data: &str| {
+            let mut sink = Controls::default();
+            outline(data, &mut sink);
+            sink.0
+        };
+        // After a curve of its own kind: that curve's last control point, mirrored in the pen.
+        assert_eq!(controls("M0 0C0 4 4 8 8 8S16 4 16 0"), [(0.0, 4.0), (12.0, 8.0)]);
+        assert_eq!(controls("M0 0Q4 8 8 8T16 8 24 8"), [(4.0, 8.0), (12.0, 8.0), (20.0, 8.0)]);
+        // After a curve of the other kind, or no curve at all: the pen itself.
+        assert_eq!(controls("M0 0Q4 8 8 8S16 4 16 0"), [(4.0, 8.0), (8.0, 8.0)]);
+        assert_eq!(controls("M0 0C0 4 4 8 8 8T16 0"), [(0.0, 4.0), (8.0, 8.0)]);
+        assert_eq!(controls("M0 0Q4 8 8 8t8 0s8 -4 8 -8"), [(4.0, 8.0), (12.0, 8.0), (16.0, 8.0)]);
+        assert_eq!(controls("M0 0C0 4 4 8 8 8L8 2S16 4 16 0T20 4"), [(0.0, 4.0), (8.0, 2.0), (16.0, 0.0)]);
     }
 }

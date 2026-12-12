@@ -1,6 +1,7 @@
 # CLAUDE.md
 
 AtroxaBot is a native desktop app for agents the user chats with and calls. It is a Cargo workspace:
+`crates/cli` (what the transports of the installed CLIs share: starting a binary, its pipes and its end),
 `crates/claude-agent` (the Rust port of the Claude Agent SDK's transport), `crates/codex` (the transport
 for the installed Codex CLI's app server), `crates/acp` (the Agent Client Protocol, in the dialect of each
 agent that speaks it), `crates/antigravity` (the installed Antigravity CLI's `agy acp`, on `crates/acp`),
@@ -57,8 +58,8 @@ cargo fmt --all --check
   Google's own installer (`ANTIGRAVITY_INSTALL`), the same way; no update is offered, since Google documents
   no command for one. The app gives an extra account a folder
   of its own (`--gemini-dir`, with `SSH_CONNECTION` so that Antigravity keeps the sign-in there); in an
-  account's folder it only puts copies of the user's global `AGENTS.md` and `GEMINI.md` (`share_rules`)
-  and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
+  account's folder it only puts copies of the user's global `AGENTS.md` and `GEMINI.md`, with a note of
+  which files are its copies (`share_rules`, `.atroxabot-rules.json`), and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
   every start: never start it only to ask what an account offers when that is kept already
   (`antigravity_info`, `antigravity.json`).
 - **Grok Build accounts, by xAI's terms**, which are not settled: the README's "What xAI's terms allow" is

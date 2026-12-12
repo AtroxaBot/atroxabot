@@ -411,14 +411,7 @@ impl Session {
                 self.with_reply(|reply| reply.spent.clone_from(turn));
             }
             AgentEvent::Summarized(text) => {
-                // Before the prompt being answered, which the summary does not
-                // cover; once the work on it is under way, after everything.
-                let at = if self.working() {
-                    self.entries.len()
-                } else {
-                    self.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(self.entries.len())
-                };
-                self.entries.insert(at, Entry::Summary { text: text.clone() });
+                self.entries.insert(self.summary_end(), Entry::Summary { text: text.clone() });
             }
             AgentEvent::System(text) => self.system.clone_from(text),
             AgentEvent::Memory(text) => self.memory = Some(text.clone()),
@@ -435,11 +428,6 @@ impl Session {
                 }
             }
             AgentEvent::Blind => {
-                fn shown(blocks: &[Block]) -> bool {
-                    blocks
-                        .iter()
-                        .any(|block| matches!(block, Block::Tool(call) if call.picture.is_some() || shown(&call.sub)))
-                }
                 fn unseen(blocks: &mut [Block]) {
                     for block in blocks {
                         if let Block::Tool(call) = block {
@@ -511,6 +499,17 @@ impl Session {
             .unwrap_or_default()
             .iter()
             .any(|entry| matches!(entry, Entry::Reply(reply) if !reply.blocks.is_empty()))
+    }
+
+    /// Where a summary made now ends, and so goes: before the prompt being
+    /// answered, which it does not cover; once the work on it is under way,
+    /// after everything.
+    fn summary_end(&self) -> usize {
+        if self.working() {
+            self.entries.len()
+        } else {
+            self.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(self.entries.len())
+        }
     }
 
     /// Adds the user's message, naming the session after the first one.
@@ -862,8 +861,11 @@ impl ApiEngine {
                     problem: problem.clone(),
                 },
             );
-            // Anthropic keeps what a request wrote to or read from its cache for five minutes more.
-            if self.web && completion.usage.cached_tokens.saturating_add(completion.usage.cache_write_tokens) > 0 {
+            // Anthropic keeps what a request wrote to or read from its cache for five minutes more; every
+            // Messages request asks it to cache (`messages.rs`), whichever connection it goes through.
+            if self.client.wire(&self.model).is_messages()
+                && completion.usage.cached_tokens.saturating_add(completion.usage.cache_write_tokens) > 0
+            {
                 emit(session, AgentEvent::Cached(crate::session::unix_now() + API_CACHE_KEPT));
             }
             if let Some(fixed) = fixed {
@@ -1150,11 +1152,10 @@ impl ApiEngine {
             let input = history(&session.entries, Some((wire, &self.model)));
             let request = ResponseRequest {
                 model: &self.model,
-                instructions: Some(&self.system),
+                instructions: &self.system,
                 reasoning: self.effort.as_deref(),
                 input: &input,
                 tools: specs,
-                tool_choice: None,
                 web: self.web,
                 cache_key: Some(&key),
             };
@@ -1185,10 +1186,6 @@ impl ApiEngine {
                     );
                 }
                 StreamEvent::Completed(done) => completion = Some(done),
-                StreamEvent::Ping
-                | StreamEvent::ToolCallStarted { .. }
-                | StreamEvent::ToolCallDelta { .. }
-                | StreamEvent::Charged(_) => {}
             });
             let error = match (result, completion) {
                 (Ok(true), Some(completion)) => return Ok(Some(completion)),
@@ -1314,9 +1311,6 @@ impl ApiEngine {
             tool: QUESTION_TOOL.to_owned(),
             input: call.arguments.clone(),
             summary: asked.first().cloned().unwrap_or_default(),
-            reason: String::new(),
-            call: String::new(),
-            always: false,
             ..Ask::default()
         };
         emit(session, AgentEvent::Permission(ask));
@@ -1345,7 +1339,6 @@ impl ApiEngine {
             tool: call.name.clone(),
             input: call.arguments.clone(),
             summary: tools::summary(input),
-            reason: String::new(),
             call: call.call_id.clone(),
             always: true,
             ..Ask::default()
@@ -1377,12 +1370,7 @@ impl ApiEngine {
         inbox: &Inbox,
         emit: &mut dyn FnMut(&mut Session, AgentEvent),
     ) -> Result<(), String> {
-        let end = if session.working() {
-            session.entries.len()
-        } else {
-            session.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap_or(session.entries.len())
-        };
-        let Some(earlier) = session.entries.get(..end).filter(|earlier| !earlier.is_empty()) else {
+        let Some(earlier) = session.entries.get(..session.summary_end()).filter(|earlier| !earlier.is_empty()) else {
             return Err("This prompt alone does not fit the model's context.".to_owned());
         };
         let mut input = history(earlier, None);
@@ -1396,11 +1384,10 @@ impl ApiEngine {
         emit(session, AgentEvent::Status("Summarising the conversation to make room…".to_owned()));
         let request = ResponseRequest {
             model: &self.model,
-            instructions: Some(&self.system),
+            instructions: &self.system,
             reasoning: None,
             input: &input,
             tools: &[],
-            tool_choice: None,
             web: false,
             cache_key: None,
         };
@@ -1555,10 +1542,12 @@ fn refuses_pictures(error: &Error) -> bool {
 
 /// Whether a picture a result showed goes with `session`'s next request.
 fn shows_pictures(session: &Session) -> bool {
-    fn shown(blocks: &[Block]) -> bool {
-        blocks.iter().any(|block| matches!(block, Block::Tool(call) if call.picture.is_some() || shown(&call.sub)))
-    }
     session.entries.iter().any(|entry| matches!(entry, Entry::Reply(reply) if shown(&reply.blocks)))
+}
+
+/// Whether a result among `blocks`, a subagent's included, showed a picture.
+fn shown(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| matches!(block, Block::Tool(call) if call.picture.is_some() || shown(&call.sub)))
 }
 
 /// How long Anthropic's API keeps a prompt cached after a request used it, in seconds (the cache this
@@ -1984,9 +1973,6 @@ mod tests {
         assert_eq!(input.len(), 1);
         let InputItem::Message { role: Role::User, text } = &input[0] else { panic!("the summary") };
         assert!(text.contains("Read main") && text.ends_with("leaves off.)"));
-        // A system prompt is kept with the session.
-        session.apply(&AgentEvent::System("You are Scout.".into()));
-        assert_eq!(session.system, "You are Scout.");
     }
 
     #[test]
@@ -2140,6 +2126,30 @@ mod tests {
         address
     }
 
+    /// The chunks of a reply that says `words` and ends.
+    fn says(words: &str) -> Vec<Value> {
+        vec![
+            json!({ "choices": [{ "delta": { "content": words } }] }),
+            json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 100, "completion_tokens": 5 } }),
+        ]
+    }
+
+    /// An engine working in `dir` through `client`.
+    fn engine_in(dir: &std::path::Path, client: Client, autonomy: Autonomy) -> ApiEngine {
+        ApiEngine {
+            client,
+            model: "fake".into(),
+            effort: None,
+            system: "You are Scout.".into(),
+            workspace: Workspace::new(dir, None),
+            autonomy,
+            web: false,
+            pricing: None,
+            approved: Arc::default(),
+            mcp: None,
+        }
+    }
+
     #[test]
     fn subagents_work_side_by_side_and_answer_their_calls() {
         use std::sync::atomic::AtomicUsize;
@@ -2148,12 +2158,6 @@ mod tests {
         let address = fake_provider(move |request| {
             let messages = request["messages"].as_array().cloned().unwrap_or_default();
             let said = |message: &Value| message["content"].as_str().unwrap_or_default().to_owned();
-            let text = |words: &str| {
-                vec![
-                    json!({ "choices": [{ "delta": { "content": words } }] }),
-                    json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 10, "completion_tokens": 2 } }),
-                ]
-            };
             if messages.iter().any(|message| said(message).contains("You are a subagent")) {
                 // A subagent: it takes a moment, so two that run side by side overlap.
                 let now = busy_now.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2165,10 +2169,10 @@ mod tests {
                 } else {
                     "B holds 2."
                 };
-                return text(place);
+                return says(place);
             }
             if messages.last().is_some_and(|message| message["role"] == "tool") {
-                return text("Both done.");
+                return says("Both done.");
             }
             let call = |index: u64, id: &str, name: &str, arguments: Value| json!({ "index": index, "id": id, "function": { "name": name, "arguments": arguments.to_string() } });
             let todos = json!({ "todos": [{ "content": "Look", "status": "in_progress", "activeForm": "Looking" }] });
@@ -2183,18 +2187,7 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("atroxabot-subagents-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let engine = ApiEngine {
-            client: Client::new(&address, None),
-            model: "fake".into(),
-            effort: None,
-            system: "You are Scout.".into(),
-            workspace: Workspace::new(&dir, None),
-            autonomy: Autonomy::Full,
-            web: false,
-            pricing: None,
-            approved: Arc::default(),
-            mcp: None,
-        };
+        let engine = engine_in(&dir, Client::new(&address, None), Autonomy::Full);
         let (_control, inbox) = Control::new();
         let mut session = Session::new("a");
         session.prompt("Go", "");
@@ -2235,21 +2228,61 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_over_messages_says_until_when_its_cache_is_kept() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-cached-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cached = |client: Client| {
+            let engine = engine_in(&dir, client, Autonomy::Full);
+            let (_control, inbox) = Control::new();
+            let mut session = Session::new("a");
+            session.prompt("Hello", "");
+            let mut events = Vec::new();
+            engine.run(&mut session, &inbox, &mut |event| events.push(event));
+            assert!(matches!(events.last(), Some(AgentEvent::TurnEnded { problem: None })), "{:?}", events.last());
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, AgentEvent::ReplyEnded { usage, .. } if usage.cached_tokens == 90))
+            );
+            session.cached_until
+        };
+        // Messages through a connection that is not the Claude API one (no web tools): the request
+        // asked Anthropic to cache the conversation all the same, and the reply says it read it.
+        let messages = fake_provider(|_| {
+            vec![
+                json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10, "cache_read_input_tokens": 90 } } }),
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Hi." } }),
+                json!({ "type": "content_block_stop", "index": 0 }),
+                json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 5 } }),
+                json!({ "type": "message_stop" }),
+            ]
+        });
+        let now = crate::session::unix_now();
+        let until = cached(Client::new(&messages, None).speaking_messages());
+        assert!((now + API_CACHE_KEPT..=now + API_CACHE_KEPT + 60).contains(&until), "{until} at {now}");
+        // Another API's cache is its own: how long it keeps is not known.
+        let chat = fake_provider(|_| {
+            let usage = json!({ "prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": { "cached_tokens": 90 } });
+            vec![
+                json!({ "choices": [{ "delta": { "content": "Hi." } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": usage }),
+            ]
+        });
+        assert_eq!(cached(Client::new(&chat, None)), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_context_that_fills_mid_turn_is_summarised_and_the_work_goes_on() {
         let address = fake_provider(|request| {
             let messages = request["messages"].as_array().cloned().unwrap_or_default();
             let all = serde_json::to_string(&messages).unwrap_or_default();
-            let text = |words: &str| {
-                vec![
-                    json!({ "choices": [{ "delta": { "content": words } }] }),
-                    json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 100, "completion_tokens": 5 } }),
-                ]
-            };
             if all.contains("Write a summary of it to continue from") {
-                return text("Read notes.txt; it says hello.");
+                return says("Read notes.txt; it says hello.");
             }
             if all.contains("Summary of the conversation so far") {
-                return text("Done.");
+                return says("Done.");
             }
             if messages.last().is_some_and(|message| message["role"] == "tool") {
                 let message =
@@ -2267,18 +2300,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("atroxabot-overflow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "hello").unwrap();
-        let engine = ApiEngine {
-            client: Client::new(&address, None),
-            model: "fake".into(),
-            effort: None,
-            system: "You are Scout.".into(),
-            workspace: Workspace::new(&dir, None),
-            autonomy: Autonomy::Full,
-            web: false,
-            pricing: None,
-            approved: Arc::default(),
-            mcp: None,
-        };
+        let engine = engine_in(&dir, Client::new(&address, None), Autonomy::Full);
         let (_control, inbox) = Control::new();
         let mut session = Session::new("a");
         session.prompt("Read the notes", "");
@@ -2315,18 +2337,7 @@ mod tests {
     fn calls_are_gated_by_autonomy() {
         let dir = std::env::temp_dir().join(format!("atroxabot-engine-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let engine = |autonomy| ApiEngine {
-            client: Client::default(),
-            model: "m".into(),
-            effort: None,
-            system: String::new(),
-            workspace: Workspace::new(&dir, None),
-            autonomy,
-            web: false,
-            pricing: None,
-            approved: Arc::default(),
-            mcp: None,
-        };
+        let engine = |autonomy| engine_in(&dir, Client::new("", None), autonomy);
         let call = |name: &str, arguments: &str| ToolCall {
             call_id: "c".into(),
             name: name.into(),

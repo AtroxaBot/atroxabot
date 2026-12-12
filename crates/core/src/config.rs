@@ -44,10 +44,6 @@ pub enum ConnectionKind {
 }
 
 impl ConnectionKind {
-    /// Every kind, in the order menus list them.
-    pub const ALL: [Self; 6] =
-        [Self::ClaudeAgent, Self::Codex, Self::Antigravity, Self::Grok, Self::ClaudeApi, Self::OpenAi];
-
     /// Whether it runs an agent the user installed and signed in to (Claude
     /// Code, Codex, Antigravity, Grok Build), which keeps the conversation and
     /// brings its own tools, rather than an API the app runs the agent loop over.
@@ -308,7 +304,7 @@ impl std::fmt::Debug for VoiceSettings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Saved API connections; the Claude Agent one is built in, not listed.
+    /// Saved connections; the Claude Agent one is built in, not listed.
     pub connections: Vec<Connection>,
     /// Voice providers and devices.
     pub voice: VoiceSettings,

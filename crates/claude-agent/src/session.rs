@@ -1,29 +1,28 @@
 //! A running Claude Code process: its pipes, reader threads and the control protocol.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::{Line, exit_error, keep_said, lock, read_line, reap, send, stop};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{build_args, command};
 use crate::parse::{Parsed, answer, is_refusal, parse_line};
-use crate::{
-    ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PermissionMode, PlanUsage, find_cli,
-    initialize_request,
-};
+use crate::{ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PlanUsage, find_cli, initialize_request};
 
 /// Longest line accepted from the binary; a longer one is dropped and reported.
 const MAX_LINE: usize = 8 * 1024 * 1024;
 /// How long [`Session::close`] waits at each step: the binary needs a moment after end of input to flush its
 /// session file.
 const GRACE: Duration = Duration::from_secs(5);
-/// Interval for polling the process and a busy input lock.
-const POLL: Duration = Duration::from_millis(20);
+/// What explains nothing of an exit among the binary's stderr lines: stack frames (`at …`) and the runtime's
+/// own banner (`Bun v1.2 (…)`, `Node.js v22`).
+const UNTELLING: [&str; 3] = ["at ", "Bun v", "Node.js v"];
 
 type Callback = Box<dyn FnMut(Event) + Send>;
 /// What is done once a control request is answered: with `Err` and the reason when it was refused.
@@ -112,11 +111,6 @@ fn leave_host_session(command: &mut std::process::Command, nested: bool) {
     }
 }
 
-/// Locks `mutex`; a panic in the caller's callback must not take the session down with it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Session {
     /// Starts the Claude Code binary and sends the `initialize` control request.
     ///
@@ -130,10 +124,7 @@ impl Session {
     /// [`Error::InvalidOption`] for a refused option, [`Error::Spawn`] when the binary cannot be started, and
     /// [`Error::Io`] when the first write or a reader thread fails.
     pub fn connect(options: &Options, on_event: impl FnMut(Event) + Send + 'static) -> Result<Self, Error> {
-        let path = match &options.cli_path {
-            Some(path) => path.clone(),
-            None => find_cli().ok_or(Error::NotFound)?,
-        };
+        let path = find_cli().ok_or(Error::NotFound)?;
         let mut command = command(&path)?;
         command.args(build_args(options)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // The environment is inherited, but for what a Claude Code session the app was started from would hand on.
@@ -209,7 +200,7 @@ impl Session {
     /// sent while a turn runs is taken into that turn after its running tool calls (or starts the next turn if
     /// it ends first); with `--replay-user-messages` the binary replays it, under the same id, at that moment.
     /// Every message is marked as typed by a person (`origin`), which the binary counts in a result's
-    /// [`TurnResult::queued_turn_count`].
+    /// [`TurnResult::queued_turn_count`](crate::TurnResult::queued_turn_count).
     ///
     /// # Errors
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
@@ -247,14 +238,6 @@ impl Session {
         self.request(&json!({"subtype": "stop_task", "task_id": task_id}))
     }
 
-    /// Changes the permission mode. A refusal arrives as an [`Event::Error`].
-    ///
-    /// # Errors
-    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), Error> {
-        self.request(&json!({"subtype": "set_permission_mode", "mode": mode.as_str()}))
-    }
-
     /// Asks how the session's MCP servers are doing; the answer arrives as an [`Event::McpStatus`]. Servers
     /// (a Claude account's claude.ai connectors among them) connect in the background after the start, so an
     /// early answer may list none or some still `pending`.
@@ -284,14 +267,6 @@ impl Session {
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
     pub fn plan_usage(&self) -> Result<(), Error> {
         self.request(&json!({"subtype": "get_usage", "skip_behaviors": true}))
-    }
-
-    /// Changes the model for the following turns; `None` returns to the default model.
-    ///
-    /// # Errors
-    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn set_model(&self, model: Option<&str>) -> Result<(), Error> {
-        self.request(&json!({"subtype": "set_model", "model": model}))
     }
 
     /// Changes settings of the running session, as the official SDK's `applyFlagSettings` does: `settings`
@@ -354,27 +329,7 @@ impl Session {
     /// [`Event::Closed`] is delivered by the reader thread, usually moments after this returns; events already on
     /// their way may still arrive before it.
     pub fn close(&self) {
-        let shared = &self.shared;
-        // A writer stuck on a full pipe holds the lock; give up on it after the grace period, the kill frees it.
-        let start = Instant::now();
-        loop {
-            match shared.stdin.try_lock() {
-                Ok(mut stdin) => *stdin = None,
-                Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = None,
-                Err(TryLockError::WouldBlock) if start.elapsed() < GRACE => {
-                    thread::sleep(POLL);
-                    continue;
-                }
-                Err(TryLockError::WouldBlock) => {}
-            }
-            break;
-        }
-        if !shared.wait_exit(GRACE) {
-            // ponytail: std has no SIGTERM, so Unix goes from end-of-input straight to SIGKILL (on Windows
-            // terminate and kill are the same call). Add a `kill -TERM` step if a build ever needs it.
-            let _ = lock(&shared.child).kill();
-            shared.wait_exit(GRACE);
-        }
+        stop(&self.shared.stdin, &self.shared.child, GRACE);
     }
 
     /// Sends a control request. Its outcome arrives on the reader thread: success is dropped, failure becomes
@@ -530,15 +485,7 @@ impl Drop for Session {
 impl Shared {
     /// Writes one message as a line to the binary's input.
     fn write(&self, message: &Value) -> Result<(), Error> {
-        let mut guard = lock(&self.stdin);
-        let Some(stdin) = guard.as_mut() else { return Err(Error::Closed) };
-        let mut line = message.to_string();
-        line.push('\n');
-        if let Err(error) = stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()) {
-            *guard = None;
-            return Err(Error::Io(error));
-        }
-        Ok(())
+        send(&self.stdin, message).map_err(Error::from_cli)
     }
 
     fn emit(&self, event: Event) {
@@ -623,7 +570,6 @@ impl Shared {
                     let line = line.trim_end();
                     if !line.is_empty() {
                         keep_said(&mut lock(&self.said), line);
-                        self.emit(Event::Stderr(line.to_owned()));
                     }
                 }
                 Ok(Line::TooLong) => {}
@@ -634,25 +580,10 @@ impl Shared {
 
     /// Runs on the output thread once the output ended: reaps the process and reports [`Event::Closed`].
     fn finish(&self, pipe_error: Option<String>, stderr_closed: &mpsc::Receiver<()>) {
-        if pipe_error.is_some() {
-            // Without its output the process is of no use, and it may never exit by itself.
-            let _ = lock(&self.child).kill();
-        }
-        while !self.wait_exit(Duration::MAX) {}
-        let exit_code = lock(&self.child).try_wait().ok().flatten().and_then(|status| status.code());
+        let exit_code = reap(&self.child, pipe_error.is_some());
         // Let the last error lines through first; bounded, because a grandchild may keep that pipe open.
         let _ = stderr_closed.recv_timeout(Duration::from_secs(1));
-        let error =
-            pipe_error.map(|error| format!("reading from the Claude Code binary failed: {error}")).or_else(|| {
-                match exit_code {
-                    Some(0) => None,
-                    Some(code) => Some(match explanation(&lock(&self.said)) {
-                        Some(said) => format!("the Claude Code binary exited with code {code} ({said})"),
-                        None => format!("the Claude Code binary exited with code {code}"),
-                    }),
-                    None => Some("the Claude Code binary was terminated by a signal".into()),
-                }
-            });
+        let error = exit_error("the Claude Code binary", pipe_error, exit_code, &self.said, &UNTELLING);
         *lock(&self.stdin) = None;
         lock(&self.pending).clear();
         lock(&self.asked).clear();
@@ -666,53 +597,6 @@ impl Shared {
             callback(Event::Closed { exit_code, error });
         }
     }
-
-    /// Polls until the process has exited (or can no longer be queried); `false` when `limit` passes first.
-    fn wait_exit(&self, limit: Duration) -> bool {
-        let start = Instant::now();
-        loop {
-            if !matches!(lock(&self.child).try_wait(), Ok(None)) {
-                return true;
-            }
-            if start.elapsed() >= limit {
-                return false;
-            }
-            thread::sleep(POLL);
-        }
-    }
-}
-
-/// How many of the binary's last stderr lines are kept to explain an exit.
-const SAID_LINES: usize = 40;
-/// Longest stderr line kept, in bytes; the rest of a longer one is dropped.
-const SAID_LINE: usize = 400;
-
-/// Keeps `line` among the last [`SAID_LINES`] of `said`, cut to [`SAID_LINE`] bytes.
-fn keep_said(said: &mut VecDeque<String>, line: &str) {
-    let mut end = line.len().min(SAID_LINE);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    if said.len() == SAID_LINES {
-        said.pop_front();
-    }
-    said.push_back(line.get(..end).unwrap_or_default().to_owned());
-}
-
-/// What the binary said about why it stopped: the last of its stderr lines that names an error, else its last
-/// line. Stack frames (`at …`) and the runtime's own banner (`Bun v1.2 (…)`, `Node.js v22`) explain nothing.
-fn explanation(said: &VecDeque<String>) -> Option<&str> {
-    let telling = |line: &&String| {
-        let line = line.trim();
-        !line.is_empty() && !line.starts_with("at ") && !line.starts_with("Bun v") && !line.starts_with("Node.js v")
-    };
-    let names_error = |line: &&String| {
-        let lower = line.to_ascii_lowercase();
-        ["error", "exception", "panic", "fatal"].iter().any(|word| lower.contains(word))
-    };
-    let mut lines = said.iter().rev().filter(telling);
-    let last = lines.clone().next();
-    lines.find(names_error).or(last).map(|line| line.trim())
 }
 
 /// The `control_response` that answers a `can_use_tool` request.
@@ -754,76 +638,9 @@ fn elicitation_response(request_id: &str, answer: ElicitationAnswer) -> Value {
     })
 }
 
-/// One read from a line-delimited stream.
-#[derive(Debug, PartialEq)]
-enum Line {
-    /// A line, with its newline if it had one. Invalid UTF-8 is replaced, not rejected.
-    Text(String),
-    /// A line longer than the cap; it has been skipped.
-    TooLong,
-    /// End of input.
-    End,
-}
-
-/// Reads one line of at most `cap` bytes (newline not counted), never buffering more than that.
-fn read_line(reader: &mut impl BufRead, cap: usize) -> io::Result<Line> {
-    let mut line = Vec::new();
-    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
-    reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Ok(Line::End);
-    }
-    if line.len() <= cap || line.ends_with(b"\n") {
-        return Ok(Line::Text(String::from_utf8_lossy(&line).into_owned()));
-    }
-    // Skip the rest of the line without keeping it.
-    loop {
-        let chunk = reader.fill_buf()?;
-        let newline = chunk.iter().position(|&byte| byte == b'\n');
-        let used = newline.map_or(chunk.len(), |at| at + 1);
-        reader.consume(used);
-        if newline.is_some() || used == 0 {
-            return Ok(Line::TooLong);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
     use super::*;
-
-    #[test]
-    fn an_exit_is_explained_by_the_error_line_not_the_stack_or_banner() {
-        let mut said = VecDeque::new();
-        for line in [
-            "starting",
-            "TypeError: undefined is not an object",
-            "    at run (main.js:1:2)",
-            "",
-            "Bun v1.3.1 (Windows x64)",
-        ] {
-            keep_said(&mut said, line);
-        }
-        assert_eq!(explanation(&said), Some("TypeError: undefined is not an object"));
-        let mut quiet = VecDeque::new();
-        keep_said(&mut quiet, "shutting down");
-        assert_eq!(explanation(&quiet), Some("shutting down"));
-        assert_eq!(explanation(&VecDeque::new()), None);
-    }
-
-    #[test]
-    fn only_the_end_of_stderr_is_kept_and_long_lines_are_cut_whole_characters() {
-        let mut said = VecDeque::new();
-        for n in 0..SAID_LINES + 5 {
-            keep_said(&mut said, &format!("line {n}"));
-        }
-        assert_eq!(said.len(), SAID_LINES);
-        assert_eq!(said.front().map(String::as_str), Some("line 5"));
-        keep_said(&mut said, &"é".repeat(SAID_LINE));
-        assert_eq!(said.back().map(String::len), Some(SAID_LINE));
-    }
     use crate::{Block, SystemPrompt};
 
     #[test]
@@ -859,43 +676,6 @@ mod tests {
     fn session_is_send_and_sync() {
         fn check<T: Send + Sync>() {}
         check::<Session>();
-    }
-
-    #[test]
-    fn lines_are_capped() {
-        let input = format!("short\n{}\nexact\r\n{}\nlast", "x".repeat(11), "y".repeat(5000));
-        // A tiny buffer, so that both the read and the skip span several refills.
-        let mut reader = BufReader::with_capacity(4, Cursor::new(input));
-        let mut read = || read_line(&mut reader, 10).unwrap();
-        assert_eq!(read(), Line::Text("short\n".into()));
-        assert_eq!(read(), Line::TooLong);
-        assert_eq!(read(), Line::Text("exact\r\n".into()));
-        assert_eq!(read(), Line::TooLong);
-        assert_eq!(read(), Line::Text("last".into()));
-        assert_eq!(read(), Line::End);
-        assert_eq!(read(), Line::End);
-    }
-
-    #[test]
-    fn a_line_of_exactly_the_cap_is_kept() {
-        let mut reader = Cursor::new("0123456789\n0123456789");
-        assert_eq!(read_line(&mut reader, 10).unwrap(), Line::Text("0123456789\n".into()));
-        assert_eq!(read_line(&mut reader, 10).unwrap(), Line::Text("0123456789".into()));
-        assert_eq!(read_line(&mut reader, 10).unwrap(), Line::End);
-    }
-
-    #[test]
-    fn an_endless_line_is_dropped_without_buffering_it() {
-        let mut reader = io::repeat(b'a').take(3 * MAX_LINE as u64);
-        let mut reader = BufReader::new(&mut reader);
-        assert_eq!(read_line(&mut reader, MAX_LINE).unwrap(), Line::TooLong);
-        assert_eq!(read_line(&mut reader, MAX_LINE).unwrap(), Line::End);
-    }
-
-    #[test]
-    fn invalid_utf8_is_replaced() {
-        let mut reader = Cursor::new(b"{\"a\":\"\xff\"}\n".to_vec());
-        assert_eq!(read_line(&mut reader, 100).unwrap(), Line::Text("{\"a\":\"\u{fffd}\"}\n".into()));
     }
 
     #[test]

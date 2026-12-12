@@ -116,7 +116,7 @@ impl Shell {
         }
         if let Some(mut agent) = self.selected_agent().cloned().filter(|agent| agent.worktree != on) {
             agent.worktree = on;
-            self.update_agent(agent, actions);
+            self.store_agent(agent, actions);
         }
     }
 
@@ -554,7 +554,7 @@ mod tests {
         actions.clear();
         let kept = Report::Removed { session: id, worktree: made("s1"), problem: Some("It is in use.".into()) };
         shell.worktree_report(kept, &mut actions);
-        assert!(shell.notices.last().is_some_and(|notice| notice.text.contains("was kept: It is in use.")));
+        assert!(shell.notices.last().is_some_and(|notice| notice.contains("was kept: It is in use.")));
         shell
             .worktree_report(Report::OrphanRemoved { path: "/data/worktrees/old".into(), problem: None }, &mut actions);
         assert!(shell.orphans.is_empty());

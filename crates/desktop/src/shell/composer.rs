@@ -251,9 +251,7 @@ impl Shell {
     /// taken, so it does not come back once the box is emptied.
     pub(super) fn take_suggestion(&mut self) {
         let Some(guess) = self.suggestion_shown().map(str::to_owned) else { return };
-        if let Some(thread) = self.thread_mut() {
-            thread.suggestion = None;
-        }
+        self.drop_suggestion();
         self.composer.editor.insert(&guess);
     }
 
@@ -566,7 +564,6 @@ impl Shell {
         if connection.kind != ConnectionKind::Codex && !connection.kind.is_acp() {
             commands.push(("compact".to_owned(), "Summarise the conversation to free up its context".to_owned()));
         }
-        // What the session's own process says (its folder's commands and skills too), or else the account.
         let said = self.thread().and_then(|thread| thread.commands.clone());
         let listed: Vec<(String, String)> = match (said, connection.kind) {
             (Some(listed), kind) if kind == ConnectionKind::ClaudeAgent || kind.is_acp() => listed,
@@ -1059,6 +1056,7 @@ fn mention_at(text: &str, cursor: usize) -> Option<(usize, &str)> {
 mod tests {
     use atroxabot_core::{Agent, Config};
 
+    use super::super::tests::{paint, signed_in};
     use super::*;
 
     #[test]
@@ -1162,7 +1160,7 @@ mod tests {
         let lines: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
         shell.composer.editor.insert(&lines.join("\n"));
         let mut ui = Ui::default();
-        super::super::tests::paint(&mut shell, &mut ui);
+        paint(&mut shell, &mut ui);
         let at = |shell: &Shell| shell.composer.scroll.position();
         let bottom = at(&shell);
         assert!(bottom > 0.0, "the caret at the end is in view");
@@ -1171,15 +1169,15 @@ mod tests {
         let card = shell.composer.card;
         ui.mouse = (card.x + card.w * 0.5, card.y + 40.0);
         ui.scroll = -10_000.0;
-        super::super::tests::paint(&mut shell, &mut ui);
+        paint(&mut shell, &mut ui);
         for _ in 0..60 {
-            super::super::tests::paint(&mut shell, &mut ui);
+            paint(&mut shell, &mut ui);
         }
         assert!(at(&shell) < 0.5, "at the top: {}", at(&shell));
 
         // Typing brings the caret back into view.
         shell.composer.editor.insert("!");
-        super::super::tests::paint(&mut shell, &mut ui);
+        paint(&mut shell, &mut ui);
         assert!((at(&shell) - bottom).abs() < 0.5, "back at the caret: {} of {bottom}", at(&shell));
     }
 
@@ -1187,9 +1185,7 @@ mod tests {
     fn the_arrows_go_through_what_the_session_was_sent() {
         let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
         assert!(!shell.recall(true), "no session: nothing was sent");
-        let mut info = atroxabot_core::ClaudeInfo::default();
-        info.account.email = "me@example.com".into();
-        shell.claude_info(atroxabot_core::Connection::CLAUDE_AGENT, Ok(info));
+        signed_in(&mut shell);
         let mut actions = Vec::new();
         for text in ["Fix the bug", "Run the tests", "Run the tests"] {
             shell.send(text, false, Vec::new(), &mut actions);

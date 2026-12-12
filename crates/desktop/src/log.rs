@@ -4,7 +4,7 @@
 //! manager lose stderr, so problems are also appended to `desktop.log`
 //! (a previous one over [`MAX_LOG`] is kept as `desktop.log.old`). Lines are
 //! written by a thread of their own, never the UI thread; they never hold
-//! the token, which nothing logs.
+//! an API key, which nothing logs.
 //!
 //! A panic aborts the process (`panic = "abort"` in release), so the panic
 //! hook writes `desktop-crash.log` itself, at once, and tells the user where
@@ -33,6 +33,8 @@ static LINES: OnceLock<Sender<String>> = OnceLock::new();
 
 /// Starts the logging thread and installs the panic hook. Call it first.
 pub fn init() {
+    // Whatever comes of the log: with no folder for it, a crash is still told to the user.
+    install_panic_hook();
     let Ok(dir) = Config::dir() else { return };
     let (lines, inbox) = mpsc::channel::<String>();
     let log = dir.join(LOG_FILE);
@@ -51,7 +53,6 @@ pub fn init() {
     if spawned.is_ok() {
         let _ = LINES.set(lines);
     }
-    install_panic_hook();
 }
 
 /// Records a problem: on stderr, and in the log file.
@@ -64,7 +65,7 @@ pub fn error(message: impl Into<String>) {
 }
 
 /// Creates `dir` if needed, readable only by the user on Unix (it holds the
-/// config, with its token).
+/// config, with its API keys).
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);

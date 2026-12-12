@@ -4,8 +4,7 @@
 //! under the message box, not here.
 
 use arboard::Clipboard;
-use atroxabot_core::Connection;
-use atroxabot_core::{Agent, AgentVoice, Autonomy, ConnectionKind};
+use atroxabot_core::{Agent, AgentVoice, Autonomy, Connection, ConnectionKind};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -357,8 +356,8 @@ impl AgentForm {
     }
 }
 
-/// What `level` means with the provider `connection`: auto mode is Claude
-/// Code's, so elsewhere it can only edit freely.
+/// What `level` means with the provider `connection`: auto mode is the doing
+/// of an account's own tool, so with an API provider it can only edit freely.
 pub(super) fn autonomy_hint(level: Autonomy, connection: Option<&Connection>) -> &'static str {
     match (level, connection.map(|connection| connection.kind)) {
         (_, Some(ConnectionKind::ClaudeAgent)) => level.hint(),

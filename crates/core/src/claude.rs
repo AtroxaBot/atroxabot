@@ -607,6 +607,20 @@ fn counted(used: &sdk::ModelUsage) -> Spent {
     }
 }
 
+/// What the binary counts of a request, as the app keeps counts: the prompt tokens together, those
+/// read from and written to the cache among them.
+fn tokens(usage: sdk::Usage) -> Usage {
+    Usage {
+        input_tokens: usage
+            .input_tokens
+            .saturating_add(usage.cache_read_input_tokens)
+            .saturating_add(usage.cache_creation_input_tokens),
+        output_tokens: usage.output_tokens,
+        cached_tokens: usage.cache_read_input_tokens,
+        cache_write_tokens: usage.cache_creation_input_tokens,
+    }
+}
+
 /// What `now` counts beyond `before`, model by model; a model nothing was added for is left out. A
 /// count that fell was started over (another conversation, or totals the binary did not take up
 /// again): all of it is new.
@@ -712,15 +726,7 @@ impl Mapper {
             let summed: f64 = turn.iter().map(|spent| spent.cost).sum();
             (turn, if summed > 0.0 { summed } else { cost })
         } else {
-            let usage = Usage {
-                input_tokens: own
-                    .input_tokens
-                    .saturating_add(own.cache_read_input_tokens)
-                    .saturating_add(own.cache_creation_input_tokens),
-                output_tokens: own.output_tokens,
-                cached_tokens: own.cache_read_input_tokens,
-                cache_write_tokens: own.cache_creation_input_tokens,
-            };
+            let usage = tokens(own);
             let turn =
                 if usage.is_empty() { Vec::new() } else { vec![Spent { model: self.model.clone(), usage, cost }] };
             (turn, cost)
@@ -853,7 +859,6 @@ impl Mapper {
                 self.streamed = true;
                 out.push(AgentEvent::Thinking(text));
             }
-            // What a subagent says stays inside its tool call.
             sdk::Event::Assistant { blocks, model, parent_tool_use_id: None, usage, error } => {
                 self.begin(&mut out);
                 self.model = model;
@@ -931,8 +936,9 @@ impl Mapper {
                 }
                 // A command's description may be the whole script it runs.
                 task.description = headline(&task.description);
+                let at_work = matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running);
                 if let Ok(mut ids) = self.task_ids.lock() {
-                    if matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running) {
+                    if at_work {
                         if !task.task_id.is_empty() {
                             ids.insert(task.tool_use_id.clone(), task.task_id.clone());
                         }
@@ -950,15 +956,11 @@ impl Mapper {
                 if task.owned_by_subagent {
                     self.owned.insert(task.tool_use_id.clone());
                 }
-                let owned = if matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running) {
-                    self.owned.contains(&task.tool_use_id)
-                } else {
-                    self.owned.remove(&task.tool_use_id)
-                };
+                let owned =
+                    if at_work { self.owned.contains(&task.tool_use_id) } else { self.owned.remove(&task.tool_use_id) };
                 if let Some(note) = self.woken_by(&task).filter(|_| !owned) {
                     out.push(AgentEvent::Note(note));
                 }
-                let at_work = matches!(task.state, sdk::TaskState::Started | sdk::TaskState::Running);
                 if self.agents.contains(&task.tool_use_id) {
                     let call = task.tool_use_id.clone();
                     out.push(AgentEvent::Activity { text: activity(&task), id: task.tool_use_id });
@@ -1024,7 +1026,7 @@ impl Mapper {
                     if busy { "Summarising the conversation to make room…" } else { "" }.to_owned(),
                 ));
             }
-            sdk::Event::Compacted { pre_tokens, post_tokens, .. } => {
+            sdk::Event::Compacted { pre_tokens, post_tokens } => {
                 let sizes = if post_tokens > 0 {
                     format!(" · {} → {} tokens", compact(pre_tokens), compact(post_tokens))
                 } else {
@@ -1142,16 +1144,7 @@ impl Mapper {
                 if !turn.is_empty() || !counted.is_empty() {
                     out.push(AgentEvent::Spent { turn, total: counted });
                 }
-                let context = self.context;
-                let usage = Usage {
-                    input_tokens: context
-                        .input_tokens
-                        .saturating_add(context.cache_read_input_tokens)
-                        .saturating_add(context.cache_creation_input_tokens),
-                    output_tokens: result.usage.output_tokens,
-                    cached_tokens: context.cache_read_input_tokens,
-                    cache_write_tokens: context.cache_creation_input_tokens,
-                };
+                let usage = Usage { output_tokens: result.usage.output_tokens, ..tokens(self.context) };
                 out.push(AgentEvent::ReplyEnded {
                     wire: crate::Wire::Messages,
                     raw: Vec::new(),
@@ -1169,6 +1162,8 @@ impl Mapper {
                 }
                 out.push(AgentEvent::TurnEnded { problem });
                 (self.replying, self.shown, self.streamed) = (false, false, false);
+                // Not past the end: what this turn showed is not the next one's.
+                return out;
             }
             sdk::Event::Retry { attempt, max_retries, delay_ms, error } => {
                 let wait = (delay_ms / 1000).max(1);
@@ -1194,7 +1189,7 @@ impl Mapper {
                 }
                 out.push(AgentEvent::Disconnected(why));
             }
-            // Subagent chatter, hook and status frames, stderr lines.
+            // Subagent chatter, hook and status frames.
             _ => {}
         }
         self.shown |= out
@@ -1305,7 +1300,7 @@ fn plugin_failed(plugin: &str, why: &str) -> String {
 /// with what it is made of where that was said, and the room kept free for summarising. Tools that
 /// are loaded only when searched for, and free space, are not in it.
 fn context_of(usage: sdk::ContextUsage) -> Vec<ContextPart> {
-    let sdk::ContextUsage { categories, details, .. } = usage;
+    let sdk::ContextUsage { categories, details } = usage;
     let made_of = |category: &str| -> Vec<ContextPart> {
         let mut parts: Vec<ContextPart> = Vec::new();
         for detail in details.iter().filter(|detail| detail.category == category) {
@@ -1351,6 +1346,46 @@ mod tests {
 
     use super::*;
 
+    /// A turn's start as Claude Code says it, with `raw` for what is read from the message itself.
+    fn init(raw: Value) -> sdk::Event {
+        sdk::Event::Init(sdk::Init {
+            session_id: "s".into(),
+            model: String::new(),
+            cwd: String::new(),
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            permission_mode: String::new(),
+            api_key_source: String::new(),
+            claude_code_version: String::new(),
+            raw,
+        })
+    }
+
+    /// A whole message of the agent's, or of the subagent the call `parent` started.
+    fn said(parent: Option<&str>, blocks: Vec<sdk::Block>) -> sdk::Event {
+        sdk::Event::Assistant {
+            blocks,
+            model: "m".into(),
+            parent_tool_use_id: parent.map(str::to_owned),
+            usage: sdk::Usage::default(),
+            error: None,
+        }
+    }
+
+    fn call(id: &str, name: &str) -> sdk::Block {
+        sdk::Block::ToolUse { id: id.into(), name: name.into(), input: json!({}) }
+    }
+
+    /// What Claude Code puts in the user's place, for the agent or for the subagent of `parent`.
+    fn user(parent: Option<&str>, block: sdk::Block) -> sdk::Event {
+        sdk::Event::User {
+            blocks: vec![block],
+            parent_tool_use_id: parent.map(str::to_owned),
+            uuid: String::new(),
+            replay: false,
+        }
+    }
+
     #[test]
     fn the_context_keeps_what_its_kinds_are_made_of() {
         let category = |id: &str, name: &str, tokens: u64, kind: &str| sdk::ContextCategory {
@@ -1376,8 +1411,6 @@ mod tests {
                 category("autocompact_buffer", "Autocompact buffer", 33_000, "buffer"),
                 category("free_space", "Free space", 900_000, "free"),
             ],
-            total: 54_720,
-            max: 1_000_000,
             details: vec![
                 detail("skills", "pdf", 120),
                 detail("skills", "fstack:four-mode", 80),
@@ -1430,21 +1463,11 @@ mod tests {
 
     #[test]
     fn plugins_that_did_not_load_are_told() {
-        let init = sdk::Init {
-            session_id: "s".into(),
-            model: String::new(),
-            cwd: String::new(),
-            tools: Vec::new(),
-            mcp_servers: Vec::new(),
-            permission_mode: String::new(),
-            api_key_source: String::new(),
-            claude_code_version: String::new(),
-            raw: json!({ "plugin_errors": [
-                { "plugin": "lint@team", "type": "hook-load-failed", "message": "hooks.json is not valid JSON." },
-                { "plugin": "", "type": "x", "message": "gone" },
-            ] }),
-        };
-        let out = Mapper::default().map(sdk::Event::Init(init));
+        let failed = json!({ "plugin_errors": [
+            { "plugin": "lint@team", "type": "hook-load-failed", "message": "hooks.json is not valid JSON." },
+            { "plugin": "", "type": "x", "message": "gone" },
+        ] });
+        let out = Mapper::default().map(init(failed));
         let warned: Vec<&str> = out
             .iter()
             .filter_map(|e| if let AgentEvent::Warning(text) = e { Some(text.as_str()) } else { None })
@@ -1471,7 +1494,6 @@ mod tests {
                 display_name: None,
                 description: None,
                 decision_reason: None,
-                blocked_path: None,
                 suggestions,
             };
             let out = Mapper::default().map(sdk::Event::Permission(request));
@@ -1487,16 +1509,6 @@ mod tests {
     #[test]
     fn only_subagents_hear_of_their_tasks() {
         let mut mapper = Mapper::default();
-        let calls = |calls: &[(&str, &str)]| sdk::Event::Assistant {
-            blocks: calls
-                .iter()
-                .map(|(id, name)| sdk::Block::ToolUse { id: (*id).into(), name: (*name).into(), input: json!({}) })
-                .collect(),
-            model: "m".into(),
-            parent_tool_use_id: None,
-            usage: sdk::Usage::default(),
-            error: None,
-        };
         let task = |id: &str, kind: &str, state: sdk::TaskState| {
             sdk::Event::Task(sdk::Task {
                 tool_use_id: id.into(),
@@ -1510,7 +1522,7 @@ mod tests {
                 .filter_map(|e| if let AgentEvent::Activity { id, .. } = e { Some(id) } else { None })
                 .collect()
         };
-        mapper.map(calls(&[("b1", "Bash"), ("m1", "Monitor"), ("a1", "Agent")]));
+        mapper.map(said(None, vec![call("b1", "Bash"), call("m1", "Monitor"), call("a1", "Agent")]));
         // A command and a monitor sent to the background are tasks, but no subagents.
         for (id, kind) in [("b1", "local_bash"), ("m1", "monitor_mcp"), ("a1", "local_agent")] {
             let mut said = news(mapper.map(task(id, kind, sdk::TaskState::Started)));
@@ -1565,18 +1577,7 @@ mod tests {
         assert_eq!(working(&out), Some(vec!["toolu_a".to_owned()]));
         assert_eq!(working(&mapper.map(news("toolu_a", "a1", "", sdk::TaskState::Running))), None, "no change");
         // The list is told at each turn's start, so the app knows this process says it.
-        let init = mapper.map(sdk::Event::Init(sdk::Init {
-            session_id: "s".into(),
-            model: String::new(),
-            cwd: String::new(),
-            tools: Vec::new(),
-            mcp_servers: Vec::new(),
-            permission_mode: String::new(),
-            api_key_source: String::new(),
-            claude_code_version: String::new(),
-            raw: Value::Null,
-        }));
-        assert_eq!(working(&init), Some(vec!["toolu_a".to_owned()]));
+        assert_eq!(working(&mapper.map(init(Value::Null))), Some(vec!["toolu_a".to_owned()]));
         // Once Claude Code lists what runs in the background, the list decides: a missed end leaves nothing standing.
         assert_eq!(working(&mapper.map(level(&[("a1", "local_agent")]))), None, "the same");
         assert_eq!(working(&mapper.map(level(&[]))), Some(Vec::new()));
@@ -1759,13 +1760,7 @@ mod tests {
                 ..sdk::Task::default()
             })
         };
-        let started = mapper.map(sdk::Event::Assistant {
-            blocks: vec![sdk::Block::ToolUse { id: "b1".into(), name: "Bash".into(), input: json!({}) }],
-            model: "m".into(),
-            parent_tool_use_id: None,
-            usage: sdk::Usage::default(),
-            error: None,
-        });
+        let started = mapper.map(said(None, vec![call("b1", "Bash")]));
         assert_eq!(started[0], AgentEvent::ReplyStarted);
         // While it runs, the app lists it.
         assert_eq!(
@@ -1809,14 +1804,6 @@ mod tests {
     #[test]
     fn subagents_limits_and_compaction_are_mapped() {
         let mut mapper = Mapper::default();
-        let said = |parent: Option<&str>, blocks: Vec<sdk::Block>| sdk::Event::Assistant {
-            blocks,
-            model: "m".into(),
-            parent_tool_use_id: parent.map(str::to_owned),
-            usage: sdk::Usage::default(),
-            error: None,
-        };
-        let call = |id: &str, name: &str| sdk::Block::ToolUse { id: id.into(), name: name.into(), input: json!({}) };
         // The agent starts a subagent, which speaks and calls a tool of its own.
         let started = mapper.map(said(None, vec![call("a1", "Agent")]));
         assert!(matches!(&started[..], [AgentEvent::ReplyStarted, AgentEvent::ToolCall(tool)] if tool.id == "a1"));
@@ -1826,12 +1813,7 @@ mod tests {
             AgentEvent::Sub { event: second, .. },
         ] if parent == "a1" && **first == AgentEvent::Text("Looking.".into()) && matches!(&**second, AgentEvent::ToolCall(tool) if tool.id == "g1")));
         let result = sdk::Block::ToolResult { tool_use_id: "g1".into(), content: "hello.txt".into(), is_error: false };
-        let answered = mapper.map(sdk::Event::User {
-            blocks: vec![result],
-            parent_tool_use_id: Some("a1".into()),
-            uuid: String::new(),
-            replay: false,
-        });
+        let answered = mapper.map(user(Some("a1"), result));
         assert!(matches!(&answered[..], [AgentEvent::ToolResult { id, .. }] if id == "g1"));
 
         let task = sdk::Task {
@@ -1888,18 +1870,13 @@ mod tests {
         assert_eq!(hit.windows, [LimitWindow { name: "seven_day".into(), used: 1.0, resets: 7, label: String::new() }]);
 
         assert_eq!(mapper.map(sdk::Event::Status(Some("compacting".into()))).len(), 1);
-        let compacted = mapper.map(sdk::Event::Compacted { manual: true, pre_tokens: 39_577, post_tokens: 11_092 });
+        let compacted = mapper.map(sdk::Event::Compacted { pre_tokens: 39_577, post_tokens: 11_092 });
         assert_eq!(
             compacted,
             [AgentEvent::Note("Earlier messages were summarised to make room · 39.6k → 11.1k tokens".into())]
         );
         // The summary Claude Code replays to itself is not the user's message, nor a tool result.
-        let replay = sdk::Event::User {
-            blocks: vec![sdk::Block::Text("This session is being continued".into())],
-            parent_tool_use_id: None,
-            uuid: String::new(),
-            replay: false,
-        };
+        let replay = user(None, sdk::Block::Text("This session is being continued".into()));
         assert!(mapper.map(replay).is_empty());
     }
 
@@ -1909,15 +1886,11 @@ mod tests {
             is_error,
             result: text.map(str::to_owned),
             session_id: "s".into(),
-            duration_ms: 1,
-            num_turns: 1,
             total_cost_usd: Some(total),
             usage: sdk::Usage { output_tokens: 9, ..sdk::Usage::default() },
-            permission_denials: 0,
             context_window: 200_000,
             model_usage: Vec::new(),
             queued_turn_count: 0,
-            raw: Value::Null,
         })
     }
 
@@ -2054,12 +2027,7 @@ mod tests {
             matches!(&called[0], AgentEvent::ToolCall(call) if call.name == "Read" && call.input.contains("file_path"))
         );
         let answered = sdk::Block::ToolResult { tool_use_id: "t".into(), content: "x".into(), is_error: false };
-        let answered = mapper.map(sdk::Event::User {
-            blocks: vec![answered],
-            parent_tool_use_id: None,
-            uuid: String::new(),
-            replay: false,
-        });
+        let answered = mapper.map(user(None, answered));
         assert_eq!(answered, [AgentEvent::ToolResult { id: "t".into(), output: "x".into(), is_error: false }]);
         // A message that did not stream is shown from its blocks.
         assert_eq!(mapper.map(assistant(vec![sdk::Block::Text("Done.".into())])), [AgentEvent::Text("Done.".into())]);
@@ -2081,6 +2049,9 @@ mod tests {
         let mut mapper = Mapper::default();
         let quiet = mapper.map(result(false, Some("Compacted."), 0.0));
         assert_eq!(quiet[..2], [AgentEvent::ReplyStarted, AgentEvent::Text("Compacted.".into())]);
+        // And so does the one after it: what a turn showed is not the next one's.
+        let again = mapper.map(result(false, Some("Compacted again."), 0.0));
+        assert_eq!(again[..2], [AgentEvent::ReplyStarted, AgentEvent::Text("Compacted again.".into())]);
         let failed = mapper.map(result(true, None, 0.0));
         assert!(
             matches!(failed.last(), Some(AgentEvent::TurnEnded { problem: Some(text) }) if text.contains("error_during_execution"))
@@ -2101,13 +2072,7 @@ mod tests {
         let inner = sdk::Event::TextDelta { text: "inner".into(), parent_tool_use_id: Some("t".into()) };
         let sub = |event| AgentEvent::Sub { parent: "t".into(), event: Box::new(event) };
         assert_eq!(mapper.map(inner), [sub(AgentEvent::Text("inner".into()))]);
-        let whole = |text: &str| sdk::Event::Assistant {
-            blocks: vec![sdk::Block::Text(text.into())],
-            model: "m".into(),
-            parent_tool_use_id: Some("t".into()),
-            usage: sdk::Usage::default(),
-            error: None,
-        };
+        let whole = |text: &str| said(Some("t"), vec![sdk::Block::Text(text.into())]);
         assert!(mapper.map(whole("inner")).is_empty(), "already streamed");
         assert_eq!(mapper.map(whole("Next.")), [sub(AgentEvent::Text("Next.".into()))], "this one did not stream");
         let _ = mapper.map(sdk::Event::TextDelta { text: "x".into(), parent_tool_use_id: None });
@@ -2137,8 +2102,7 @@ mod tests {
             uuid: uuid.into(),
             replay: true,
         };
-        let _ =
-            mapper.map(assistant(vec![sdk::Block::ToolUse { id: "t".into(), name: "Bash".into(), input: json!({}) }]));
+        let _ = mapper.map(said(None, vec![call("t", "Bash")]));
         // The prompt that started the turn is replayed too, and is not a follow-up.
         assert!(mapper.map(replayed("11111111-1111-4111-8111-111111111111", "Build it.")).is_empty());
         let taken = mapper.map(replayed(&wire_uuid("18e6a58ab5fe8230"), "Also run the tests."));
@@ -2314,11 +2278,7 @@ mod tests {
         mapper.map(sdk::Event::Task(task(sdk::TaskState::Stopped)));
         assert!(mapper.task_ids.lock().unwrap().is_empty(), "an ended task is no longer stopped");
 
-        let command = sdk::SlashCommand {
-            name: "review".into(),
-            description: "Review the diff\nin detail".into(),
-            argument_hint: String::new(),
-        };
+        let command = sdk::SlashCommand { name: "review".into(), description: "Review the diff\nin detail".into() };
         assert_eq!(
             mapper.map(sdk::Event::Commands(vec![command])),
             [AgentEvent::Commands(vec![("review".into(), "Review the diff".into())])]

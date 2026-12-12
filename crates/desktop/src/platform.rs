@@ -1,5 +1,5 @@
 //! Operating-system integration through the tools each platform ships with:
-//! opening URLs and folders and the native file pickers (open and save).
+//! opening URLs and folders and the native file pickers.
 //! No shell is involved: every argument is passed to the program directly,
 //! and text that is not ours never becomes part of a script.
 //!
@@ -389,7 +389,7 @@ const PS_PRELUDE: &str = "Add-Type -AssemblyName System.Windows.Forms; \
     $owner.Show(); $owner.Activate();";
 
 /// Runs `script` in PowerShell with `vars` in its environment. Text that is
-/// not ours (a story's title) goes in as a variable, never into the script.
+/// not ours goes in as a variable, never into the script.
 fn powershell(script: &str, vars: &[(&str, &str)]) -> io::Result<Vec<String>> {
     // Windows PowerShell 5 is always present as a fallback for PowerShell 7.
     let run = |program: &str| {
@@ -798,12 +798,20 @@ fn run_in_unix_terminal(program: &Path, args: &[String], env: &[(String, String)
     line.push_str("; echo; echo 'You can close this window.'; read -r _");
     let terminals: [(&str, &[&str]); 4] =
         [("x-terminal-emulator", &["-e"]), ("gnome-terminal", &["--"]), ("konsole", &["-e"]), ("xterm", &["-e"])];
+    open_terminal(&terminals, &line)
+}
+
+/// Has the first of `terminals` that is installed (each a program, and what it takes before a command)
+/// run the shell `line`.
+#[cfg(not(windows))]
+fn open_terminal(terminals: &[(&str, &[&str])], line: &str) -> io::Result<()> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no terminal emulator found");
     for (terminal, flag) in terminals {
         let mut command = Command::new(terminal);
-        command.args(flag).args(["sh", "-c", &line]);
-        match command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            Ok(_) => return Ok(()),
+        command.args(*flag).args(["sh", "-c", line]);
+        // Waited for on a thread of its own: closed, it would otherwise stay a zombie for as long as the app runs.
+        match launch(command) {
+            Ok(()) => return Ok(()),
             Err(e) => last = e,
         }
     }
@@ -838,6 +846,61 @@ mod opening {
         ] {
             assert!(!opens_itself(Path::new(run)), "{run}");
         }
+    }
+}
+
+#[cfg(test)]
+mod motion {
+    use super::*;
+
+    #[test]
+    fn less_motion_is_read_from_what_the_setting_prints() {
+        assert!(asks_less_motion(b"1\n"));
+        assert!(asks_less_motion(b"false\n"));
+        assert!(!asks_less_motion(b"0\n"));
+        assert!(!asks_less_motion(b"true\n"));
+        assert!(!asks_less_motion(b""));
+        assert!(!asks_less_motion(&[0xFF, 0xFE]));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod terminal {
+    use super::*;
+
+    /// Whether a process named `name` is there, running or ended and not waited for: one that ended
+    /// keeps its name until it is.
+    fn exists(name: &str) -> bool {
+        let named = format!("({name})");
+        let Ok(processes) = std::fs::read_dir("/proc") else { return false };
+        processes
+            .flatten()
+            .filter_map(|process| std::fs::read_to_string(process.path().join("stat")).ok())
+            .any(|stat| stat.contains(&named))
+    }
+
+    #[test]
+    fn a_terminal_that_was_closed_is_not_left_a_zombie() {
+        // A terminal that closes at once: the shell, under a name nothing else has.
+        let name = format!("atxterm-{}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("atroxabot-terminal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let terminal = dir.join(&name);
+        std::os::unix::fs::symlink("/bin/sh", &terminal).expect("a link");
+        let terminals: [(&str, &[&str]); 2] =
+            [("atroxabot-no-such-terminal", &["-e"]), (&terminal.to_string_lossy(), &["-c", "exit 0"])];
+        let opened = open_terminal(&terminals, "true");
+        let mut left = true;
+        for _ in 0..100 {
+            left = exists(&name);
+            if !left {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        opened.expect("the first one that is there is started");
+        assert!(!left, "it ended and nothing waited for it");
     }
 }
 
@@ -892,16 +955,6 @@ mod tests {
         let _ = Command::new("taskkill").args(["/F", "/PID", &lasting]).output();
         assert!(!tied_runs, "the process it started ended with it");
         assert!(lasting_runs, "the user's process stays");
-    }
-
-    #[test]
-    fn less_motion_is_read_from_what_the_setting_prints() {
-        assert!(asks_less_motion(b"1\n"));
-        assert!(asks_less_motion(b"false\n"));
-        assert!(!asks_less_motion(b"0\n"));
-        assert!(!asks_less_motion(b"true\n"));
-        assert!(!asks_less_motion(b""));
-        assert!(!asks_less_motion(&[0xFF, 0xFE]));
     }
 
     /// Opens a real console window for a moment: `cargo test -p atroxabot terminal -- --ignored`.

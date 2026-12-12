@@ -14,7 +14,7 @@ use super::widgets::line_field;
 use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::theme;
-use crate::ui::{ButtonStyle, Ui, button, edit_key, icon, id};
+use crate::ui::{ButtonStyle, Ui, button, edit_key, edit_secret, icon, id};
 
 /// The tool whose calls are questions.
 pub(super) const TOOL: &str = "AskUserQuestion";
@@ -31,6 +31,8 @@ struct Question {
     options: Vec<(String, String)>,
     /// Whether several options may be picked.
     multi: bool,
+    /// Whether the answer is a secret (Codex says so): what is typed shows as stars.
+    secret: bool,
 }
 
 /// The questions in a call's input (JSON text). Whatever is not shaped like
@@ -49,6 +51,7 @@ fn questions(input: &str) -> Vec<Question> {
             .filter(|(label, _)| !label.is_empty())
             .collect(),
         multi: asked.get("multiSelect").and_then(Value::as_bool) == Some(true),
+        secret: asked.get("secret").and_then(Value::as_bool) == Some(true),
     };
     list(&input, "questions").iter().take(MOST).map(question).filter(|asked| !asked.text.trim().is_empty()).collect()
 }
@@ -216,8 +219,10 @@ impl QuestionForm {
                 self.pick(c.parse::<usize>().unwrap_or(1) - 1);
             }
             _ => {
+                let secret = self.questions.get(self.step).is_some_and(|question| question.secret);
                 if let Some(other) = self.others.get_mut(self.step) {
-                    edit_key(other, event, mods, clipboard);
+                    let edit = if secret { edit_secret } else { edit_key };
+                    edit(other, event, mods, clipboard);
                 }
                 self.typed();
             }
@@ -336,7 +341,14 @@ impl QuestionForm {
             let field = Rect::new(other.x + 44.0, other.y, other.w - 56.0, other.h);
             // With nothing to pick, the answer is only typed.
             let hint = if question.options.is_empty() { "Type your answer" } else { "Something else: just type" };
-            line_field(p, ui, field, editor, (hint, theme::SMALL), true);
+            if question.secret {
+                // Stars, as an API key is in the settings: the text itself is only what is sent.
+                let mut shown = editor.masked();
+                line_field(p, ui, field, &mut shown, (hint, theme::SMALL), true);
+                editor.follow(&shown);
+            } else {
+                line_field(p, ui, field, editor, (hint, theme::SMALL), true);
+            }
         }
 
         let foot = card.bottom() - 46.0;
@@ -376,6 +388,9 @@ impl QuestionForm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::ImageAtlas;
+    use crate::text::{Fonts, GlyphAtlas};
+    use crate::theme::Scheme;
 
     fn ask(input: &Value) -> Ask {
         Ask { id: "q".into(), tool: TOOL.into(), input: input.to_string(), ..Ask::default() }
@@ -415,6 +430,34 @@ mod tests {
         assert_eq!(form.answer(0).as_deref(), Some("as a table"));
         form.pick(0);
         assert_eq!(form.answer(0).as_deref(), Some("Summary"));
+    }
+
+    /// What the card of `input` draws once `typed` is its answer, and the answer it then sends.
+    fn drawn(input: &Value, typed: &str) -> (Vec<u8>, Option<Verdict>) {
+        let fonts = Fonts::load();
+        let (mut atlas, mut images) = (GlyphAtlas::default(), ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut form = QuestionForm::new(&ask(input)).expect("a question");
+        form.insert(typed);
+        let mut ui = Ui::default();
+        ui.begin(1.0, 10.0);
+        let mut instances = Vec::new();
+        let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+        form.draw(&mut p, &mut ui, (100.0, 500.0, 600.0), &input.to_string(), ("Codex", ""));
+        (bytemuck::cast_slice(&instances).to_vec(), form.advance(&input.to_string()))
+    }
+
+    #[test]
+    fn a_secret_answer_shows_as_stars_and_is_sent_as_typed() {
+        let asked = |secret: bool| json!({ "questions": [{ "question": "The token?", "secret": secret }] });
+        let (secret, sent) = drawn(&asked(true), "hunter2");
+        let (stars, _) = drawn(&asked(false), "*******");
+        let (clear, _) = drawn(&asked(false), "hunter2");
+        assert!(secret == stars, "what is typed is drawn as a star each");
+        assert!(secret != clear, "and not as it was typed");
+        let Some(Verdict::Answer(sent)) = sent else { panic!("an answer") };
+        let sent: Value = serde_json::from_str(&sent).expect("JSON");
+        assert_eq!(sent["answers"]["The token?"], "hunter2", "the agent gets the answer itself");
     }
 
     #[test]

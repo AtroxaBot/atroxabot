@@ -402,7 +402,9 @@ fn one(shape: Shape, gpu: &mut Option<Offscreen>) {
     let (hidden, opening, longest) = until(Thread::shown);
     let (more, rest, slowest) = until(Thread::measured);
     println!(
-        "  opening it: shown after {hidden} frames ({opening:.1} ms in all, the longest {longest:.1} ms); the rest          measured over {more} more frames ({rest:.1} ms in all, the longest {slowest:.1} ms); its layouts hold {:.1} MB",
+        "  opening it: shown after {hidden} frames ({opening:.1} ms in all, the longest {longest:.1} ms); the rest \
+         measured over {more} more frames ({rest:.1} ms in all, the longest {slowest:.1} ms); its layouts hold \
+         {:.1} MB",
         live_mb() - before
     );
     for _ in 0..6 {

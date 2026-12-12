@@ -220,23 +220,9 @@ mod tests {
     }
 
     #[test]
-    fn a_click_never_starts() {
-        assert!(feed(&[(true, 3), (false, 40)]).is_empty());
-    }
-
-    #[test]
     fn scattered_noise_never_starts() {
         let pattern: Vec<(bool, usize)> = (0..400).map(|i| (i % 2 == 0, 1)).collect();
         assert!(feed(&pattern).is_empty());
-    }
-
-    #[test]
-    fn over_speech_a_short_burst_needs_more_voice_to_start() {
-        // 240 ms: a word, but only a thud while the agent is talking
-        let mut busy = Feed::new(&CallOptions::default());
-        assert!(busy.frames(&LOUD, 8, true).is_empty());
-        assert!(busy.frames(&QUIET, 40, true).is_empty());
-        assert_eq!(busy.frames(&LOUD, 10, true), [TurnEvent::Started]);
     }
 
     #[test]

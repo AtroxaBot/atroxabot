@@ -1,9 +1,7 @@
-//! The colour picker: the colour a character or persona wears (their name,
-//! portrait ring, bubble and initial), picked from presets, on a shade
-//! square and a hue strip, or typed as hex; or Auto, the colour picked from
-//! their name. It opens as a popover under the button showing the colour,
-//! and every change applies at once. A colour too dark or too light to read
-//! on the scheme is shown lighter or deeper (see [`theme::legible`]).
+//! The colour picker: the colour an agent wears, picked from presets, on a
+//! shade square and a hue strip, or typed as hex; or Auto, the colour picked
+//! from its name. It opens as a popover under the button showing the colour,
+//! and every change applies at once.
 
 use arboard::Clipboard;
 use winit::event::KeyEvent;
@@ -155,7 +153,6 @@ impl ColorPicker {
         p.bordered(card, t.surface, theme::RADIUS + 2.0, 1.0, t.border_strong);
         let mut result = Pick::Stay;
 
-        // The presets.
         let mut top = card.y + PAD;
         let gap = (inner - SWATCH * PRESETS.len() as f32) / (PRESETS.len() - 1) as f32;
         for (k, hex) in PRESETS.iter().enumerate() {
@@ -201,7 +198,6 @@ impl ColorPicker {
         p.bordered(Rect::new(marker.0 - 6.0, marker.1 - 6.0, 12.0, 12.0), [0.0; 4], 6.0, 2.0, t.on_scrim);
         top += SHADE_H + 10.0;
 
-        // The hue strip.
         let strip = Rect::new(card.x + PAD, top, inner, HUE_H);
         let step = strip.w / HUE_STEPS as f32;
         for k in 0..HUE_STEPS {
@@ -249,7 +245,6 @@ impl ColorPicker {
             ui.cursor = CursorIcon::Crosshair;
         }
 
-        // The colour as shown, the hex field, and Auto.
         let shown = if chosen.is_empty() { auto } else { theme::agent_color("", chosen) };
         let preview = Rect::new(card.x + PAD, top + (ROW_H - 22.0) * 0.5, 22.0, 22.0);
         p.rect(preview, shown, 11.0);

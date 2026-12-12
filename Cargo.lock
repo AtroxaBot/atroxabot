@@ -168,6 +168,7 @@ dependencies = [
 name = "atroxabot-acp"
 version = "0.1.19"
 dependencies = [
+ "atroxabot-cli",
  "serde_json",
 ]
 
@@ -182,13 +183,19 @@ dependencies = [
 name = "atroxabot-claude-agent"
 version = "0.1.19"
 dependencies = [
+ "atroxabot-cli",
  "serde_json",
 ]
+
+[[package]]
+name = "atroxabot-cli"
+version = "0.1.19"
 
 [[package]]
 name = "atroxabot-codex"
 version = "0.1.19"
 dependencies = [
+ "atroxabot-cli",
  "serde_json",
 ]
 

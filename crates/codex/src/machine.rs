@@ -4,17 +4,11 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Map, Value, json};
 
 use crate::parse::{self, Asked, Incoming, Refusal, Reply, field, opt_text, text};
 use crate::{Decision, Error, Event, Input, Options, TurnStatus};
-
-/// The name this client gives itself; Codex puts it in its user agent.
-const CLIENT_NAME: &str = "atroxabot";
-/// The client's name for display.
-const CLIENT_TITLE: &str = "AtroxaBot";
-/// JSON-RPC's code for a method the receiver does not have.
-const METHOD_NOT_FOUND: i64 = -32601;
 
 /// What the user sends: the `input` of a turn and the id the caller knows it by.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,13 +199,11 @@ impl Machine {
                 Decision::Accept => "accept",
                 Decision::AcceptForSession => "acceptForSession",
                 Decision::Decline => "decline",
-                Decision::Cancel => "cancel",
             }}),
             Reply::Review => json!({"decision": match decision {
                 Decision::Accept => json!("approved"),
                 Decision::AcceptForSession => json!("approved_for_session"),
                 Decision::Decline => json!({"denied": {"rejection": "The user declined."}}),
-                Decision::Cancel => json!("abort"),
             }}),
             Reply::Permissions(wanted) => permissions_granted(wanted, decision),
             Reply::Answers => return Err(unknown()),
@@ -290,10 +282,7 @@ impl Machine {
             self.start_turn(message, lines);
             return None;
         };
-        let mut params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": message.input});
-        if let Some(client_id) = &message.client_id {
-            params["clientUserMessageId"] = client_id.as_str().into();
-        }
+        let params = self.steer_params(&turn, &message);
         lines.push(self.request("turn/steer", params, Awaiting::Steer(message)));
         None
     }
@@ -302,11 +291,17 @@ impl Machine {
     /// input, the message is dropped: the caller sees no [`Event::UserMessage`] for it and sends it again.
     fn steer(&mut self, message: &Message, lines: &mut Vec<Value>) {
         let Some(turn) = self.active.clone().filter(|_| !self.unsteerable && self.stop == Stop::No) else { return };
+        let params = self.steer_params(&turn, message);
+        lines.push(self.request("turn/steer", params, Awaiting::Steered));
+    }
+
+    /// The parameters of the `turn/steer` that puts `message` into the running turn `turn`.
+    fn steer_params(&self, turn: &str, message: &Message) -> Value {
         let mut params = json!({"threadId": self.thread, "expectedTurnId": turn, "input": message.input});
         if let Some(client_id) = &message.client_id {
             params["clientUserMessageId"] = client_id.as_str().into();
         }
-        lines.push(self.request("turn/steer", params, Awaiting::Steered));
+        params
     }
 
     /// Starts a turn with `message`. Sent while a turn runs, Codex adds the message to that turn instead.
@@ -585,7 +580,7 @@ fn permissions_granted(wanted: &Value, decision: Decision) -> Value {
     let scope = match decision {
         Decision::Accept => "turn",
         Decision::AcceptForSession => "session",
-        Decision::Decline | Decision::Cancel => return json!({"permissions": {}, "scope": "turn"}),
+        Decision::Decline => return json!({"permissions": {}, "scope": "turn"}),
     };
     // Only the parts asked for: a `null` part is not a grant Codex accepts.
     let granted: Map<String, Value> = ["network", "fileSystem"]
@@ -1160,17 +1155,14 @@ mod tests {
         let line = machine.respond("srv-8", Decision::AcceptForSession).unwrap();
         assert_eq!(line, json!({"id": "srv-8", "result": {"decision": "acceptForSession"}}));
 
-        for (id, decision, word) in [(9, Decision::Decline, "decline"), (10, Decision::Cancel, "cancel")] {
-            ask(&mut machine, json!(id), "item/commandExecution/requestApproval");
-            let line = machine.respond(&id.to_string(), decision).unwrap();
-            assert_eq!(line, json!({"id": id, "result": {"decision": word}}));
-        }
+        ask(&mut machine, json!(9), "item/commandExecution/requestApproval");
+        let line = machine.respond("9", Decision::Decline).unwrap();
+        assert_eq!(line, json!({"id": 9, "result": {"decision": "decline"}}));
 
         let legacy = [
             (Decision::Accept, json!("approved")),
             (Decision::AcceptForSession, json!("approved_for_session")),
             (Decision::Decline, json!({"denied": {"rejection": "The user declined."}})),
-            (Decision::Cancel, json!("abort")),
         ];
         for (decision, word) in legacy {
             for method in ["execCommandApproval", "applyPatchApproval"] {
@@ -1201,11 +1193,9 @@ mod tests {
         let line = machine.respond("12", Decision::AcceptForSession).unwrap();
         assert_eq!(line, json!({"id": 12, "result": {"permissions": both, "scope": "session"}}));
 
-        for decision in [Decision::Decline, Decision::Cancel] {
-            ask(&mut machine, network.clone());
-            let line = machine.respond("12", decision).unwrap();
-            assert_eq!(line, json!({"id": 12, "result": {"permissions": {}, "scope": "turn"}}));
-        }
+        ask(&mut machine, network);
+        let line = machine.respond("12", Decision::Decline).unwrap();
+        assert_eq!(line, json!({"id": 12, "result": {"permissions": {}, "scope": "turn"}}));
         // A request that names no permissions grants none.
         ask(&mut machine, json!("junk"));
         let line = machine.respond("12", Decision::Accept).unwrap();

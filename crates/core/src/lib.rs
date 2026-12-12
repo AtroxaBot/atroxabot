@@ -74,7 +74,7 @@ pub use error::{Error, Result};
 pub use grok::{GROK_INSTALL, connect_grok, find_grok, grok_install, grok_update};
 pub use mcp::{McpHub, claude_mcp_config};
 pub use responses::{
-    Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolChoice, ToolSpec, Usage, Wire,
+    Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,
 };
 pub use session::{
     Block, ContextPart, Entry, Kept, Reply, SearchHit, Session, SessionStore, SessionSummary, Spent, Todo, TodoState,

@@ -379,7 +379,9 @@ page lists every worktree on disk, with what it holds and how much room it takes
 - **Questions.** When an agent asks you something (Claude's `AskUserQuestion`, or an API agent's `ask`:
   say "interview me"), a card over the message box shows one question at a time with its options. Click
   or press an option's number to pick it, or type an answer of your own. Enter goes on, and sends once
-  every question is answered; Tab moves between questions; Esc dismisses.
+  every question is answered; Tab moves between questions; Esc dismisses. An answer Codex asks for as a
+  secret shows as stars while you type it, is neither shown in the conversation nor saved with it, and,
+  like an API key in the settings, cannot be copied or cut out of its field.
 - **Subagents.** An agent that delegates shows each subagent as a card in the conversation (what it is
   for, what it is doing, and what it took), and the side panel lists the turn's subagents under the tasks,
   each with how it is doing; above them, on a Claude account, those of earlier turns still at work (a
@@ -434,8 +436,9 @@ Each session has its own provider, model and effort.
 - **Swapping provider.** The chip in the top bar swaps the open session's provider; the agent's editor
   sets where its next sessions start (a new session starts on the provider picked last). Each session
   keeps the provider it was left on, so swapping in one leaves the agent's other sessions where they are,
-  and going back to a session goes back to its account and the conversation that account holds. A Claude,
-  Codex or Antigravity account that never saw the conversation is handed what was said so far. Moving to another
+  and going back to a session goes back to its account and the conversation that account holds. An
+  account that never saw the conversation, or missed a turn of it that went through another provider, is
+  handed what was said so far. Moving to another
   account of the same kind (one Claude account for another) keeps the model where that account offers it
   too, also when it was the old account's default (each account's default is its own, from its plan or
   what `/model` set in it). The effort always goes along, also one you never picked yourself. A message after the switch goes
@@ -1114,9 +1117,10 @@ save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn
 
 | Crate | Purpose |
 |---|---|
-| `crates/claude-agent` (`atroxabot-claude-agent`) | Rust port of the Claude Agent SDK's transport and control protocol. Only dependency: `serde_json`. |
-| `crates/codex` (`atroxabot-codex`) | Drives the installed Codex CLI through `codex app-server`: the handshake, threads and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding the binary (`cli.rs`). Only dependency: `serde_json`. |
-| `crates/acp` (`atroxabot-acp`) | The Agent Client Protocol with an agent's installed binary, in the accent of each (`Dialect`: Antigravity, Grok Build): the handshake, sessions and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding and starting a binary (`process.rs`). Only dependency: `serde_json`. |
+| `crates/cli` (`atroxabot-cli`) | What the three transports below share, whatever their protocol: starting a binary as published, never a `.cmd`/`.bat` (`launch.rs`); writing to a running one, reading its lines and ending it (`process.rs`); the end of its stderr, to say why it stopped (`stderr.rs`). No dependencies. |
+| `crates/claude-agent` (`atroxabot-claude-agent`) | Rust port of the Claude Agent SDK's transport and control protocol. Dependencies: `serde_json` and `crates/cli`. |
+| `crates/codex` (`atroxabot-codex`) | Drives the installed Codex CLI through `codex app-server`: the handshake, threads and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding the binary (`cli.rs`). Dependencies: `serde_json` and `crates/cli`. |
+| `crates/acp` (`atroxabot-acp`) | The Agent Client Protocol with an agent's installed binary, in the accent of each (`Dialect`: Antigravity, Grok Build): the handshake, sessions and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding and starting a binary (`process.rs`). Dependencies: `serde_json` and `crates/cli`. |
 | `crates/antigravity` (`atroxabot-antigravity`) | Drives the installed Antigravity CLI through `agy acp`, on `crates/acp`: finding `agy`, its command line and its account folders (`cli.rs`). |
 | `crates/grok` (`atroxabot-grok`) | Drives the installed Grok Build CLI through `grok agent stdio`, on `crates/acp`: finding `grok`, its command line, its account folders (`GROK_HOME`) and what `grok models` says. |
 | `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
@@ -1343,7 +1347,8 @@ Deliberate, for now.
 - **Calls**: no echo cancellation; one text-to-speech request at a time; the speech filter's two spoken
   phrases ("I've put the code on screen", "a link") are English.
 - **Text**: no complex-script shaping (Arabic joining, Indic reordering) and no bidi.
-- **Secrets on screen**: an API key shows as stars while it is typed and is never shown again once saved;
+- **Secrets on screen**: an API key shows as stars while it is typed and is never shown again once saved
+  (so does an answer Codex asks for as a secret);
   the headers and variables of an MCP server are shown as typed.
 - **An agent's picture** is used from where it is on disk; move the file and the drawn face comes back.
 - **Notifications**: while the window is in the tray (or hidden on macOS) nothing says that an agent
@@ -1360,7 +1365,7 @@ Licensed under either of Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE
 ([`LICENSE-MIT`](LICENSE-MIT)) at your option. The renderer, text engine and widgets come from
 [OpenRP](https://github.com/Luvarly/openrp), under the same licenses.
 
-The bundled fonts keep their own licenses: Inter, Literata and JetBrains Mono (SIL Open Font License),
+The bundled fonts keep their own licenses: Inter and JetBrains Mono (SIL Open Font License),
 Twemoji Mozilla (Apache 2.0 code, CC-BY 4.0 graphics) and Lucide (ISC); see `crates/desktop/assets/`.
 The outlines of the platforms' marks in `crates/desktop/assets/logos/` are from Simple Icons (CC0); the
 marks themselves are trademarks of their owners.

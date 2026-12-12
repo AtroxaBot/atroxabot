@@ -43,6 +43,11 @@ const SIZE: (u32, u32) = (1440, 900);
 /// whose mouse rests on them.
 const STOP_ROWS: (f32, f32) = (266.0, 368.0);
 
+/// How far off the plan's short window and its week start over in the scenes that show them, in seconds:
+/// "in 3h 12m" and "in 2d 4h". Each is most of a minute past what it reads as, so that it reads the same
+/// when the scene is drawn some seconds after it was built.
+const STARTS_OVER: (u64, u64) = (3 * 3600 + 12 * 60 + 55, 2 * 86_400 + 4 * 3600 + 55);
+
 /// The scale the snapshots are drawn at: 1, or what `ATROXABOT_SNAPSHOT_SCALE` asks for (1 to 4).
 fn scale() -> f32 {
     let asked = std::env::var("ATROXABOT_SNAPSHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok());
@@ -238,13 +243,13 @@ fn snapshots() {
                     LimitWindow {
                         name: "five_hour".into(),
                         used: 0.34,
-                        resets: unix_now() + 11_520,
+                        resets: unix_now() + STARTS_OVER.0,
                         label: String::new(),
                     },
                     LimitWindow {
                         name: "seven_day".into(),
                         used: 0.82,
-                        resets: unix_now() + 187_200,
+                        resets: unix_now() + STARTS_OVER.1,
                         label: String::new(),
                     },
                 ],
@@ -315,11 +320,11 @@ fn snapshots() {
         let week = |name: &str, used: f64, label: &str| LimitWindow {
             name: name.into(),
             used,
-            resets: unix_now() + 187_200,
+            resets: unix_now() + STARTS_OVER.1,
             label: label.into(),
         };
         let windows = vec![
-            LimitWindow { resets: unix_now() + 11_520, ..week("five_hour", 0.34, "") },
+            LimitWindow { resets: unix_now() + STARTS_OVER.0, ..week("five_hour", 0.34, "") },
             week("seven_day", 0.82, ""),
             week("seven_day_overage_included", 0.24, "Fable"),
         ];
@@ -399,7 +404,8 @@ fn snapshots() {
         };
         let suggested = guessing("Add a test for an escaped quote at the very end");
         let suggested_long = guessing(
-            "Now run the whole test suite, and if anything else fails because of the change, fix that too before you              commit the escape handling",
+            "Now run the whole test suite, and if anything else fails because of the change, fix that too before you \
+             commit the escape handling",
         );
         // An `@` word: the folder's files that match it.
         let mut mention = shell();
@@ -990,6 +996,7 @@ fn snapshots() {
         ];
         let screens = screens.into_iter().map(|(name, shell)| (name, shell, (-1.0, -1.0))).chain(hovered);
         for (name, mut shell, mouse) in screens {
+            settle(&mut shell);
             let pixels = frame(&mut gpu, &fonts, scheme, mouse, &mut |p, ui, view| {
                 shell.draw(p, ui, view, scheme, &mut Vec::new());
             });
@@ -1105,6 +1112,48 @@ fn ledger(agents: [&str; 2]) -> Ledger {
     Ledger { records }
 }
 
+/// Takes out of a scene what counts the time since it was built: a turn at work says no seconds, which
+/// would be however long the scenes before it took to draw.
+fn settle(shell: &mut Shell) {
+    for thread in shell.threads.values_mut() {
+        thread.started = None;
+    }
+}
+
+/// A scene is drawn a while after it was built, longer the more scenes come before it: it reads the same
+/// then.
+#[test]
+fn a_scene_reads_the_same_a_while_after_it_was_built() {
+    for later in [0, 1, 20] {
+        let starts_over = (super::until(later, STARTS_OVER.0), super::until(later, STARTS_OVER.1));
+        assert_eq!(starts_over, ("in 3h 12m".to_owned(), "in 2d 4h".to_owned()), "{later} seconds later");
+    }
+    // A turn that has written nothing yet: what it draws, started `ago` seconds before.
+    let fonts = Fonts::load();
+    let quads = |ago: u64| {
+        let mut shell = shell();
+        shell.send("Make the tokenizer test pass", false, Vec::new(), &mut Vec::new());
+        if let Some(thread) = shell.thread_mut() {
+            thread.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(ago));
+        }
+        settle(&mut shell);
+        let (mut atlas, mut images) = (GlyphAtlas::default(), ImageAtlas::default());
+        let mut ui = Ui::default();
+        (ui.focused, ui.mouse) = (true, (-1.0, -1.0));
+        let view = Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32);
+        let mut instances = Vec::new();
+        for second in 0..5u8 {
+            ui.begin(1.0, 10.0 + f32::from(second));
+            let mut p =
+                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+            shell.draw(&mut p, &mut ui, view, Scheme::Black, &mut Vec::new());
+            ui.end();
+        }
+        format!("{instances:?}")
+    };
+    assert!(quads(0) == quads(5), "a turn says how long it has been at work");
+}
+
 /// A session at work with nothing else moving leaves its frames to the app's gentler rate for what
 /// shows it works, rather than asking for every refresh of the screen.
 #[test]
@@ -1169,7 +1218,6 @@ fn claude(email: &str, plan: &str) -> ClaudeInfo {
         resolved: resolved.into(),
         description: description.into(),
         efforts: ["low", "medium", "high", "xhigh", "max"].map(str::to_owned).into(),
-        auto_mode: true,
         ..ClaudeModel::default()
     };
     let mut info = ClaudeInfo {

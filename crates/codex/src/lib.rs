@@ -10,7 +10,8 @@
 //! and is signed in however the user set it up with `codex login`. A request of the binary for fresh tokens is
 //! refused.
 //!
-//! Blocking I/O and std threads only; the single dependency is `serde_json`.
+//! Blocking I/O and std threads only; the dependencies are `serde_json` and `atroxabot-cli` (what the
+//! transports of the installed CLIs share).
 
 mod cli;
 mod machine;
@@ -119,8 +120,6 @@ pub enum Decision {
     AcceptForSession,
     /// Do not; the agent carries on and may try something else.
     Decline,
-    /// Do not, and stop the turn.
-    Cancel,
 }
 
 /// What Codex offers for an account, from [`info`].
@@ -259,8 +258,6 @@ pub enum Event {
     ItemCompleted(Item),
     /// The agent's plan for the turn, whole, each time it changes.
     Plan {
-        /// Why the plan changed.
-        explanation: Option<String>,
         /// Its steps, in order.
         steps: Vec<PlanStep>,
     },
@@ -330,8 +327,6 @@ pub enum Event {
         /// What happened there.
         event: Box<Event>,
     },
-    /// A line the binary wrote to its standard error.
-    Stderr(String),
     /// The process ended; nothing follows.
     Closed {
         /// The exit code; `None` when a signal ended the process.
@@ -350,8 +345,6 @@ pub enum Item {
         id: String,
         /// The text.
         text: String,
-        /// `commentary`, `partial_answer` or `final_answer`, where the model says.
-        phase: Option<String>,
     },
     /// Reasoning.
     Reasoning {
@@ -376,8 +369,6 @@ pub enum Item {
         output: Option<String>,
         /// Its exit code.
         exit_code: Option<i64>,
-        /// How long it ran.
-        duration_ms: Option<u64>,
     },
     /// Changes to files.
     FileChange {
@@ -480,28 +471,6 @@ pub enum Item {
         /// The whole item.
         raw: Value,
     },
-}
-
-impl Item {
-    /// The item's id, which its deltas name.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        match self {
-            Self::AgentMessage { id, .. }
-            | Self::Reasoning { id, .. }
-            | Self::Command { id, .. }
-            | Self::FileChange { id, .. }
-            | Self::McpToolCall { id, .. }
-            | Self::ToolCall { id, .. }
-            | Self::WebSearch { id, .. }
-            | Self::Collab { id, .. }
-            | Self::Plan { id, .. }
-            | Self::ImageView { id, .. }
-            | Self::Compaction { id }
-            | Self::UserMessage { id, .. }
-            | Self::Other { id, .. } => id,
-        }
-    }
 }
 
 /// How an item is doing.
@@ -683,6 +652,19 @@ pub enum Error {
     Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
+}
+
+impl Error {
+    /// This crate's error for one of what it shares with the other transports (`atroxabot-cli`).
+    pub(crate) fn from_cli(error: atroxabot_cli::Error) -> Self {
+        match error {
+            atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
+            atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
+            atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Closed => Self::Closed,
+            atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
+        }
+    }
 }
 
 impl fmt::Display for Error {

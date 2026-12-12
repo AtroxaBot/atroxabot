@@ -6,6 +6,8 @@
 
 use std::io::{BufRead, Read as _};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +20,11 @@ use crate::sse;
 const MAX_LINE: u64 = 8 << 20;
 /// Most data one SSE event may carry, in bytes.
 const MAX_EVENT: usize = 16 << 20;
+/// How long a stream that sends nothing is waited on before `cancel` is
+/// looked at again: how soon a stop ends a silent reply.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+/// Most tool calls one reply may make; a hostile stream can't grow past it.
+pub(crate) const MAX_CALLS: usize = 64;
 
 /// Author of a conversation turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,25 +192,6 @@ pub enum StreamEvent {
     Text(String),
     /// A chunk of the model's reasoning, for servers that stream it.
     Reasoning(String),
-    /// A keep-alive from the server; it sends one every 15 seconds while the
-    /// model works, so a silent connection means a dead one.
-    Ping,
-    /// The model started writing a tool call. `index` identifies it in the
-    /// [`StreamEvent::ToolCallDelta`]s that follow.
-    ToolCallStarted {
-        /// Position of the call in the response's output.
-        index: u64,
-        /// Tool name.
-        name: String,
-    },
-    /// More of a tool call's JSON arguments, for showing it as it is written.
-    /// The complete call arrives in [`StreamEvent::Completed`].
-    ToolCallDelta {
-        /// The call, as in [`StreamEvent::ToolCallStarted`].
-        index: u64,
-        /// The next piece of the arguments.
-        delta: String,
-    },
     /// Claude ran one of Anthropic's server tools (a web search, a page
     /// fetch); nothing is asked of the caller.
     ServerTool {
@@ -212,8 +200,6 @@ pub enum StreamEvent {
         /// Its arguments as JSON text.
         input: String,
     },
-    /// What a failed response was billed for; sent just before the error.
-    Charged(Usage),
     /// The response finished, possibly cut short (see [`Completion::incomplete`]).
     Completed(Completion),
 }
@@ -223,9 +209,6 @@ pub enum StreamEvent {
 pub struct Completion {
     /// Token accounting.
     pub usage: Usage,
-    /// The model's full reasoning, for servers that only send it at the end;
-    /// empty for non-thinking models.
-    pub reasoning: String,
     /// Function calls the model wants run before it continues.
     pub tool_calls: Vec<ToolCall>,
     /// Why the response stopped early (`max_output_tokens`,
@@ -246,8 +229,8 @@ pub struct Completion {
 pub struct ResponseRequest<'a> {
     /// Model identifier.
     pub model: &'a str,
-    /// Optional system/developer instructions.
-    pub instructions: Option<&'a str>,
+    /// System/developer instructions.
+    pub instructions: &'a str,
     /// Reasoning effort (`none`, `low`, `medium`, `high`); `None` leaves it
     /// to the model.
     pub reasoning: Option<&'a str>,
@@ -255,10 +238,8 @@ pub struct ResponseRequest<'a> {
     pub input: &'a [InputItem],
     /// Functions the model may call; empty for plain chat.
     pub tools: &'a [ToolSpec<'a>],
-    /// Whether and which tools the model must call; `None` lets it decide.
-    pub tool_choice: Option<ToolChoice<'a>>,
     /// Let Claude search and read the web with Anthropic's server tools.
-    /// Ignored by Chat Completions.
+    /// Only Messages takes it.
     pub web: bool,
     /// What names the conversation to the provider's prompt cache (the
     /// session's id): OpenRouter's `session_id`, OpenAI's
@@ -266,24 +247,14 @@ pub struct ResponseRequest<'a> {
     pub cache_key: Option<&'a str>,
 }
 
-/// What a response must do with its tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolChoice<'a> {
-    /// Call none of them.
-    None,
-    /// Call at least one of them.
-    Required,
-    /// Call this one.
-    Function(&'a str),
-}
-
 impl Client {
     /// Streams a response, invoking `on_event` for every update.
     ///
     /// Returns `Ok(true)` when the response completed (or was cut short, see
     /// [`Completion::incomplete`]) and `Ok(false)` when `cancel` was raised or
-    /// the stream ended early. `cancel` is checked between SSE lines, which
-    /// arrive at least every 15 seconds thanks to the server's keep-alives.
+    /// the stream ended early. `cancel` is looked at between SSE lines and,
+    /// while none arrives, several times a second: a stop does not wait for
+    /// a provider that says nothing.
     ///
     /// # Errors
     /// Network failures, non-success statuses, and failures reported inside
@@ -302,45 +273,70 @@ impl Client {
     }
 }
 
-/// Reads `response` as server-sent events, handing each to `handle` until it
-/// returns `Ok(true)`: the response is complete. Comments are the server's
-/// keep-alives. Returns `Ok(true)` when complete and `Ok(false)` when
-/// `cancel` was raised or the stream ended first; `cancel` is checked
-/// between lines.
+/// Reads `response` as server-sent events, handing the data of each to
+/// `handle` until it returns `Ok(true)`: the response is complete. Returns
+/// `Ok(true)` when complete and `Ok(false)` when `cancel` was raised or the
+/// stream ended first. `cancel` is looked at every [`CANCEL_POLL`], whether
+/// or not a line arrives: a stream may say nothing for as long as a model
+/// thinks, and a stop does not wait for it.
 pub(crate) fn read_events(
     response: ureq::http::Response<ureq::Body>,
     cancel: &AtomicBool,
-    on_event: &mut dyn FnMut(StreamEvent),
-    mut handle: impl FnMut(sse::Event, &mut dyn FnMut(StreamEvent)) -> Result<bool>,
+    mut handle: impl FnMut(&str) -> Result<bool>,
 ) -> Result<bool> {
-    let mut reader = std::io::BufReader::new(response.into_body().into_reader());
+    let lines = lines(response.into_body())?;
     let mut decoder = sse::Decoder::default();
-    let mut buffer = Vec::new();
     let mut ended = false;
     while !ended {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(false);
-        }
+        let line = loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            match lines.recv_timeout(CANCEL_POLL) {
+                Ok(line) => break line?,
+                Err(RecvTimeoutError::Timeout) => {}
+                // Its reader is gone without a word: the stream is over.
+                Err(RecvTimeoutError::Disconnected) => break None,
+            }
+        };
         // The trailing empty line flushes an event the server did not terminate.
-        let line = read_line(&mut reader, &mut buffer)?.unwrap_or_else(|| {
+        let line = line.unwrap_or_else(|| {
             ended = true;
             String::new()
         });
-        if line.starts_with(':') {
-            on_event(StreamEvent::Ping);
-            continue;
-        }
-        let Some(event) = decoder.line(&line) else {
+        let Some(data) = decoder.line(&line) else {
             if decoder.pending() > MAX_EVENT {
                 return Err(too_large("event"));
             }
             continue;
         };
-        if handle(event, on_event)? {
+        if handle(&data)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The lines of `body` as [`read_line`] reads them, the last of them `None`
+/// or the error that ended the stream. They are read on a thread of their
+/// own, since a read cannot be given up: whoever takes the lines may stop
+/// waiting for the next (and drop the receiver), and the thread then ends
+/// with the read it is in, at the next line or when the connection closes
+/// or times out. No line is read ahead of the one being taken.
+fn lines(body: ureq::Body) -> Result<Receiver<Result<Option<String>>>> {
+    let (sender, lines) = sync_channel(0);
+    std::thread::Builder::new().name("reply stream".into()).spawn(move || {
+        let mut reader = std::io::BufReader::new(body.into_reader());
+        let mut buffer = Vec::new();
+        loop {
+            let line = read_line(&mut reader, &mut buffer);
+            let last = !matches!(line, Ok(Some(_)));
+            if sender.send(line).is_err() || last {
+                break;
+            }
+        }
+    })?;
+    Ok(lines)
 }
 
 /// Reads one line (without its terminator) of at most [`MAX_LINE`] bytes
@@ -387,5 +383,71 @@ mod tests {
         let huge = vec![b'x'; usize::try_from(MAX_LINE).unwrap() + 2];
         let err = read_line(&mut std::io::Cursor::new(huge), &mut buffer).unwrap_err();
         assert!(!err.is_retryable() && err.code() == Some("stream_too_large"));
+    }
+
+    /// A provider on this computer that answers one request with the start
+    /// of a stream, `sent`, and then says nothing: it hangs up when what it
+    /// returns beside its address is dropped, or after three seconds.
+    fn quiet_provider(sent: &'static str) -> (String, std::sync::mpsc::Sender<()>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (hold, hung_up) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            stream.write_all(format!("{head}{sent}").as_bytes()).unwrap();
+            let _ = hung_up.recv_timeout(std::time::Duration::from_secs(3));
+        });
+        (address, hold)
+    }
+
+    #[test]
+    fn stop_ends_a_stream_that_says_nothing() {
+        use std::time::{Duration, Instant};
+        let (address, hold) = quiet_provider("data: one\n\n");
+        let response = Client::new(&address, None).post("/chat/completions", &serde_json::json!({})).unwrap();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = std::sync::Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::Relaxed);
+        });
+        let (started, mut events) = (Instant::now(), Vec::new());
+        let done = read_events(response, &cancel, |data| {
+            events.push(data.to_owned());
+            Ok(false)
+        });
+        let took = started.elapsed();
+        assert!(matches!(done, Ok(false)), "{done:?}");
+        assert_eq!(events, ["one"], "what came before the silence was handed over");
+        assert!(took < Duration::from_secs(1), "it waited {took:?} for a line that never came");
+        drop(hold);
+    }
+
+    #[test]
+    fn a_stream_that_ends_hands_over_its_last_event() {
+        let (address, hold) = quiet_provider("data: one\n\ndata: tail");
+        drop(hold);
+        let response = Client::new(&address, None).post("/chat/completions", &serde_json::json!({})).unwrap();
+        let mut events = Vec::new();
+        let done = read_events(response, &AtomicBool::new(false), |data| {
+            events.push(data.to_owned());
+            Ok(false)
+        });
+        assert!(matches!(done, Ok(false)), "{done:?}");
+        assert_eq!(events, ["one", "tail"], "the last one lacked its empty line");
     }
 }

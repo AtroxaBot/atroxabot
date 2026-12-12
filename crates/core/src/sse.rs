@@ -1,49 +1,37 @@
 //! Minimal Server-Sent Events decoder (the subset the API emits).
 
-/// One complete server-sent event.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Event {
-    /// The `event` field; empty when the server sent none.
-    pub name: String,
-    /// The `data` field, multi-line data joined with `\n`.
-    pub data: String,
-}
-
-/// Accumulates SSE lines and yields complete events.
+/// Accumulates SSE lines and yields the data of complete events.
 ///
-/// `id` and `retry` are ignored.
+/// `event`, `id` and `retry` are ignored.
 #[derive(Debug, Default)]
 pub struct Decoder {
-    event: Event,
+    /// The `data` field so far, multi-line data joined with `\n`.
+    data: String,
     has_data: bool,
 }
 
 impl Decoder {
     /// Bytes of data held for the event not finished yet.
     pub fn pending(&self) -> usize {
-        self.event.data.len()
+        self.data.len()
     }
 
-    /// Feeds one line (without its terminator). Returns the event when the
-    /// line completes one.
-    pub fn line(&mut self, line: &str) -> Option<Event> {
+    /// Feeds one line (without its terminator). Returns the event's data
+    /// when the line completes one.
+    pub fn line(&mut self, line: &str) -> Option<String> {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
-            let event = std::mem::take(&mut self.event);
-            return std::mem::take(&mut self.has_data).then_some(event);
+            let data = std::mem::take(&mut self.data);
+            return std::mem::take(&mut self.has_data).then_some(data);
         }
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
-        match field {
-            "event" => value.clone_into(&mut self.event.name),
-            "data" => {
-                if self.has_data {
-                    self.event.data.push('\n');
-                }
-                self.event.data.push_str(value);
-                self.has_data = true;
+        if field == "data" {
+            if self.has_data {
+                self.data.push('\n');
             }
-            _ => {}
+            self.data.push_str(value);
+            self.has_data = true;
         }
         None
     }
@@ -51,14 +39,13 @@ impl Decoder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decoder, Event};
+    use super::Decoder;
 
     #[test]
     fn decodes_events() {
         let mut d = Decoder::default();
         let stream = "event: x\r\ndata: {\"a\":1}\r\n\r\n: comment\ndata:one\ndata: two\n\n\ndata: tail";
         let events: Vec<_> = stream.lines().chain([""]).filter_map(|l| d.line(l)).collect();
-        let event = |name: &str, data: &str| Event { name: name.into(), data: data.into() };
-        assert_eq!(events, [event("x", "{\"a\":1}"), event("", "one\ntwo"), event("", "tail")]);
+        assert_eq!(events, ["{\"a\":1}", "one\ntwo", "tail"]);
     }
 }

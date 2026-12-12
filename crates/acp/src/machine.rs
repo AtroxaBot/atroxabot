@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Value, json};
 
 use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, field, opt_text, text};
@@ -12,14 +13,8 @@ use crate::{
     ToolStatus, TurnStatus,
 };
 
-/// The name this client gives itself.
-const CLIENT_NAME: &str = "atroxabot";
-/// The client's name for display.
-const CLIENT_TITLE: &str = "AtroxaBot";
 /// The version of the Agent Client Protocol spoken here.
 const PROTOCOL: u64 = 1;
-/// JSON-RPC's code for a method the receiver does not have.
-const METHOD_NOT_FOUND: i64 = -32601;
 /// The mode a session works in when the one chosen is not on offer: the binary asks before it acts.
 const DEFAULT_MODE: &str = "default";
 /// Grok's code for a request refused because the account's usage limit is reached.
@@ -290,11 +285,7 @@ impl Machine {
         }
         match parse::parse_line(line) {
             Incoming::Nothing => {}
-            // Asked to sign in, it shows Google's page and answers once the user is through with it.
-            Incoming::SignInLink if self.awaiting.values().any(|asked| matches!(asked, Awaiting::Authenticate)) => {
-                out.events.push(Event::SigningIn);
-            }
-            Incoming::SignInLink => self.signed_out(&mut out),
+            Incoming::SignInLink => self.sign_in_link(&mut out),
             Incoming::Response { id, outcome } => {
                 if let Some(awaiting) = self.awaiting.remove(&id) {
                     self.answered(awaiting, outcome, &mut out);
@@ -316,8 +307,22 @@ impl Machine {
         out
     }
 
-    /// The binary waits for a sign-in in a browser, as a line outside the protocol said.
-    pub(crate) fn signed_out(&mut self, out: &mut Output) {
+    /// The binary printed the link of a sign-in in a browser, outside the protocol, on either of its outputs.
+    /// Asked to sign in, it shows Google's page and answers once the user is through with it; a link nobody
+    /// asked for is a session that cannot open.
+    pub(crate) fn sign_in_link(&mut self, out: &mut Output) {
+        if self.closed {
+            return;
+        }
+        if self.awaiting.values().any(|asked| matches!(asked, Awaiting::Authenticate)) {
+            out.events.push(Event::SigningIn);
+        } else {
+            self.signed_out(out);
+        }
+    }
+
+    /// The binary is not signed in: the session ends saying so.
+    fn signed_out(&mut self, out: &mut Output) {
         if !self.closed {
             self.closed = true;
             out.events.push(Event::SignInRequired);
@@ -557,7 +562,7 @@ impl Machine {
             }
             (Awaiting::Interject(message), Ok(_)) => {
                 // Queued: the agent reads it at its next step, in the turn that runs.
-                out.events.push(Event::UserMessage { client_id: message.client_id.clone(), text: message.text() });
+                out.events.push(Event::UserMessage { client_id: message.client_id.clone() });
             }
             // Not taken: the caller sees no `UserMessage` and sends it again.
             (Awaiting::Interject(_), Err(_)) => {}
@@ -719,7 +724,7 @@ impl Machine {
         out.lines.push(self.request("session/prompt", params, Awaiting::Prompt(id)));
         self.prompts += 1;
         self.begin(out);
-        out.events.push(Event::UserMessage { client_id: message.client_id.clone(), text: message.text() });
+        out.events.push(Event::UserMessage { client_id: message.client_id.clone() });
     }
 
     /// Puts a message into the running turn, Grok's way: the agent reads it at its next step, and what runs
@@ -769,7 +774,6 @@ impl Machine {
                     total.cached_input = total.cached_input.saturating_add(usage.cached_input);
                     total.cache_write_input = total.cache_write_input.saturating_add(usage.cache_write_input);
                     total.output = total.output.saturating_add(usage.output);
-                    total.reasoning_output = total.reasoning_output.saturating_add(usage.reasoning_output);
                 }
             }
             Err(refusal) if refusal.needs_sign_in() => self.failure = Some(not_signed_in(self.dialect())),
@@ -1045,7 +1049,6 @@ fn choose(dialect: Dialect, choices: &[Choice], decision: Decision) -> Option<&C
     let of = |kind: &str| choices.iter().find(|choice| choice.kind == kind);
     let session = || choices.iter().find(|choice| choice.id == SESSION_GRANT);
     match (dialect, decision) {
-        (_, Decision::Cancel) => None,
         (_, Decision::Decline) => of("reject_once").or_else(|| of("reject_always")),
         (Dialect::Antigravity, Decision::Accept) => of("allow_once").or_else(|| of("allow_always")),
         (Dialect::Antigravity, Decision::AcceptForSession) => of("allow_always").or_else(|| of("allow_once")),
@@ -1430,10 +1433,7 @@ mod tests {
         let out = machine.command(say("hello", "m1"));
         assert_eq!(methods(&out), ["session/prompt"]);
         assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "hello"}]}));
-        assert_eq!(
-            out.events,
-            [Event::TurnStarted, Event::UserMessage { client_id: Some("m1".into()), text: "hello".into() }]
-        );
+        assert_eq!(out.events, [Event::TurnStarted, Event::UserMessage { client_id: Some("m1".into()) }]);
 
         let out = update(
             &mut machine,
@@ -1454,7 +1454,7 @@ mod tests {
 
         let done = r#"{"stopReason":"end_turn","usage":{"inputTokens":10,"cachedReadTokens":90,"outputTokens":5,"thoughtTokens":2}}"#;
         let out = answer(&mut machine, 3, done);
-        let usage = TokenUsage { input: 100, cached_input: 90, cache_write_input: 0, output: 7, reasoning_output: 2 };
+        let usage = TokenUsage { input: 100, cached_input: 90, cache_write_input: 0, output: 7 };
         let ended = Event::TurnCompleted {
             status: TurnStatus::Completed,
             stop_reason: "end_turn".into(),
@@ -1470,7 +1470,7 @@ mod tests {
         machine.command(say("first", "m1"));
         let out = machine.command(say("and this", "m2"));
         assert_eq!(methods(&out), ["session/prompt"]);
-        assert_eq!(out.events, [Event::UserMessage { client_id: Some("m2".into()), text: "and this".into() }]);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("m2".into()) }]);
         let out = answer(&mut machine, 3, r#"{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}"#);
         assert!(out.events.is_empty());
         let out = answer(&mut machine, 4, r#"{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":2}}"#);
@@ -1490,7 +1490,7 @@ mod tests {
         machine.command(say("go", "m1"));
         let out = machine.command(steer("faster"));
         assert_eq!(methods(&out), ["session/prompt"]);
-        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f".into()), text: "faster".into() }]);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f".into()) }]);
     }
 
     #[test]
@@ -1682,7 +1682,6 @@ mod tests {
             (Decision::Accept, json!({"outcome": "selected", "optionId": "y"})),
             (Decision::AcceptForSession, json!({"outcome": "selected", "optionId": "a"})),
             (Decision::Decline, json!({"outcome": "selected", "optionId": "n"})),
-            (Decision::Cancel, json!({"outcome": "cancelled"})),
         ] {
             let mut machine = open(&Options::default());
             machine.command(say("go", "m1"));
@@ -2057,7 +2056,7 @@ mod tests {
         assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "text": "faster"}));
         assert!(out.events.is_empty(), "taken in only once queued");
         let out = answer(&mut machine, 4, r#"{"status":"queued"}"#);
-        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f1".into()), text: "faster".into() }]);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f1".into()) }]);
         // One it does not take is not reported: the caller sends it again.
         let steer = Command::Steer(Message { parts: vec![Part::Text("no".into())], client_id: Some("f2".into()) });
         machine.command(steer);

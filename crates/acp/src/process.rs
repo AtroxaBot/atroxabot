@@ -1,16 +1,16 @@
-//! Starting an agent's binary: finding it, refusing what Windows would run through `cmd.exe`, asking its
-//! version, and the temporary folder of each process.
+//! Starting an agent's binary: finding it, asking its version, and the temporary folder of each process.
 
 use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
+
+use atroxabot_cli::{lock, parse_version, preview};
 
 use crate::Error;
 
@@ -34,7 +34,7 @@ pub(crate) fn run_dir(root: &Path) -> io::Result<PathBuf> {
     // One of that name is what an earlier run with this process id left.
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir)?;
-    let first = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().insert(dir.clone());
+    let first = lock(&RUNNING).get_or_insert_default().insert(dir.clone());
     debug_assert!(first, "every process has a folder of its own");
     sweep(root);
     Ok(dir)
@@ -49,8 +49,7 @@ fn sweep(root: &Path) {
         for entry in entries.flatten() {
             let (dir, name) = (entry.path(), entry.file_name());
             let ours = name.to_string_lossy().starts_with(RUN_PREFIX) && dir.is_dir();
-            let running =
-                RUNNING.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|set| set.contains(&dir));
+            let running = lock(&RUNNING).as_ref().is_some_and(|set| set.contains(&dir));
             if ours && !running {
                 let _ = fs::remove_dir_all(&dir);
             }
@@ -61,7 +60,7 @@ fn sweep(root: &Path) {
 /// Removes the temporary folder `dir` of a process that has ended, trying again for a while off this thread.
 pub(crate) fn reclaim(dir: &Path) {
     let forget = |dir: &Path| {
-        if let Some(running) = RUNNING.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        if let Some(running) = lock(&RUNNING).as_mut() {
             running.remove(dir);
         }
     };
@@ -107,15 +106,6 @@ pub(crate) fn locate(dir: &Path, name: &str, windows: bool) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// `relative` (folders split by `/`) under `base`, when there is a base.
-#[must_use]
-pub fn under(base: Option<PathBuf>, relative: &str) -> Option<PathBuf> {
-    base.map(|mut path| {
-        path.extend(relative.split('/'));
-        path
-    })
-}
-
 /// Runs `<path> --version` and returns the version number, e.g. `1.5.12`. Waits at most `timeout`.
 ///
 /// # Errors
@@ -133,80 +123,7 @@ pub fn cli_version(path: &Path, timeout: Duration) -> Result<String, Error> {
 /// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
 /// [`Error::Io`] when no reader thread could be started, [`Error::Version`] when it does not answer in time.
 pub fn run(path: &Path, args: &[&str], env: &[(String, String)], timeout: Duration) -> Result<String, Error> {
-    let mut child = command(path)?
-        .args(args)
-        .envs(env.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(Error::Spawn)?;
-    let stdout = child.stdout.take();
-    let (sender, receiver) = mpsc::channel();
-    // A thread, so that a binary that hangs (or a grandchild holding the pipe) cannot block the caller.
-    let reader = thread::Builder::new().name("acp-run".into()).spawn(move || {
-        let mut output = String::new();
-        if let Some(stdout) = stdout {
-            let _ = stdout.take(64 * 1024).read_to_string(&mut output);
-        }
-        let _ = sender.send(output);
-    });
-    let output = receiver.recv_timeout(timeout);
-    let _ = child.kill();
-    let _ = child.wait();
-    reader.map_err(Error::Io)?;
-    output.map_err(|_| Error::Version(format!("no answer within {} seconds", timeout.as_secs())))
-}
-
-/// The `major.minor.patch` in `text`, such as `agy 1.5.12` or the `1.5.12-rc.1` a handshake reports: the first
-/// word that starts with a digit.
-#[must_use]
-pub fn parse_version(text: &str) -> Option<String> {
-    let word = text.split_whitespace().find(|word| word.starts_with(|c: char| c.is_ascii_digit()))?;
-    let token = word.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
-    let mut parts = token.split('.');
-    let (major, minor, patch) = (parts.next()?, parts.next()?, parts.next()?);
-    (!major.is_empty() && !minor.is_empty() && !patch.is_empty()).then(|| format!("{major}.{minor}.{patch}"))
-}
-
-/// The first 200 characters of `text`, for error messages.
-pub(crate) fn preview(text: &str) -> String {
-    text.chars().take(200).collect()
-}
-
-/// A `Command` for the binary at `path`, run directly and without a console window.
-///
-/// # Errors
-/// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows.
-pub fn command(path: &Path) -> Result<Command, Error> {
-    if cfg!(windows) && is_batch_script(&path.to_string_lossy()) {
-        return Err(Error::BatchScript(path.to_owned()));
-    }
-    let mut command = Command::new(path);
-    hide_console(&mut command);
-    Ok(command)
-}
-
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    /// `CREATE_NO_WINDOW`: a GUI parent must not flash a console.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
-
-/// Whether any component of `path` names a `.bat`/`.cmd` script, as Windows would resolve it (trailing dots and
-/// spaces stripped, drive prefixes and stream names split off). Windows runs those through `cmd.exe`, which
-/// re-parses the command line, so arguments could inject commands.
-fn is_batch_script(path: &str) -> bool {
-    path.split(['/', '\\']).flat_map(|component| component.split(':')).any(|segment| {
-        // Not `Path::extension`: Windows counts a bare `.cmd` as a batch script, `Path` sees no extension in it.
-        let extension = segment.trim_end_matches(['.', ' ']).rsplit_once('.').map(|(_, extension)| extension);
-        extension.is_some_and(|extension| ["bat", "cmd"].iter().any(|batch| extension.eq_ignore_ascii_case(batch)))
-    })
+    atroxabot_cli::run(path, args, env, timeout, 64 * 1024).map_err(Error::from_cli)
 }
 
 #[cfg(test)]
@@ -286,38 +203,12 @@ mod tests {
         fs::create_dir_all(scratch.0.join("odd").join("agy")).unwrap();
         assert_eq!(locate(&scratch.0.join("odd"), "agy", false), None);
         assert_eq!(locate(&scratch.0.join("empty"), "agy", false), None);
-        assert_eq!(under(Some(PathBuf::from("/home/u")), ".grok/bin"), Some(PathBuf::from("/home/u/.grok/bin")));
-        assert_eq!(under(None, ".grok/bin"), None);
     }
 
     #[cfg(windows)]
     #[test]
     fn batch_scripts_are_refused_on_windows() {
-        let wait = Duration::from_secs(1);
-        assert!(matches!(command(Path::new("C:\\bin\\agy.cmd")), Err(Error::BatchScript(_))));
-        assert!(matches!(cli_version(Path::new("agy.bat"), wait), Err(Error::BatchScript(_))));
-        assert!(command(Path::new("C:\\bin\\agy.exe")).is_ok());
-    }
-
-    #[test]
-    fn batch_scripts_are_recognised_however_they_are_spelled() {
-        for script in ["agy.cmd", "C:\\x\\agy.CMD", "a/agy.bat", "agy.cmd. ", "agy.cmd:stream", "C:agy.bat", ".cmd"] {
-            assert!(is_batch_script(script), "{script}");
-        }
-        for native in ["agy.exe", "C:\\Users\\cmd\\agy.exe", "/usr/local/bin/agy", "agy.cmdx"] {
-            assert!(!is_batch_script(native), "{native}");
-        }
-    }
-
-    #[test]
-    fn versions_are_parsed_strictly() {
-        assert_eq!(parse_version("agy 1.5.12\n").as_deref(), Some("1.5.12"));
-        assert_eq!(parse_version("1.6.0-rc.2").as_deref(), Some("1.6.0"));
-        assert_eq!(parse_version("Antigravity CLI version 10.0.1 (abc)").as_deref(), Some("10.0.1"));
-        assert_eq!(parse_version("grok 2.0.3 (unified)").as_deref(), Some("2.0.3"));
-        for bad in ["", "agy", "agy 1.5", "agy 1..3", "v2.1.3", "unknown"] {
-            assert_eq!(parse_version(bad), None, "{bad}");
-        }
+        assert!(matches!(cli_version(Path::new("agy.bat"), Duration::from_secs(1)), Err(Error::BatchScript(_))));
     }
 
     #[test]

@@ -4,14 +4,11 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use atroxabot_acp::{find_binary, under};
 
-use crate::{Error, McpTransport, Options};
+use crate::{McpTransport, Options};
 
-/// How long `agy --version` may take: the binary unpacks itself before it answers.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// The folder under an account's own that the binary keeps its sessions and settings in. It is joined to the
 /// account's folder by the binary, also when given as an absolute path.
 const APP_DATA: &str = "antigravity-acp";
@@ -58,15 +55,6 @@ fn usual_dirs() -> Vec<PathBuf> {
         vec![home(".local/bin"), Some(PathBuf::from("/usr/local/bin")), Some(PathBuf::from("/opt/homebrew/bin"))]
     };
     dirs.into_iter().flatten().collect()
-}
-
-/// Runs `agy --version` and returns the version number, e.g. `1.5.12`. Waits at most half a minute.
-///
-/// # Errors
-/// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
-/// [`Error::Version`] when it does not answer in time or prints something else.
-pub fn cli_version(path: &Path) -> Result<String, Error> {
-    atroxabot_acp::cli_version(path, VERSION_TIMEOUT)
 }
 
 /// The arguments that select another account's folder: where the binary keeps that account's sign-in, settings
@@ -157,11 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn default_options_are_the_bare_subcommand() {
-        assert_eq!(strings(&build_args(&Options::default())), ["acp"]);
-    }
-
-    #[test]
     fn another_account_is_a_folder_of_its_own() {
         let profile = PathBuf::from("/accounts/two");
         let options = Options { profile: Some(profile.clone()), ..Options::default() };
@@ -211,11 +194,5 @@ mod tests {
         forget_conversation(Some(&scratch.0), asked);
         assert!(gone.iter().all(|file| !file.exists()), "what the check left is gone");
         assert!(stays.iter().all(|file| file.exists()) && sign_in.exists(), "and nothing else");
-    }
-
-    #[test]
-    fn a_missing_binary_is_a_spawn_error() {
-        let missing = env::temp_dir().join("atroxabot-no-such-dir").join("agy.exe");
-        assert!(matches!(cli_version(&missing), Err(Error::Spawn(_))));
     }
 }

@@ -585,10 +585,7 @@ impl Offscreen {
         let mapped = buffer.slice(..).get_mapped_range().expect("the snapshot buffer was mapped");
         mapped.chunks(row as usize).flat_map(|line| &line[..(width * 4) as usize]).copied().collect()
     }
-}
 
-#[cfg(test)]
-impl Offscreen {
     /// Draws `instances` `frames` times into a texture of `size`, to measure: the time it took to hand
     /// the frames over, and the time until the GPU had finished them all.
     pub fn bench(

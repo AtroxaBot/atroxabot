@@ -179,17 +179,6 @@ impl Agent {
         self.version > Self::VERSION
     }
 
-    /// The folder it works in: its own, or the home directory.
-    #[must_use]
-    pub fn folder(&self) -> Option<PathBuf> {
-        let chosen = self.workdir.trim();
-        if chosen.is_empty() {
-            std::env::home_dir().filter(|p| !p.as_os_str().is_empty())
-        } else {
-            Some(PathBuf::from(chosen))
-        }
-    }
-
     /// The folder its notes are kept in, when it keeps any: its own, so
     /// letting it write there shows it no other agent's notes.
     #[must_use]
@@ -378,18 +367,16 @@ fn head(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let part = &text[..end];
+    let part = &text[..text.floor_char_boundary(max)];
     part.rfind('\n').map_or(part, |line| &part[..line])
 }
 
 /// What an agent is told, ahead of the user's first words, when a voice
 /// call begins. It rides on that message rather than in the system prompt,
 /// so the session's cached prompt stays as it was.
-pub const CALL_STARTED: &str = "(The user is now talking to you on a voice call: everything you write is spoken     aloud. Answer the way people talk, in a few short sentences, with no Markdown, lists, code or links. Say what     you are about to do before a long task, and summarise results instead of reading them out.)";
+pub const CALL_STARTED: &str = "(The user is now talking to you on a voice call: everything you write is spoken \
+     aloud. Answer the way people talk, in a few short sentences, with no Markdown, lists, code or links. Say what \
+     you are about to do before a long task, and summarise results instead of reading them out.)";
 
 /// What an agent is told when the user types again after a call.
 pub const CALL_ENDED: &str = "(The voice call has ended; the user is typing again and reads your replies.)";
@@ -409,10 +396,7 @@ fn tail(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
-    let mut start = text.len() - max;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(text.len() - max);
     let rest = &text[start..];
     rest.find('\n').map_or(rest, |line| &rest[line + 1..])
 }
@@ -436,12 +420,6 @@ impl Records {
     #[must_use]
     pub fn at(dir: PathBuf) -> Self {
         Self { dir }
-    }
-
-    /// The directory holding the files.
-    #[must_use]
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 
     fn path(&self, id: &str) -> Result<PathBuf> {
@@ -501,6 +479,13 @@ impl Records {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_agent_is_told_has_no_gaps_where_its_lines_are_joined() {
+        for note in [CALL_STARTED, CALL_ENDED, FOLLOW_UP, INTERRUPTING] {
+            assert!(!note.contains("  "), "{note}");
+        }
+    }
 
     #[test]
     fn records_round_trip() {

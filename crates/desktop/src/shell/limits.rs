@@ -85,12 +85,6 @@ pub(super) struct Resume {
     pub all_out: bool,
 }
 
-/// What the tray's row of a waiting session does when clicked.
-enum Pick {
-    Now,
-    Cancel,
-}
-
 impl Shell {
     /// What the settings say happens when a usage limit stops a turn.
     pub(super) fn out_of_limits(&self) -> OutOfLimits {
@@ -255,7 +249,7 @@ impl Shell {
         let own = self.agents.iter().find(|own| own.id == moved.id && own.connection == from).cloned();
         if let Some(own) = own {
             let own = self.moved(own, to);
-            self.update_agent(own, actions);
+            self.store_agent(own, actions);
         }
     }
 
@@ -389,13 +383,13 @@ impl Shell {
     /// The limit that stopped `session` is behind it, or another account
     /// takes over: it goes on, with what the user sent meanwhile if anything.
     /// With "Continue using different account" it moves to an account that
-    /// has usage left. Returns whether it went.
-    pub(super) fn go_on(&mut self, session: &str, actions: &mut Vec<Action>) -> bool {
+    /// has usage left.
+    pub(super) fn go_on(&mut self, session: &str, actions: &mut Vec<Action>) {
         let Some(thread) = self.threads.get_mut(session).filter(|thread| thread.loaded && !thread.busy) else {
-            return false;
+            return;
         };
         thread.resume = None;
-        let Some(agent) = self.agent_of(session) else { return false };
+        let Some(agent) = self.agent_of(session) else { return };
         if self.out_of_limits() == OutOfLimits::Switch
             && let Some(fresh) = self.fresh_account(&agent)
             && fresh != agent.connection
@@ -414,14 +408,12 @@ impl Shell {
         }
         // What the user sent meanwhile goes with it; the agent is told why it goes on either way.
         self.going_on = true;
-        let went = if self.threads.get(session).is_some_and(|thread| !thread.follow_ups.is_empty()) {
+        if self.threads.get(session).is_some_and(|thread| !thread.follow_ups.is_empty()) {
             self.send_follow_ups(session, false, actions);
-            self.threads.get(session).is_some_and(|thread| thread.busy)
         } else {
-            self.send_to(session, "", &[], (false, false), actions)
-        };
+            self.send_to(session, "", &[], (false, false), actions);
+        }
         self.going_on = false;
-        went
     }
 
     /// The user takes `session` back: it no longer goes on by itself.
@@ -472,9 +464,7 @@ impl Shell {
                 let lifts = if switching { self.kin_lifts(&agent) } else { vec![later] };
                 self.wait(session, lifts, resume.all_out);
             }
-            _ => {
-                self.go_on(session, actions);
-            }
+            _ => self.go_on(session, actions),
         }
     }
 
@@ -509,10 +499,9 @@ impl Shell {
         p.bordered(tray, t.surface, theme::RADIUS, 1.0, t.border);
         let mid = tray.y + tray.h * 0.5;
         icon::draw(p, icon::HISTORY, (tray.x + 18.0, mid), 13.0, t.text_faint);
-        let mut pick = None;
         let close = Rect::new(tray.right() - 34.0, mid - 13.0, 26.0, 26.0);
         if icon_button(p, ui, close, icon::X, true) {
-            pick = Some(Pick::Cancel);
+            self.cancel_resume(&session);
         }
         let now_label = p.layout("Continue now", theme::TINY, None);
         let button = Rect::new(close.x - now_label.width() - 16.0, mid - 12.0, now_label.width() + 12.0, 24.0);
@@ -523,7 +512,7 @@ impl Shell {
         if hovered {
             ui.cursor = winit::window::CursorIcon::Pointer;
             if ui.clicked(button) {
-                pick = Some(Pick::Now);
+                self.go_on(&session, actions);
             }
         }
         // When the limit lifts; it goes on a moment after.
@@ -536,13 +525,6 @@ impl Shell {
         let mut words = p.layout(&said, theme::SMALL, None);
         words.truncate(p.fonts, button.x - tray.x - 44.0);
         p.text(&words, tray.x + 34.0, mid - words.height() * 0.5, t.text_muted);
-        match pick {
-            Some(Pick::Now) => {
-                self.go_on(&session, actions);
-            }
-            Some(Pick::Cancel) => self.cancel_resume(&session),
-            None => {}
-        }
         tray.y - 8.0
     }
 }
@@ -655,12 +637,23 @@ mod tests {
         assert_eq!(OutOfLimits::from_key(Some("later")), OutOfLimits::Wait);
     }
 
-    /// Two Claude accounts, both signed in, and a session at work on the
-    /// first (with Opus at high effort) when the settings say `out`.
     fn window(name: &str, used: f64, resets: u64) -> LimitWindow {
         LimitWindow { name: name.into(), used, resets, label: String::new() }
     }
 
+    /// What an account reports once its 5 hours are used up, until `resets`.
+    fn spent(resets: u64) -> Limits {
+        Limits {
+            at: unix_now(),
+            status: "rejected".into(),
+            resets,
+            kind: String::new(),
+            windows: vec![window("five_hour", 1.0, resets)],
+        }
+    }
+
+    /// Two Claude accounts, both signed in, and a session at work on the
+    /// first (with Opus at high effort) when the settings say `out`.
     fn two_accounts(out: OutOfLimits) -> (Shell, String, Vec<Action>) {
         let mut config = Config::default();
         config.connections.push(Connection {
@@ -689,10 +682,7 @@ mod tests {
 
     /// The account the turn runs on is refused until `resets`, and Claude Code ends the turn on it.
     fn run_out(shell: &mut Shell, session: &str, resets: u64, actions: &mut Vec<Action>) {
-        let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets, label: String::new() };
-        let limits =
-            Limits { at: unix_now(), status: "rejected".into(), resets, kind: String::new(), windows: vec![window] };
-        shell.agent_event(session, AgentEvent::Limits(limits), actions);
+        shell.agent_event(session, AgentEvent::Limits(spent(resets)), actions);
         shell.agent_event(session, AgentEvent::ReplyStarted, actions);
         shell.agent_event(session, AgentEvent::Text("You've hit your limit · resets 7pm".into()), actions);
         shell.agent_event(session, AgentEvent::LimitReached, actions);
@@ -768,17 +758,8 @@ mod tests {
 
     /// The models Claude Code lists for an account, by the name each is chosen by.
     fn lists(shell: &mut Shell, account: &str, models: &[&str]) {
-        let mut info = ClaudeInfo::default();
-        info.account.email = "me@example.com".into();
-        info.models = models
-            .iter()
-            .map(|value| atroxabot_core::ClaudeModel {
-                value: (*value).to_owned(),
-                efforts: vec!["low".into(), "medium".into(), "high".into()],
-                ..atroxabot_core::ClaudeModel::default()
-            })
-            .collect();
-        shell.claude_info(account, Ok(info));
+        let models: Vec<(&str, &str)> = models.iter().map(|value| (*value, "")).collect();
+        resolves(shell, account, &models);
     }
 
     #[test]
@@ -911,15 +892,7 @@ mod tests {
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Wait);
         shell.choose(Menu::Provider, "work", &mut actions);
         let later = unix_now() + 7_200;
-        let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: later, label: String::new() };
-        let limits = Limits {
-            at: unix_now(),
-            status: "rejected".into(),
-            resets: later,
-            kind: String::new(),
-            windows: vec![window],
-        };
-        shell.limits.insert("work".into(), limits);
+        shell.limits.insert("work".into(), spent(later));
         actions.clear();
         run_out(&mut shell, &session, unix_now() + 3_600, &mut actions);
         assert!(sent(&actions).is_empty());
@@ -1034,15 +1007,7 @@ mod tests {
     fn with_every_account_out_it_waits_for_the_first_to_lift() {
         let (mut shell, session, mut actions) = two_accounts(OutOfLimits::Switch);
         let soon = unix_now() + 900;
-        let window = LimitWindow { name: "five_hour".into(), used: 1.0, resets: soon, label: String::new() };
-        let work = Limits {
-            at: unix_now(),
-            status: "rejected".into(),
-            resets: soon,
-            kind: String::new(),
-            windows: vec![window],
-        };
-        shell.limits.insert("work".into(), work);
+        shell.limits.insert("work".into(), spent(soon));
         run_out(&mut shell, &session, unix_now() + 7_200, &mut actions);
         assert!(sent(&actions).is_empty());
         let resume = shell.threads[&session].resume.clone().expect("it waits");
@@ -1066,7 +1031,7 @@ mod tests {
         }
         run_out(&mut shell, &session, unix_now() + 600, &mut actions);
         assert!(shell.threads[&session].resume.is_none());
-        assert!(shell.notices.iter().any(|notice| notice.text.contains("no longer goes on by itself")));
+        assert!(shell.notices.iter().any(|notice| notice.contains("no longer goes on by itself")));
         // A turn that ends well starts the count over.
         shell.send("Try again", false, Vec::new(), &mut actions);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);

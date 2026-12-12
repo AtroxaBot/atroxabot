@@ -6,19 +6,16 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::client::{Client, Model};
 use crate::error::{Error, Result};
 use crate::responses::{
-    Completion, InputItem, ResponseRequest, Role, StreamEvent, ToolCall, ToolChoice, Usage, read_events,
+    Completion, InputItem, MAX_CALLS, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events,
 };
 
 /// Output cap sent with every request: the smallest any served Claude model allows.
 const MAX_TOKENS: u64 = 64_000;
-/// Most tool calls one reply may make; a hostile stream can't grow past it.
-const MAX_CALLS: usize = 64;
 /// The efforts Claude accepts, weakest first.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// How full the context gets before Anthropic clears old tool results, in
@@ -34,7 +31,7 @@ const WEB_USES: u64 = 8;
 const MAX_BLOCKS: usize = 512;
 /// The betas requests to Anthropic itself opt into: server-side compaction
 /// of long conversations, and fallbacks for declined requests.
-pub(crate) const BETAS: &str = "compact-2026-01-12,server-side-fallback-2026-07-01";
+const BETAS: &str = "compact-2026-01-12,server-side-fallback-2026-07-01";
 /// [`BETAS`] and context editing, which clears old tool results.
 const BETAS_CLEARING: &str = "compact-2026-01-12,server-side-fallback-2026-07-01,context-management-2025-06-27";
 /// Tools whose results are never cleared: what the user answered, the task
@@ -56,33 +53,29 @@ pub(crate) fn stream(
 ) -> Result<bool> {
     let first_party = client.first_party;
     let clearing = first_party && !CLEARING_REFUSED.load(Ordering::Relaxed);
-    let betas = |clearing: bool| first_party.then_some(if clearing { BETAS_CLEARING } else { BETAS });
-    let sent = match client.post_messages(&body(request, first_party, clearing), betas(clearing)) {
+    let betas = if clearing { BETAS_CLEARING } else { BETAS };
+    let sent = match client.post_messages(&body(request, first_party, clearing), betas) {
         // Clearing is a beta of its own: should Anthropic refuse it beside compaction, it goes.
         Err(Error::Api { status: 400, message, .. }) if clearing && refuses_clearing(&message) => {
             CLEARING_REFUSED.store(true, Ordering::Relaxed);
-            client.post_messages(&body(request, first_party, false), betas(false))
+            client.post_messages(&body(request, first_party, false), BETAS)
         }
         sent => sent,
     };
     let response = sent.map_err(overflow)?;
     let mut blocks = Blocks::default();
-    let done = read_events(response, cancel, on_event, |event, on_event| blocks.event(&event.data, on_event))?;
+    let done = read_events(response, cancel, |data| blocks.event(data, on_event))?;
     if done {
         on_event(StreamEvent::Completed(blocks.completion()));
     }
     Ok(done)
 }
 
-/// Claude's models, from `GET /v1/models`. Efforts are offered only for those
-/// that think adaptively, the one way [`body`] asks for thinking.
-pub(crate) fn models(response: ureq::http::Response<ureq::Body>) -> Result<Vec<Model>> {
-    #[derive(Deserialize)]
-    struct Body {
-        data: Vec<Value>,
-    }
-    let body: Body = crate::client::read_json(response)?;
-    let models = body.data.iter().filter_map(|entry| {
+/// Claude's models, from the `entries` of `GET /v1/models`. Efforts are
+/// offered only for those that think adaptively, the one way [`body`] asks
+/// for thinking.
+pub(crate) fn models(entries: &[Value]) -> Vec<Model> {
+    let models = entries.iter().filter_map(|entry| {
         let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let supported = |path: &str| entry.pointer(path).and_then(Value::as_bool) == Some(true);
         let reasoning_levels = if supported("/capabilities/thinking/types/adaptive/supported") {
@@ -110,7 +103,7 @@ pub(crate) fn models(response: ureq::http::Response<ureq::Body>) -> Result<Vec<M
         };
         (!model.id.is_empty()).then_some(model)
     });
-    Ok(models.collect())
+    models.collect()
 }
 
 /// USD per million input, output and cache-read tokens of the Claude model
@@ -221,11 +214,15 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
     let messages: Vec<Value> =
         turns.into_iter().map(|(role, content)| json!({ "role": role, "content": content })).collect();
     let mut body = json!({ "model": request.model, "max_tokens": MAX_TOKENS, "messages": messages, "stream": true });
-    if let Some(text) = request.instructions.filter(|text| !text.trim().is_empty()) {
-        body["system"] = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]);
+    if !request.instructions.trim().is_empty() {
+        body["system"] =
+            json!([{ "type": "text", "text": request.instructions, "cache_control": { "type": "ephemeral" } }]);
     }
-    // Eager: a long tool input (a file's contents) shows as it is written,
-    // not when its call is done. The caller checks the JSON it adds up to.
+    // Eager: a long tool input (a file's contents) arrives as it is written
+    // instead of after a silence as long as the writing takes. Nothing shows
+    // it meanwhile: it is only added up. Anthropic does not check input asked
+    // for this way, so the engine does: a call runs only when its JSON is an
+    // object, and never from a reply that was cut off.
     let mut tools: Vec<Value> = request
         .tools
         .iter()
@@ -237,11 +234,6 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
     }
     if !tools.is_empty() {
         body["tools"] = tools.into();
-        // Current Claude models refuse to be made to call a tool, and so does
-        // any model while it thinks: the prompt asks for the tools instead.
-        if let Some(choice) = request.tool_choice {
-            body["tool_choice"] = json!({ "type": if choice == ToolChoice::None { "none" } else { "auto" } });
-        }
     }
     if let Some(effort) = request.reasoning.filter(|effort| EFFORTS.contains(effort)) {
         body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
@@ -311,7 +303,6 @@ impl Blocks {
                 }
             }
             "message_stop" => return Ok(true),
-            "ping" => on_event(StreamEvent::Ping),
             "error" => {
                 let code = match value.pointer("/error/type").and_then(Value::as_str).unwrap_or_default() {
                     "" => None,
@@ -332,7 +323,6 @@ impl Blocks {
                 }
                 if block["type"] == "tool_use" && self.calls.len() < MAX_CALLS && self.call(index).is_none() {
                     let field = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-                    on_event(StreamEvent::ToolCallStarted { index, name: field("name") });
                     let call = ToolCall { call_id: field("id"), name: field("name"), arguments: String::new() };
                     self.calls.push((index, call));
                 }
@@ -351,7 +341,6 @@ impl Blocks {
                             && let Some(call) = self.call(index)
                         {
                             call.arguments.push_str(&json);
-                            on_event(StreamEvent::ToolCallDelta { index, delta: json });
                         }
                     }
                     _ => {}
@@ -447,7 +436,7 @@ impl Blocks {
         };
         let content = std::mem::take(&mut self.content).into_iter().map(|(_, block, _)| block).collect();
         let paused = self.stop.as_deref() == Some("pause_turn");
-        Completion { usage, reasoning: String::new(), tool_calls, incomplete, content, paused }
+        Completion { usage, tool_calls, incomplete, content, paused }
     }
 }
 
@@ -480,11 +469,10 @@ mod tests {
         let tools = [ToolSpec { name: "speak", description: "d", parameters: &schema }];
         let request = ResponseRequest {
             model: "m",
-            instructions: Some("rules"),
+            instructions: "rules",
             reasoning: Some("high"),
             input: &input,
             tools: &tools,
-            tool_choice: Some(ToolChoice::Function("speak")),
             web: false,
             cache_key: None,
         };
@@ -502,15 +490,13 @@ mod tests {
         assert_eq!((answers[0].get("is_error"), &answers[1]["is_error"]), (None, &json!(true)));
         assert!(body.get("context_management").is_none(), "betas only go to Anthropic itself");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(body["tool_choice"], json!({ "type": "auto" }), "never forced");
         assert_eq!(body["tools"][0]["input_schema"], schema);
         assert_eq!(body["output_config"]["effort"], "high");
         assert_eq!(body["thinking"]["display"], "summarized");
 
-        let plain =
-            ResponseRequest { reasoning: Some("none"), tools: &[], tool_choice: Some(ToolChoice::None), ..request };
+        let plain = ResponseRequest { reasoning: Some("none"), tools: &[], ..request };
         let plain = super::body(&plain, false, false);
-        assert!(plain.get("thinking").is_none() && plain.get("tool_choice").is_none(), "not Claude's");
+        assert!(plain.get("thinking").is_none(), "not Claude's");
 
         // A reply replayed as it arrived is its own turn, and Anthropic gets the betas.
         let thinking = json!({ "type": "thinking", "thinking": "Hm.", "signature": "sig" });
@@ -568,10 +554,7 @@ mod tests {
         feed(r#"{"type":"ping"}"#);
         feed(r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":4}}"#);
         assert!(feed(r#"{"type":"message_stop"}"#));
-        assert_eq!(events[..2], [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
-        assert_eq!(events[2], StreamEvent::ToolCallStarted { index: 2, name: "speak".into() });
-        assert_eq!(events[4], StreamEvent::ToolCallDelta { index: 2, delta: ":1}".into() });
-        assert_eq!(events[6], StreamEvent::Ping);
+        assert_eq!(events, [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
 
         let done = blocks.completion();
         assert_eq!(done.usage, Usage { input_tokens: 10, output_tokens: 4, cached_tokens: 5, cache_write_tokens: 2 });

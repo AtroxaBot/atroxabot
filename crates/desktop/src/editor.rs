@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use crate::font::{is_emoji_joiner, is_regional_indicator};
+
 /// An editable string with a caret and an optional selection.
 #[derive(Debug, Clone, Default)]
 pub struct Editor {
@@ -20,6 +22,13 @@ pub struct Editor {
     filter: Option<fn(char) -> bool>,
 }
 
+/// What a secret (an API key, an answer nobody should read over a shoulder) shows as instead of `text`:
+/// a star per byte, so the caret and the mouse land where they would in the text itself.
+#[must_use]
+pub fn stars(text: &str) -> String {
+    "*".repeat(text.len())
+}
+
 impl Editor {
     /// An editor limited to `max_chars` chars that pass `filter`.
     #[must_use]
@@ -28,8 +37,7 @@ impl Editor {
     }
 
     /// Whether typing `c` would insert it.
-    #[must_use]
-    pub fn accepts(&self, c: char) -> bool {
+    fn accepts(&self, c: char) -> bool {
         self.filter.map_or(c == '\n' || c == '\t' || !c.is_control(), |f| f(c))
     }
 
@@ -141,14 +149,23 @@ impl Editor {
     /// Places the caret at `byte` (snapped to a char boundary), extending the
     /// selection when `select` is set.
     pub fn set_cursor(&mut self, byte: usize, select: bool) {
-        let mut byte = byte.min(self.text.len());
-        while !self.text.is_char_boundary(byte) {
-            byte -= 1;
-        }
-        self.cursor = byte;
+        self.cursor = self.text.floor_char_boundary(byte);
         if !select {
-            self.anchor = byte;
+            self.anchor = self.cursor;
         }
+    }
+
+    /// A copy that holds [`stars`] in the text's place, with the caret and the selection where they are:
+    /// what a field that hides its text draws.
+    #[must_use]
+    pub fn masked(&self) -> Self {
+        Self { text: stars(&self.text), ..self.clone() }
+    }
+
+    /// Takes the caret and the selection of `shown`, the [`Editor::masked`] copy the mouse was let at.
+    pub fn follow(&mut self, shown: &Self) {
+        self.set_cursor(shown.anchor, false);
+        self.set_cursor(shown.cursor, true);
     }
 
     fn delete_selection(&mut self) {
@@ -219,14 +236,13 @@ fn cluster_end(text: &str, i: usize) -> usize {
     let Some((_, first)) = chars.next() else {
         return i;
     };
-    let regional = |c: char| matches!(c as u32, 0x1F1E6..=0x1F1FF);
     let mut end = i + first.len_utf8();
     let mut prev = first;
     while let Some(&(j, c)) = chars.peek() {
-        let joins = crate::font::is_emoji_joiner(c)
+        let joins = is_emoji_joiner(c)
             || is_combining(c)
             || prev == '\u{200D}'
-            || (regional(prev) && regional(c) && j == i + first.len_utf8());
+            || (is_regional_indicator(prev) && is_regional_indicator(c) && j == i + first.len_utf8());
         if !joins {
             break;
         }
@@ -294,6 +310,22 @@ mod tests {
         assert_eq!(e.selected_text(), "one");
         assert_eq!(e.take(), "one two\n3");
         assert_eq!(e.cursor(), 0);
+    }
+
+    #[test]
+    fn a_secret_shows_as_stars_with_the_caret_where_it_is() {
+        let mut e = Editor::default();
+        e.insert("pä55 word");
+        e.left(true, true);
+        let mut shown = e.masked();
+        assert_eq!(shown.text(), "**********", "a star per byte, and nothing of the text");
+        assert_eq!((shown.cursor(), shown.selection()), (e.cursor(), e.selection()));
+        // Where the mouse put the caret among the stars is where it goes in the text, never inside a character.
+        shown.set_cursor(2, false);
+        shown.set_cursor(7, true);
+        e.follow(&shown);
+        assert_eq!((e.selected_text(), e.cursor()), ("ä55 w", 7));
+        assert_eq!(e.text(), "pä55 word", "the text itself is as typed");
     }
 
     #[test]

@@ -16,7 +16,8 @@
 //! [`Event::SignInRequired`]; signing in is the binary's own command, started by the caller in a terminal the
 //! user sees.
 //!
-//! Blocking I/O and std threads only; the single dependency is `serde_json`.
+//! Blocking I/O and std threads only; the dependencies are `serde_json` and `atroxabot-cli` (what the
+//! transports of the installed CLIs share).
 
 mod machine;
 mod parse;
@@ -27,7 +28,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use process::{cli_version, command, find_binary, parse_version, run, under};
+pub use atroxabot_cli::under;
+pub use process::{cli_version, find_binary, run};
 pub use serde_json::Value;
 pub use session::{Session, info};
 
@@ -147,8 +149,6 @@ pub enum Decision {
     AcceptForSession,
     /// Do not; the agent carries on and may try something else.
     Decline,
-    /// Do not, and leave the question unanswered, as stopping the turn does.
-    Cancel,
 }
 
 /// What an agent offers for an account, from [`info`].
@@ -239,8 +239,6 @@ pub enum Event {
     UserMessage {
         /// The `client_id` it was sent with ([`Session::send`]).
         client_id: Option<String>,
-        /// Its text.
-        text: String,
     },
     /// Streamed text of the reply.
     TextDelta {
@@ -299,8 +297,6 @@ pub enum Event {
         /// The tokens the turn took, where the binary says.
         usage: Option<TokenUsage>,
     },
-    /// A line the binary wrote to its standard error.
-    Stderr(String),
     /// The process ended; nothing follows.
     Closed {
         /// The exit code; `None` when a signal ended the process.
@@ -338,8 +334,8 @@ pub struct Tool {
     pub exit_code: Option<i64>,
     /// The changes to files it makes.
     pub diffs: Vec<Diff>,
-    /// The files it touches, each with a line where the binary says.
-    pub locations: Vec<(String, Option<u64>)>,
+    /// The files it touches.
+    pub locations: Vec<String>,
     /// The tool's input, as the binary gave it; `null` when it did not.
     pub input: Value,
     /// Whether it is a tool of an MCP server.
@@ -439,8 +435,6 @@ pub struct TokenUsage {
     pub cache_write_input: u64,
     /// Output tokens, thinking included.
     pub output: u64,
-    /// Output tokens spent on thinking.
-    pub reasoning_output: u64,
 }
 
 /// How a turn ended.
@@ -510,6 +504,21 @@ pub enum Error {
     Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
+}
+
+impl Error {
+    /// This crate's error for one of what it shares with the other transports (`atroxabot-cli`).
+    pub(crate) fn from_cli(error: atroxabot_cli::Error) -> Self {
+        match error {
+            atroxabot_cli::Error::BatchScript(path) => Self::BatchScript(path),
+            atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
+            atroxabot_cli::Error::Io(error) => Self::Io(error),
+            atroxabot_cli::Error::Closed => Self::Closed,
+            atroxabot_cli::Error::Timeout(limit) => {
+                Self::Version(format!("no answer within {} seconds", limit.as_secs()))
+            }
+        }
+    }
 }
 
 impl fmt::Display for Error {

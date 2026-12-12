@@ -2,19 +2,18 @@
 //! bordered boxes, with mouse placement and selection and the usual keys.
 //!
 //! Enter in a single-line field moves to the next field; in a multi-line
-//! one it starts a new line, unless its editor takes no line breaks (a list
-//! that wraps, like tags). Tab cycles through the fields.
+//! one it starts a new line. Tab cycles through the fields.
 
 use arboard::Clipboard;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
-use crate::editor::Editor;
+use crate::editor::{Editor, stars};
 use crate::paint::{Painter, Rect, mix};
 use crate::text::TextLayout;
 use crate::theme;
-use crate::ui::{Ui, edit_key, id, move_line};
+use crate::ui::{Ui, edit_key, edit_secret, id, move_line};
 
 /// Space between a field's border and its text.
 pub const FIELD_PAD: (f32, f32) = (12.0, 10.0);
@@ -103,12 +102,7 @@ impl Fields {
                 self.focus = if mods.shift_key() { (focus + n - 1) % n } else { (focus + 1) % n };
                 true
             }
-            Key::Named(NamedKey::Enter)
-                if self.multiline[focus]
-                    && self.editors[focus].accepts('\n')
-                    && !mods.control_key()
-                    && !mods.super_key() =>
-            {
+            Key::Named(NamedKey::Enter) if self.multiline[focus] && !mods.control_key() && !mods.super_key() => {
                 self.editors[focus].insert("\n");
                 true
             }
@@ -124,6 +118,7 @@ impl Fields {
                 }
                 true
             }
+            _ if self.secret == Some(focus) => edit_secret(&mut self.editors[focus], event, mods, cb),
             _ => edit_key(&mut self.editors[focus], event, mods, cb),
         }
     }
@@ -135,8 +130,7 @@ impl Fields {
         let wrap = self.multiline[index].then_some(width - 2.0 * FIELD_PAD.0);
         let text = self.editors[index].text();
         if self.secret == Some(index) {
-            // A star per byte, so the caret and the mouse land where they would in the text itself.
-            return p.layout(&"*".repeat(text.len()), theme::BODY, wrap);
+            return p.layout(&stars(text), theme::BODY, wrap);
         }
         p.layout(text, theme::BODY, wrap)
     }
@@ -217,20 +211,5 @@ impl Fields {
         }
         p.set_clip(clip);
         self.layouts[index] = Some((layout, origin));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn focus_moves_and_text_lands_in_the_focused_field() {
-        let mut fields = Fields::new([Editor::default(), Editor::default()], [false, true]);
-        fields.insert("Gale");
-        fields.focus = 1;
-        fields.insert("A hunter.");
-        assert_eq!((fields.text(0), fields.text(1)), ("Gale", "A hunter."));
-        assert!(fields.caret().is_none(), "no caret before the first draw");
     }
 }

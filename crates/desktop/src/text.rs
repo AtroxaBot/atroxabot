@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use crate::atlas::{NO_SHELF, Shelves};
 pub use crate::font::{FontId, Fonts};
-use crate::font::{Layer, is_cjk, is_emoji_joiner, is_invisible};
+use crate::font::{Layer, is_cjk, is_emoji_joiner, is_invisible, is_regional_indicator};
 use crate::raster::Bitmap;
 
 /// Side length of the square R8 glyph atlas texture. 2048 is the largest
@@ -151,10 +151,6 @@ pub struct Decoration {
     pub run: Run,
 }
 
-fn is_regional_indicator(c: char) -> bool {
-    matches!(c as u32, 0x1F1E6..=0x1F1FF)
-}
-
 /// Mutable state of a layout pass.
 struct Builder<'a> {
     fonts: &'a Fonts,
@@ -245,9 +241,7 @@ impl TextLayout {
         let px = base.size * scale;
         let cap = primary.cap_height() / primary.units_per_em() * px;
         let line_height = (base.size * base.line_height * scale).round();
-        // Capitals sit in the middle of the line. Centring the ascender and
-        // descender instead sets a serif low (Literata's ascender is far
-        // taller); for Inter both put the baseline in the same place.
+        // Capitals sit in the middle of the line.
         let baseline = f32::midpoint(line_height, cap).round();
 
         let mut runs = Vec::with_capacity(spans.len() + 1);
@@ -727,13 +721,7 @@ mod tests {
     fn capitals_sit_in_the_middle_of_their_line() {
         let fonts = Fonts::load();
         let mut atlas = GlyphAtlas::default();
-        let styles = [
-            crate::theme::BODY,
-            crate::theme::LABEL,
-            crate::theme::TITLE,
-            Style { font: FontId::SERIF_BOLD, ..Style::semibold(100.0) },
-        ];
-        for style in styles {
+        for style in [crate::theme::BODY, crate::theme::LABEL, crate::theme::TITLE] {
             // `H` has flat tops and feet: its ink spans exactly the capitals.
             let line = TextLayout::new(&fonts, "H", style, None, 1.0);
             let mut ink = (f32::MAX, f32::MIN);

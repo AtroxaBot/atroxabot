@@ -16,9 +16,9 @@ use ureq::http::Response;
 use crate::error::{Error, Result};
 
 /// Longest a response body may take to arrive, streams included.
-const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const BODY_TIMEOUT: Duration = Duration::from_mins(30);
 /// Longest wait a `Retry-After` header is trusted with.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+const MAX_RETRY_AFTER: Duration = Duration::from_mins(10);
 /// Anthropic's API root, whichever way its address was entered.
 const ANTHROPIC: &str = "https://api.anthropic.com/v1";
 /// The `anthropic-version` requests are made against.
@@ -100,7 +100,7 @@ impl Model {
     pub fn cost(&self, usage: crate::Usage) -> f64 {
         let cached = usage.cached_tokens;
         let written = usage.cache_write_tokens;
-        let uncached = usage.input_tokens.saturating_sub(cached + written);
+        let uncached = usage.input_tokens.saturating_sub(cached.saturating_add(written));
         (uncached as f64 * self.input_cost_per_million
             + cached as f64 * self.cache_read_cost_per_million.unwrap_or(self.input_cost_per_million)
             + written as f64 * self.cache_write_cost_per_million.unwrap_or(self.input_cost_per_million)
@@ -122,9 +122,8 @@ impl Client {
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(120)))
-            // Streams may legitimately idle while a model thinks, and the
-            // caller gives up on silent ones by itself. This only bounds how
-            // long a dead connection can keep its worker thread blocked.
+            // Streams may legitimately idle while a model thinks. This only bounds
+            // how long a dead connection can keep the thread that reads it blocked.
             .timeout_recv_body(Some(BODY_TIMEOUT))
             .user_agent(concat!("atroxabot/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -167,10 +166,6 @@ impl Client {
     /// # Errors
     /// Network failure or a non-success response.
     pub fn models(&self) -> Result<Vec<Model>> {
-        #[derive(Deserialize)]
-        struct Body {
-            data: Vec<Value>,
-        }
         // ponytail: Cloudflare lists no models (`GET /ai/v1/models` is a 405),
         // so their names are typed; read its list once cloudflare/ai#549 adds one.
         if self.cloudflare {
@@ -179,11 +174,10 @@ impl Client {
         if self.anthropic {
             let request = self.agent.get(format!("{}/models?limit=1000", self.base));
             let response = self.authorize(request.header("anthropic-version", ANTHROPIC_VERSION)).call()?;
-            return crate::messages::models(response);
+            return Ok(crate::messages::models(&listing(response)?));
         }
         let response = self.authorize(self.agent.get(format!("{}/models", self.base))).call()?;
-        let body: Body = read_json(response)?;
-        Ok(body.data.iter().filter_map(listed_model).collect())
+        Ok(listing(response)?.iter().filter_map(listed_model).collect())
     }
 
     /// Whether replies from `model` use Messages: every model on Anthropic
@@ -211,22 +205,19 @@ impl Client {
     /// after checking the status. Used by streaming calls that consume the
     /// body incrementally.
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Response<ureq::Body>> {
-        if path == "/messages" {
-            return self.post_messages(body, self.first_party.then_some(crate::messages::BETAS));
-        }
         let request = self.agent.post(format!("{}{path}", self.base)).content_type("application/json");
         check_status(self.authorize(request).send(&serde_json::to_vec(body)?[..])?)
     }
 
     /// POSTs `body` to `/messages`, with Anthropic's version and the
     /// `betas` the request opts into (only Anthropic itself takes any).
-    pub(crate) fn post_messages(&self, body: &Value, betas: Option<&str>) -> Result<Response<ureq::Body>> {
+    pub(crate) fn post_messages(&self, body: &Value, betas: &str) -> Result<Response<ureq::Body>> {
         let mut request = self
             .agent
             .post(format!("{}/messages", self.base))
             .content_type("application/json")
             .header("anthropic-version", ANTHROPIC_VERSION);
-        if let Some(betas) = betas.filter(|_| self.first_party) {
+        if self.first_party {
             request = request.header("anthropic-beta", betas);
         }
         check_status(self.authorize(request).send(&serde_json::to_vec(body)?[..])?)
@@ -247,13 +238,6 @@ impl Client {
     }
 }
 
-impl Default for Client {
-    /// A client with no provider yet: every request fails.
-    fn default() -> Self {
-        Self::new("", None)
-    }
-}
-
 /// A model as an OpenAI-compatible `/models` lists it; `None` for an entry
 /// that is no model. What it takes in is OpenRouter's
 /// `architecture.input_modalities` when it does not say so itself: a model
@@ -268,11 +252,15 @@ fn listed_model(entry: &Value) -> Option<Model> {
     Some(model)
 }
 
-/// Decodes a JSON body after checking the status code.
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(response: Response<ureq::Body>) -> Result<T> {
+/// The entries (`data`) of a `/models` answer, after checking the status code.
+fn listing(response: Response<ureq::Body>) -> Result<Vec<Value>> {
+    #[derive(Deserialize)]
+    struct Body {
+        data: Vec<Value>,
+    }
     let mut response = check_status(response)?;
     let text = response.body_mut().read_to_string()?;
-    Ok(serde_json::from_str(&text)?)
+    Ok(serde_json::from_str::<Body>(&text)?.data)
 }
 
 /// Turns non-2xx responses into [`Error::Api`], extracting the server's
@@ -338,6 +326,14 @@ mod tests {
             Usage { input_tokens: 1_000_000, output_tokens: 0, cached_tokens: 600_000, cache_write_tokens: 100_000 };
         assert!((cached.cost(usage) - (0.6 + 0.12 + 0.25)).abs() < 1e-9);
         assert_eq!(cached.context_window, 1_000_000);
+    }
+
+    #[test]
+    fn counts_no_provider_could_mean_are_priced_without_overflow() {
+        let json = r#"{"id":"m","input_cost_per_million":2,"output_cost_per_million":10}"#;
+        let model: Model = serde_json::from_str(json).unwrap();
+        let usage = Usage { input_tokens: 10, output_tokens: 0, cached_tokens: u64::MAX, cache_write_tokens: 5 };
+        assert!(model.cost(usage).is_finite());
     }
 
     #[test]

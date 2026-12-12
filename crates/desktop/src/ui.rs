@@ -259,7 +259,7 @@ pub mod icon {
     pub const TRASH: char = '\u{e18e}';
     /// Two sheets: copy.
     pub const COPY: char = '\u{e09e}';
-    /// A globe: worlds.
+    /// A globe: the web.
     pub const GLOBE: char = '\u{e0e8}';
     /// A plus: new.
     pub const PLUS: char = '\u{e13d}';
@@ -281,7 +281,7 @@ pub mod icon {
     pub const REFRESH: char = '\u{e145}';
     /// A chain link: an address.
     pub const LINK: char = '\u{e102}';
-    /// A clock run back: memory.
+    /// A clock run back.
     pub const HISTORY: char = '\u{e1f5}';
     /// A handset: start a call.
     pub const PHONE: char = '\u{e133}';
@@ -414,9 +414,12 @@ fn clipboard(slot: &mut Option<Clipboard>) -> Option<&mut Clipboard> {
     slot.as_mut()
 }
 
-/// Copies `text` to the system clipboard, ignoring failures.
+/// Copies `text` to the system clipboard, ignoring failures. Nothing to copy (Ctrl+C in a field with
+/// nothing selected) leaves the clipboard what it holds.
 pub fn copy(slot: &mut Option<Clipboard>, text: &str) {
-    if let Some(cb) = clipboard(slot) {
+    if !text.is_empty()
+        && let Some(cb) = clipboard(slot)
+    {
         let _ = cb.set_text(text);
     }
 }
@@ -476,11 +479,34 @@ pub fn edit_key(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, cb:
     true
 }
 
+/// Whether `key` takes text out of a field: a copy or a cut.
+fn takes_text(key: &Key, primary: bool) -> bool {
+    primary && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("c") || c.eq_ignore_ascii_case("x"))
+}
+
+/// [`edit_key`] for a field that hides its text (an API key, a secret answer): it is typed and pasted,
+/// never copied or cut, which would hand what the stars hide to whatever reads the clipboard.
+pub fn edit_secret(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, cb: &mut Option<Clipboard>) -> bool {
+    let primary = if cfg!(target_os = "macos") { mods.super_key() } else { mods.control_key() };
+    takes_text(&event.logical_key, primary) || edit_key(editor, event, mods, cb)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Rect, TIP_DELAY, Tip, Ui, icon};
+    use winit::keyboard::{Key, NamedKey};
+
+    use super::{Rect, TIP_DELAY, Tip, Ui, icon, takes_text};
     use crate::text::{FontId, Fonts, TextLayout};
     use crate::theme;
+
+    #[test]
+    fn a_copy_and_a_cut_take_text_and_nothing_else_does() {
+        let typed = |text: &str| Key::Character(text.into());
+        assert!(takes_text(&typed("c"), true) && takes_text(&typed("X"), true));
+        // Pasting and selecting put nothing on the clipboard; without the modifier the letter is typed.
+        assert!(!takes_text(&typed("v"), true) && !takes_text(&typed("a"), true));
+        assert!(!takes_text(&typed("c"), false) && !takes_text(&Key::Named(NamedKey::Copy), false));
+    }
 
     #[test]
     fn a_tooltip_shows_once_the_mouse_has_rested() {
@@ -555,6 +581,10 @@ mod tests {
             icon::PANEL,
             icon::CHART,
             icon::BRANCH,
+            icon::PULL,
+            icon::PULL_DRAFT,
+            icon::PULL_CLOSED,
+            icon::MERGE,
             icon::ROUTE,
             icon::HEXAGON,
             icon::FLAME,
