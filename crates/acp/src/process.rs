@@ -1,12 +1,10 @@
-//! Starting an agent's binary: finding it, refusing what Windows would run through `cmd.exe`, asking its
-//! version, and the temporary folder of each process.
+//! Starting an agent's binary: finding it, asking its version, and the temporary folder of each process.
 
 use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -128,14 +126,6 @@ pub fn run(path: &Path, args: &[&str], env: &[(String, String)], timeout: Durati
     atroxabot_cli::run(path, args, env, timeout, 64 * 1024).map_err(Error::from_cli)
 }
 
-/// A `Command` for the binary at `path`, run directly and without a console window.
-///
-/// # Errors
-/// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows.
-pub fn command(path: &Path) -> Result<Command, Error> {
-    atroxabot_cli::command(path).map_err(Error::from_cli)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU32;
@@ -218,10 +208,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn batch_scripts_are_refused_on_windows() {
-        let wait = Duration::from_secs(1);
-        assert!(matches!(command(Path::new("C:\\bin\\agy.cmd")), Err(Error::BatchScript(_))));
-        assert!(matches!(cli_version(Path::new("agy.bat"), wait), Err(Error::BatchScript(_))));
-        assert!(command(Path::new("C:\\bin\\agy.exe")).is_ok());
+        assert!(matches!(cli_version(Path::new("agy.bat"), Duration::from_secs(1)), Err(Error::BatchScript(_))));
     }
 
     #[test]

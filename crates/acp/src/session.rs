@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::machine::{Command, Machine, Message, Output, Part, initialize_params, not_signed_in, request_line};
 use crate::parse::{self, Incoming, Refusal, Settings, field, opt_text};
-use crate::process::{command, reclaim, run_dir, temp_env};
+use crate::process::{reclaim, run_dir, temp_env};
 use crate::{Decision, Dialect, Effort, Error, Event, Info, Input, Options, SlashCommand};
 
 /// Longest line accepted from the binary; a longer one is dropped and reported.
@@ -75,7 +75,7 @@ fn launch(options: &Options, stderr: Stdio) -> Result<Launched, Error> {
     if options.program.as_os_str().is_empty() {
         return Err(Error::NotFound);
     }
-    let mut command = command(&options.program)?;
+    let mut command = atroxabot_cli::command(&options.program).map_err(Error::from_cli)?;
     command.args(&options.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     // The environment is inherited as it is: the binary signs in from what it finds there and in its own
     // folder, which is none of this crate's business.

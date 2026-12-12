@@ -29,7 +29,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use atroxabot_cli::under;
-pub use process::{cli_version, command, find_binary, run};
+pub use process::{cli_version, find_binary, run};
 pub use serde_json::Value;
 pub use session::{Session, info};
 
