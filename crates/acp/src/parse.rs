@@ -13,7 +13,7 @@ const SIGN_IN_LINK: &str = "Open the following link to authenticate the ACP serv
 /// What the binary answers a sign-in with when it has none and no browser to ask in.
 const NO_BROWSER: &str = "No browser is available here";
 /// The protocol's code for "sign in first".
-const AUTH_REQUIRED: i64 = -32000;
+pub(crate) const AUTH_REQUIRED: i64 = -32000;
 /// JSON-RPC's code for a failure inside the receiver.
 const INTERNAL_ERROR: i64 = -32603;
 /// The most of a tool's output that is kept, in bytes: its end.

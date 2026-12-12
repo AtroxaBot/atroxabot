@@ -14,7 +14,7 @@ use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap,
 use serde_json::{Value, json};
 
 use crate::machine::{Command, Machine, Message, Output, Part, initialize_params, not_signed_in, request_line};
-use crate::parse::{self, Incoming, Refusal, Settings, field, opt_text};
+use crate::parse::{self, AUTH_REQUIRED, Incoming, Refusal, Settings, field, opt_text};
 use crate::process::{reclaim, run_dir, temp_env};
 use crate::{Decision, Dialect, Effort, Error, Event, Info, Input, Options, SlashCommand};
 
@@ -619,7 +619,9 @@ impl Probe {
                 }
                 Ok(Heard::Answer(..)) => {}
                 Ok(Heard::Commands(commands)) => self.commands = commands,
-                Ok(Heard::SignInLink) => return Err(Refusal { code: -32000, message: not_signed_in(self.dialect) }),
+                Ok(Heard::SignInLink) => {
+                    return Err(Refusal { code: AUTH_REQUIRED, message: not_signed_in(self.dialect) });
+                }
                 Err(RecvTimeoutError::Timeout) => return Err(silent("it did not answer in time")),
                 Err(RecvTimeoutError::Disconnected) => return Err(silent("it stopped before answering")),
             }
