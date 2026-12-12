@@ -1,6 +1,7 @@
 # CLAUDE.md
 
 AtroxaBot is a native desktop app for agents the user chats with and calls. It is a Cargo workspace:
+`crates/cli` (what the transports of the installed CLIs share: starting a binary, its pipes and its end),
 `crates/claude-agent` (the Rust port of the Claude Agent SDK's transport), `crates/codex` (the transport
 for the installed Codex CLI's app server), `crates/acp` (the Agent Client Protocol, in the dialect of each
 agent that speaks it), `crates/antigravity` (the installed Antigravity CLI's `agy acp`, on `crates/acp`),
