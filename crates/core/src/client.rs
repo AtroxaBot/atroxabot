@@ -100,7 +100,7 @@ impl Model {
     pub fn cost(&self, usage: crate::Usage) -> f64 {
         let cached = usage.cached_tokens;
         let written = usage.cache_write_tokens;
-        let uncached = usage.input_tokens.saturating_sub(cached + written);
+        let uncached = usage.input_tokens.saturating_sub(cached.saturating_add(written));
         (uncached as f64 * self.input_cost_per_million
             + cached as f64 * self.cache_read_cost_per_million.unwrap_or(self.input_cost_per_million)
             + written as f64 * self.cache_write_cost_per_million.unwrap_or(self.input_cost_per_million)
@@ -326,6 +326,14 @@ mod tests {
             Usage { input_tokens: 1_000_000, output_tokens: 0, cached_tokens: 600_000, cache_write_tokens: 100_000 };
         assert!((cached.cost(usage) - (0.6 + 0.12 + 0.25)).abs() < 1e-9);
         assert_eq!(cached.context_window, 1_000_000);
+    }
+
+    #[test]
+    fn counts_no_provider_could_mean_are_priced_without_overflow() {
+        let json = r#"{"id":"m","input_cost_per_million":2,"output_cost_per_million":10}"#;
+        let model: Model = serde_json::from_str(json).unwrap();
+        let usage = Usage { input_tokens: 10, output_tokens: 0, cached_tokens: u64::MAX, cache_write_tokens: 5 };
+        assert!(model.cost(usage).is_finite());
     }
 
     #[test]
