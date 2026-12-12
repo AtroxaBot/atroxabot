@@ -586,6 +586,10 @@ mod tests {
         Entry::from(Reply { blocks, model: model.into(), usage, cost, at, ..Reply::default() })
     }
 
+    fn usage(input: u64, output: u64, cached: u64) -> Usage {
+        Usage { input_tokens: input, output_tokens: output, cached_tokens: cached, cache_write_tokens: 0 }
+    }
+
     fn user() -> Entry {
         Entry::User { text: "hi".into(), note: String::new(), files: Vec::new() }
     }
@@ -610,12 +614,6 @@ mod tests {
 
     #[test]
     fn sessions_are_tallied_by_day_model_agent_and_tool() {
-        let usage = |input, output, cached| Usage {
-            input_tokens: input,
-            output_tokens: output,
-            cached_tokens: cached,
-            cache_write_tokens: 0,
-        };
         let mut a = Session::new("scout");
         a.entries = vec![
             user(),
@@ -663,12 +661,6 @@ mod tests {
 
     #[test]
     fn a_turn_counts_every_request_made_for_it() {
-        let usage = |input, output, cached| Usage {
-            input_tokens: input,
-            output_tokens: output,
-            cached_tokens: cached,
-            cache_write_tokens: 0,
-        };
         // A turn of an account: twenty steps on a conversation of 400,000 tokens, and a subagent of
         // another model. The reply itself says how full the context is; the turn used far more.
         let spent = vec![

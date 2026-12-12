@@ -1707,6 +1707,16 @@ mod tests {
         }
     }
 
+    /// A session of three turns, saved in `store` after each: the first two are in its log.
+    fn three_turns(store: &mut SessionStore) -> Session {
+        let mut session = Session::new("scout");
+        for prompt in ["one", "two", "three"] {
+            turn(&mut session, prompt, 100);
+            store.save(&session).unwrap();
+        }
+        session
+    }
+
     /// The session as a store that never saw it reads it from `store`'s folder.
     fn read_back(store: &SessionStore, id: &str) -> Result<Session> {
         SessionStore::at(store.dir().to_path_buf()).load(id)
@@ -2015,11 +2025,7 @@ mod tests {
     #[test]
     fn a_crash_before_the_log_is_cut_back_leaves_the_session_as_it_was_saved() {
         let mut store = store("crash-cutting");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let mut session = three_turns(&mut store);
         let id = session.id.clone();
         let (old, (old_json, old_log)) = (session.clone(), files(&store, &id));
         assert_eq!(sealed(&store, &id), 4);
@@ -2091,11 +2097,7 @@ mod tests {
     #[test]
     fn a_hostile_log_is_an_unreadable_session_and_never_a_panic() {
         let mut store = store("hostile-log");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let session = three_turns(&mut store);
         let id = session.id.clone();
         let (good_json, good_log) = files(&store, &id);
         assert_eq!(sealed(&store, &id), 4);
@@ -2170,11 +2172,7 @@ mod tests {
     #[test]
     fn a_store_that_knows_nothing_of_a_log_writes_the_session_whole() {
         let mut store = store("knows-nothing");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let mut session = three_turns(&mut store);
         let id = session.id.clone();
         assert!(sealed(&store, &id) == 4 && !files(&store, &id).1.is_empty());
 
@@ -2204,11 +2202,7 @@ mod tests {
     #[test]
     fn what_a_read_found_is_not_taken_once_the_files_changed() {
         let mut writer = store("stale");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            writer.save(&session).unwrap();
-        }
+        let mut session = three_turns(&mut writer);
         let id = session.id.clone();
         // Read while a save was still waiting to be written: the files are not what was found.
         let (mut stale, kept) = SessionStore::at(writer.dir().to_path_buf()).load_kept(&id).unwrap();
@@ -2238,17 +2232,13 @@ mod tests {
     #[test]
     fn deleting_a_session_removes_its_log_too() {
         let mut store = store("delete-log");
-        let mut session = Session::new("scout");
-        for prompt in ["one", "two", "three"] {
-            turn(&mut session, prompt, 100);
-            store.save(&session).unwrap();
-        }
+        let session = three_turns(&mut store);
         let (json, log) = store.paths(&session.id).unwrap();
         assert!(json.exists() && log.exists());
         // Its log is no session of its own: it is listed and found once.
         assert_eq!(store.list().unwrap().0.len(), 1);
         assert_eq!(store.search("done with one", 10).unwrap().len(), 1, "what the log holds is searched");
-        assert_eq!(store.all(), [session.clone()]);
+        assert_eq!(store.all(), std::slice::from_ref(&session));
         store.delete(&session.id).unwrap();
         assert!(!json.exists() && !log.exists() && store.written.is_empty());
         assert!(store.list().unwrap().0.is_empty());
