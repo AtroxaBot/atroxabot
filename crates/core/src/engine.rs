@@ -1149,7 +1149,7 @@ impl ApiEngine {
             let input = history(&session.entries, Some((wire, &self.model)));
             let request = ResponseRequest {
                 model: &self.model,
-                instructions: Some(&self.system),
+                instructions: &self.system,
                 reasoning: self.effort.as_deref(),
                 input: &input,
                 tools: specs,
@@ -1385,7 +1385,7 @@ impl ApiEngine {
         emit(session, AgentEvent::Status("Summarising the conversation to make room…".to_owned()));
         let request = ResponseRequest {
             model: &self.model,
-            instructions: Some(&self.system),
+            instructions: &self.system,
             reasoning: None,
             input: &input,
             tools: &[],

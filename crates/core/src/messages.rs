@@ -65,7 +65,7 @@ pub(crate) fn stream(
     };
     let response = sent.map_err(overflow)?;
     let mut blocks = Blocks::default();
-    let done = read_events(response, cancel, on_event, |event, on_event| blocks.event(&event.data, on_event))?;
+    let done = read_events(response, cancel, |data| blocks.event(data, on_event))?;
     if done {
         on_event(StreamEvent::Completed(blocks.completion()));
     }
@@ -219,8 +219,9 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
     let messages: Vec<Value> =
         turns.into_iter().map(|(role, content)| json!({ "role": role, "content": content })).collect();
     let mut body = json!({ "model": request.model, "max_tokens": MAX_TOKENS, "messages": messages, "stream": true });
-    if let Some(text) = request.instructions.filter(|text| !text.trim().is_empty()) {
-        body["system"] = json!([{ "type": "text", "text": text, "cache_control": { "type": "ephemeral" } }]);
+    if !request.instructions.trim().is_empty() {
+        body["system"] =
+            json!([{ "type": "text", "text": request.instructions, "cache_control": { "type": "ephemeral" } }]);
     }
     // Eager: a long tool input (a file's contents) shows as it is written,
     // not when its call is done. The caller checks the JSON it adds up to.
@@ -470,7 +471,7 @@ mod tests {
         let tools = [ToolSpec { name: "speak", description: "d", parameters: &schema }];
         let request = ResponseRequest {
             model: "m",
-            instructions: Some("rules"),
+            instructions: "rules",
             reasoning: Some("high"),
             input: &input,
             tools: &tools,

@@ -31,7 +31,7 @@ pub(crate) fn stream(
 ) -> Result<bool> {
     let response = client.post("/responses", &body(request))?;
     let mut items = Items::default();
-    let done = read_events(response, cancel, on_event, |event, on_event| items.event(&event.data, on_event))?;
+    let done = read_events(response, cancel, |data| items.event(data, on_event))?;
     if done {
         on_event(StreamEvent::Completed(items.completion()));
     }
@@ -95,8 +95,8 @@ fn body(request: &ResponseRequest<'_>) -> Value {
         "store": false,
         "parallel_tool_calls": true,
     });
-    if let Some(text) = request.instructions.filter(|text| !text.trim().is_empty()) {
-        body["instructions"] = text.into();
+    if !request.instructions.trim().is_empty() {
+        body["instructions"] = request.instructions.into();
     }
     if !request.tools.is_empty() {
         let tools: Vec<Value> = request
@@ -306,7 +306,7 @@ mod tests {
         let tools = [ToolSpec { name: "read", description: "d", parameters: &schema }];
         let request = ResponseRequest {
             model: "gpt-5.6-sol",
-            instructions: Some("rules"),
+            instructions: "rules",
             reasoning: Some("high"),
             input: &input,
             tools: &tools,

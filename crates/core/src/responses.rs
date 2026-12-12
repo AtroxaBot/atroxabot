@@ -224,8 +224,8 @@ pub struct Completion {
 pub struct ResponseRequest<'a> {
     /// Model identifier.
     pub model: &'a str,
-    /// Optional system/developer instructions.
-    pub instructions: Option<&'a str>,
+    /// System/developer instructions.
+    pub instructions: &'a str,
     /// Reasoning effort (`none`, `low`, `medium`, `high`); `None` leaves it
     /// to the model.
     pub reasoning: Option<&'a str>,
@@ -267,15 +267,14 @@ impl Client {
     }
 }
 
-/// Reads `response` as server-sent events, handing each to `handle` until it
-/// returns `Ok(true)`: the response is complete. Returns `Ok(true)` when
-/// complete and `Ok(false)` when `cancel` was raised or the stream ended
-/// first; `cancel` is checked between lines.
+/// Reads `response` as server-sent events, handing the data of each to
+/// `handle` until it returns `Ok(true)`: the response is complete. Returns
+/// `Ok(true)` when complete and `Ok(false)` when `cancel` was raised or the
+/// stream ended first; `cancel` is checked between lines.
 pub(crate) fn read_events(
     response: ureq::http::Response<ureq::Body>,
     cancel: &AtomicBool,
-    on_event: &mut dyn FnMut(StreamEvent),
-    mut handle: impl FnMut(sse::Event, &mut dyn FnMut(StreamEvent)) -> Result<bool>,
+    mut handle: impl FnMut(&str) -> Result<bool>,
 ) -> Result<bool> {
     let mut reader = std::io::BufReader::new(response.into_body().into_reader());
     let mut decoder = sse::Decoder::default();
@@ -290,13 +289,13 @@ pub(crate) fn read_events(
             ended = true;
             String::new()
         });
-        let Some(event) = decoder.line(&line) else {
+        let Some(data) = decoder.line(&line) else {
             if decoder.pending() > MAX_EVENT {
                 return Err(too_large("event"));
             }
             continue;
         };
-        if handle(event, on_event)? {
+        if handle(&data)? {
             return Ok(true);
         }
     }

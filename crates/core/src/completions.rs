@@ -33,10 +33,9 @@ pub(crate) fn stream(
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<bool> {
-    let dialect = Dialect { openrouter: client.openrouter };
-    let response = client.post("/chat/completions", &body(request, dialect))?;
+    let response = client.post("/chat/completions", &body(request, client.openrouter))?;
     let mut chunks = Chunks::default();
-    let done = read_events(response, cancel, on_event, |event, on_event| chunks.data(&event.data, on_event))?;
+    let done = read_events(response, cancel, |data| chunks.data(data, on_event))?;
     // Some servers close the stream after the last chunk without `[DONE]`.
     if done || (chunks.finish.is_some() && !cancel.load(Ordering::Relaxed)) {
         on_event(StreamEvent::Completed(chunks.completion()));
@@ -45,19 +44,13 @@ pub(crate) fn stream(
     Ok(false)
 }
 
-/// What a provider takes beyond plain Chat Completions.
-#[derive(Debug, Clone, Copy, Default)]
-struct Dialect {
-    /// OpenRouter: `reasoning`, `cache_control` and `session_id`.
-    openrouter: bool,
-}
-
 /// The Chat Completions body for `request`: instructions become the system
 /// message, a reply's calls join its assistant message, and a reply kept as
-/// it arrived goes back as it was.
-fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
-    let mut messages: Vec<Value> =
-        request.instructions.map(|text| json!({ "role": "system", "content": text })).into_iter().collect();
+/// it arrived goes back as it was. `openrouter` adds what OpenRouter takes
+/// beyond plain Chat Completions: `reasoning`, `cache_control` and
+/// `session_id`.
+fn body(request: &ResponseRequest<'_>, openrouter: bool) -> Value {
+    let mut messages = vec![json!({ "role": "system", "content": request.instructions })];
     // A tool message holds text only: the pictures results show follow the
     // last of them, in a message of their own.
     let mut shown: Vec<Value> = Vec::new();
@@ -100,7 +93,7 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
                 if let Some(message) = kept.first().and_then(Value::as_object) {
                     let mut message = message.clone();
                     message.insert("role".to_owned(), "assistant".into());
-                    if !dialect.openrouter {
+                    if !openrouter {
                         message.remove("reasoning_details");
                     }
                     messages.push(Value::Object(message));
@@ -119,13 +112,13 @@ fn body(request: &ResponseRequest<'_>, dialect: Dialect) -> Value {
         body["tools"] = tools.into();
     }
     if let Some(effort) = request.reasoning {
-        if dialect.openrouter {
+        if openrouter {
             body["reasoning"] = json!({ "effort": effort });
         } else {
             body["reasoning_effort"] = effort.into();
         }
     }
-    if dialect.openrouter {
+    if openrouter {
         // Claude is only cached when asked; the breakpoint moves along with the conversation.
         if request.model.starts_with("anthropic/") {
             body["cache_control"] = json!({ "type": "ephemeral" });
@@ -339,7 +332,7 @@ mod tests {
     fn request<'a>(input: &'a [InputItem], tools: &'a [ToolSpec<'a>], model: &'a str) -> ResponseRequest<'a> {
         ResponseRequest {
             model,
-            instructions: Some("rules"),
+            instructions: "rules",
             reasoning: Some("high"),
             input,
             tools,
@@ -364,7 +357,7 @@ mod tests {
         ];
         let schema = json!({ "type": "object" });
         let tools = [ToolSpec { name: "speak", description: "d", parameters: &schema }];
-        let body = body(&request(&input, &tools, "m"), Dialect::default());
+        let body = body(&request(&input, &tools, "m"), false);
         let messages = body["messages"].as_array().unwrap();
         let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "assistant"]);
@@ -383,18 +376,17 @@ mod tests {
     #[test]
     fn openrouter_gets_its_own_fields() {
         let input = [InputItem::text(Role::User, "hi")];
-        let openrouter = Dialect { openrouter: true };
-        let claude = body(&request(&input, &[], "anthropic/claude-opus-5.5"), openrouter);
+        let claude = body(&request(&input, &[], "anthropic/claude-opus-5.5"), true);
         assert_eq!(claude["reasoning"], json!({ "effort": "high" }));
         assert!(claude.get("reasoning_effort").is_none());
         assert_eq!(claude["cache_control"], json!({ "type": "ephemeral" }), "Claude is cached only when asked");
         assert_eq!(claude["session_id"], "session-1");
-        let gemini = body(&request(&input, &[], "google/gemini-3-pro"), openrouter);
+        let gemini = body(&request(&input, &[], "google/gemini-3-pro"), true);
         assert!(gemini.get("cache_control").is_none(), "the others cache by themselves");
         let long = "x".repeat(400);
         let mut keyed = request(&input, &[], "m");
         keyed.cache_key = Some(&long);
-        assert_eq!(body(&keyed, openrouter)["session_id"].as_str().unwrap().len(), MAX_SESSION_ID);
+        assert_eq!(body(&keyed, true)["session_id"].as_str().unwrap().len(), MAX_SESSION_ID);
     }
 
     #[test]
@@ -418,9 +410,9 @@ mod tests {
             },
             InputItem::text(Role::User, "next"),
         ];
-        let openrouter = body(&request(&input, &[], "deepseek-reasoner"), Dialect { openrouter: true });
+        let openrouter = body(&request(&input, &[], "deepseek-reasoner"), true);
         assert_eq!(openrouter["messages"][2], kept, "unchanged, reasoning and all");
-        let body = body(&request(&input, &[], "deepseek-reasoner"), Dialect::default());
+        let body = body(&request(&input, &[], "deepseek-reasoner"), false);
         let messages = body["messages"].as_array().unwrap();
         let mut elsewhere = kept.clone();
         elsewhere.as_object_mut().unwrap().remove("reasoning_details");
