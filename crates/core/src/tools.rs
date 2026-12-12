@@ -64,7 +64,7 @@ const KEPT_OUTPUTS: usize = 20;
 /// What the folder of this process's kept outputs is named by, in the temporary folder.
 const OUTPUTS: &str = "atroxabot-output-";
 /// How long another process's kept outputs are left alone.
-const OUTPUTS_AGE: Duration = Duration::from_secs(24 * 3600);
+const OUTPUTS_AGE: Duration = Duration::from_hours(24);
 /// How long a command may run unless it asks for longer, and the most it may ask for.
 const SHELL_TIMEOUT: (u64, u64) = (120, 900);
 /// Most a background command's output file keeps, in bytes; what it prints
@@ -789,11 +789,7 @@ fn search(root: &Path, pattern: &str, glob: Option<&str>, names: bool, context: 
                 return false;
             }
             // The start of a line is enough of one that goes on and on.
-            let mut end = line.len().min(SEARCH_LINE.0);
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            if matcher.is_match(&line[..end]) {
+            if matcher.is_match(&line[..line.floor_char_boundary(SEARCH_LINE.0)]) {
                 hits.push(at);
             }
         }

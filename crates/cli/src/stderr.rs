@@ -12,10 +12,7 @@ const SAID_LINE: usize = 400;
 
 /// Keeps `line` among the last `SAID_LINES` of `said`, cut to `SAID_LINE` bytes.
 pub fn keep_said(said: &mut VecDeque<String>, line: &str) {
-    let mut end = line.len().min(SAID_LINE);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = line.floor_char_boundary(SAID_LINE);
     if said.len() == SAID_LINES {
         said.pop_front();
     }

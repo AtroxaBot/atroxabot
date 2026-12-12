@@ -367,11 +367,7 @@ fn head(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let part = &text[..end];
+    let part = &text[..text.floor_char_boundary(max)];
     part.rfind('\n').map_or(part, |line| &part[..line])
 }
 
@@ -400,10 +396,7 @@ fn tail(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
-    let mut start = text.len() - max;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(text.len() - max);
     let rest = &text[start..];
     rest.find('\n').map_or(rest, |line| &rest[line + 1..])
 }

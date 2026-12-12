@@ -214,11 +214,7 @@ pub fn diff(folder: &Path, file: &GitFile) -> Result<String, String> {
     };
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.len() > DIFF_LIMIT {
-        let mut end = DIFF_LIMIT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        text.truncate(text.floor_char_boundary(DIFF_LIMIT));
         text.push_str("\n… the rest of this diff is too long to show");
     }
     Ok(text)

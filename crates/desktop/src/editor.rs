@@ -142,11 +142,7 @@ impl Editor {
     /// Places the caret at `byte` (snapped to a char boundary), extending the
     /// selection when `select` is set.
     pub fn set_cursor(&mut self, byte: usize, select: bool) {
-        let mut byte = byte.min(self.text.len());
-        while !self.text.is_char_boundary(byte) {
-            byte -= 1;
-        }
-        self.cursor = byte;
+        self.cursor = self.text.floor_char_boundary(byte);
         if !select {
             self.anchor = byte;
         }

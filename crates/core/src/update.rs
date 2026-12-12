@@ -412,7 +412,7 @@ fn fetch(source: &Source, release: &Release, part: &Path, said: &dyn Fn(Report))
         )
     })?;
     let url = format!("{}/v{}/{}", source.releases, release.version, release.name);
-    let agent = source.agent(Duration::from_secs(30 * 60));
+    let agent = source.agent(Duration::from_mins(30));
     let mut response = agent.get(url).call().map_err(|e| format!("Could not reach GitHub for the download: {e}"))?;
     let status = response.status().as_u16();
     if status != 200 {

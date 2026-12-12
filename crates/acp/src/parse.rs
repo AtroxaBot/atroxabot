@@ -467,10 +467,7 @@ fn bounded(text: &str) -> String {
     if text.len() <= OUTPUT_KEPT {
         return text.to_owned();
     }
-    let mut start = text.len() - OUTPUT_KEPT;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = text.ceil_char_boundary(text.len() - OUTPUT_KEPT);
     format!("{CUT}{}", text.get(start..).unwrap_or_default())
 }
 

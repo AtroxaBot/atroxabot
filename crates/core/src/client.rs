@@ -16,9 +16,9 @@ use ureq::http::Response;
 use crate::error::{Error, Result};
 
 /// Longest a response body may take to arrive, streams included.
-const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const BODY_TIMEOUT: Duration = Duration::from_mins(30);
 /// Longest wait a `Retry-After` header is trusted with.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+const MAX_RETRY_AFTER: Duration = Duration::from_mins(10);
 /// Anthropic's API root, whichever way its address was entered.
 const ANTHROPIC: &str = "https://api.anthropic.com/v1";
 /// The `anthropic-version` requests are made against.
