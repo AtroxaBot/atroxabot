@@ -35,8 +35,6 @@ fn main() {
     }
 }
 
-// ---- The scenarios ----
-
 fn fake(name: &str, mode: &str) -> ServerConfig {
     let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
     let env = vec![("FAKE_MCP".to_owned(), mode.to_owned()), ("FAKE_KEY".to_owned(), "s3cret-key".to_owned())];
@@ -234,8 +232,6 @@ fn shim() {
     assert!(failures.iter().any(|(_, why)| why.contains("cmd.exe")), "{failures:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
-
-// ---- The fake server ----
 
 fn say(message: &Value) {
     let mut out = io::stdout().lock();
