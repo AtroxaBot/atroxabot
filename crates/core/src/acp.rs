@@ -25,7 +25,6 @@ use atroxabot_acp as sdk;
 use serde_json::{Map, Value, json};
 
 use crate::agent::{Agent, Autonomy};
-use crate::attach;
 use crate::config::{Config, Connection, ConnectionKind, McpServer, write_private};
 use crate::engine::{AgentEvent, Ask, FollowUp, Verdict};
 use crate::responses::Usage;
@@ -120,11 +119,10 @@ pub(crate) fn refresh_known(file: &Path, id: &str, version: &str, offered: &sdk:
     }
     let own = info.catalog.model.clone();
     info.catalog = if known.is_some() && listed(&own) {
-        let efforts = info.efforts.iter().find(|(of, _)| *of == own).map(|(_, levels)| levels.clone());
         sdk::Catalog {
             models: offered.models.clone(),
+            efforts: levels_of(&info.efforts, &own),
             model: own,
-            efforts: efforts.unwrap_or_default(),
             effort: info.catalog.effort.clone(),
         }
     } else {
@@ -133,6 +131,11 @@ pub(crate) fn refresh_known(file: &Path, id: &str, version: &str, offered: &sdk:
     if known.as_ref() != Some(&info) {
         keep_info(file, id, Some(&info));
     }
+}
+
+/// The levels of `model` among `efforts`, each a model and its levels; none where it is not among them.
+pub(crate) fn levels_of(efforts: &[(String, Vec<sdk::Effort>)], model: &str) -> Vec<sdk::Effort> {
+    efforts.iter().find(|(of, _)| of == model).map(|(_, levels)| levels.clone()).unwrap_or_default()
 }
 
 /// What an account offers, as it is kept.
@@ -183,7 +186,7 @@ fn info_of(kept: &Value) -> Option<sdk::Info> {
         })
         .collect();
     let model = text(kept, "model");
-    let in_use = efforts.iter().find(|(of, _)| *of == model).map(|(_, levels)| levels.clone()).unwrap_or_default();
+    let in_use = levels_of(&efforts, &model);
     let commands = list(kept, "commands")
         .iter()
         .map(|command| sdk::SlashCommand {
@@ -441,20 +444,7 @@ impl AcpAgent {
 /// A message as the agent takes it: the words (with the paths of files
 /// that are not pictures), then the pictures.
 fn input(text: &str, files: &[String]) -> Vec<sdk::Input> {
-    let picture = |file: &&String| {
-        let small =
-            std::fs::metadata(file.as_str()).is_ok_and(|meta| meta.is_file() && meta.len() <= attach::MAX_IMAGE);
-        small && attach::media_type(file).is_some()
-    };
-    let (pictures, named): (Vec<&String>, Vec<&String>) = files.iter().partition(picture);
-    let named: Vec<&str> = named.into_iter().map(String::as_str).collect();
-    let text = attach::with_paths(text, &named);
-    let mut input = Vec::new();
-    if !text.trim().is_empty() || pictures.is_empty() {
-        input.push(sdk::Input::Text(text));
-    }
-    input.extend(pictures.into_iter().map(|file| sdk::Input::LocalImage(PathBuf::from(file))));
-    input
+    crate::codex::message(text, files, sdk::Input::Text, sdk::Input::LocalImage)
 }
 
 /// The app's MCP servers as the agent takes them, for this run only.

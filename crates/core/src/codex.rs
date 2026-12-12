@@ -265,19 +265,30 @@ impl CodexAgent {
 /// A message as Codex takes it: the words (with the paths of files that
 /// are not pictures), then the pictures, which Codex reads itself.
 fn input(text: &str, files: &[String]) -> Vec<sdk::Input> {
-    let picture = |file: &&String| {
+    message(text, files, sdk::Input::Text, sdk::Input::LocalImage)
+}
+
+/// A message for a binary that reads pictures itself: its `words` (with the paths of files that are not
+/// pictures), then each `picture`.
+pub(crate) fn message<I>(
+    text: &str,
+    files: &[String],
+    words: impl FnOnce(String) -> I,
+    picture: impl Fn(PathBuf) -> I,
+) -> Vec<I> {
+    let is_picture = |file: &&String| {
         let small =
             std::fs::metadata(file.as_str()).is_ok_and(|meta| meta.is_file() && meta.len() <= attach::MAX_IMAGE);
         small && attach::media_type(file).is_some()
     };
-    let (pictures, named): (Vec<&String>, Vec<&String>) = files.iter().partition(picture);
+    let (pictures, named): (Vec<&String>, Vec<&String>) = files.iter().partition(is_picture);
     let named: Vec<&str> = named.into_iter().map(String::as_str).collect();
     let text = attach::with_paths(text, &named);
     let mut input = Vec::new();
     if !text.trim().is_empty() || pictures.is_empty() {
-        input.push(sdk::Input::Text(text));
+        input.push(words(text));
     }
-    input.extend(pictures.into_iter().map(|file| sdk::Input::LocalImage(PathBuf::from(file))));
+    input.extend(pictures.into_iter().map(|file| picture(PathBuf::from(file))));
     input
 }
 

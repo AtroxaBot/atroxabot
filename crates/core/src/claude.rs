@@ -607,6 +607,20 @@ fn counted(used: &sdk::ModelUsage) -> Spent {
     }
 }
 
+/// What the binary counts of a request, as the app keeps counts: the prompt tokens together, those
+/// read from and written to the cache among them.
+fn tokens(usage: sdk::Usage) -> Usage {
+    Usage {
+        input_tokens: usage
+            .input_tokens
+            .saturating_add(usage.cache_read_input_tokens)
+            .saturating_add(usage.cache_creation_input_tokens),
+        output_tokens: usage.output_tokens,
+        cached_tokens: usage.cache_read_input_tokens,
+        cache_write_tokens: usage.cache_creation_input_tokens,
+    }
+}
+
 /// What `now` counts beyond `before`, model by model; a model nothing was added for is left out. A
 /// count that fell was started over (another conversation, or totals the binary did not take up
 /// again): all of it is new.
@@ -712,15 +726,7 @@ impl Mapper {
             let summed: f64 = turn.iter().map(|spent| spent.cost).sum();
             (turn, if summed > 0.0 { summed } else { cost })
         } else {
-            let usage = Usage {
-                input_tokens: own
-                    .input_tokens
-                    .saturating_add(own.cache_read_input_tokens)
-                    .saturating_add(own.cache_creation_input_tokens),
-                output_tokens: own.output_tokens,
-                cached_tokens: own.cache_read_input_tokens,
-                cache_write_tokens: own.cache_creation_input_tokens,
-            };
+            let usage = tokens(own);
             let turn =
                 if usage.is_empty() { Vec::new() } else { vec![Spent { model: self.model.clone(), usage, cost }] };
             (turn, cost)
@@ -1142,16 +1148,7 @@ impl Mapper {
                 if !turn.is_empty() || !counted.is_empty() {
                     out.push(AgentEvent::Spent { turn, total: counted });
                 }
-                let context = self.context;
-                let usage = Usage {
-                    input_tokens: context
-                        .input_tokens
-                        .saturating_add(context.cache_read_input_tokens)
-                        .saturating_add(context.cache_creation_input_tokens),
-                    output_tokens: result.usage.output_tokens,
-                    cached_tokens: context.cache_read_input_tokens,
-                    cache_write_tokens: context.cache_creation_input_tokens,
-                };
+                let usage = Usage { output_tokens: result.usage.output_tokens, ..tokens(self.context) };
                 out.push(AgentEvent::ReplyEnded {
                     wire: crate::Wire::Messages,
                     raw: Vec::new(),
