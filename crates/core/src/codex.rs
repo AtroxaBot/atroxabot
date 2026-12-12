@@ -679,10 +679,11 @@ impl Mapper {
                 {
                     agent.said.clone_from(text);
                 }
-                let (was_replying, text_of) = (self.replying, self.text_of.take());
+                // Nor is its context the session's: one summarised is not the conversation summarised.
+                let (was_replying, text_of, compacted) = (self.replying, self.text_of.take(), self.compacted);
                 self.replying = true;
                 self.item(item, done, &mut own);
-                (self.replying, self.text_of) = (was_replying, text_of);
+                (self.replying, self.text_of, self.compacted) = (was_replying, text_of, compacted);
                 for event in own {
                     match event {
                         AgentEvent::ToolCall(_) | AgentEvent::Thinking(_) => out.push(inside(event)),
@@ -1286,6 +1287,28 @@ mod tests {
         mapper.map(sdk::Event::ItemStarted(spawn));
         let ended = mapper.map(completed(sdk::TurnStatus::Completed, None));
         assert!(ended.contains(&AgentEvent::ToolResult { id: "a2".into(), output: String::new(), is_error: false }));
+    }
+
+    #[test]
+    fn a_sub_agent_summarised_is_not_the_session_summarised() {
+        let mut mapper = Mapper::default();
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        let spawn = sdk::Item::Collab {
+            id: "a1".into(),
+            tool: "spawnAgent".into(),
+            status: sdk::ItemStatus::Completed,
+            prompt: Some("Read everything".into()),
+            receivers: vec!["sub".into()],
+            states: Vec::new(),
+        };
+        mapper.map(sdk::Event::ItemCompleted(spawn));
+        let sub = |event| sdk::Event::Sub { thread_id: "sub".into(), event: Box::new(event) };
+        let summarised = sdk::Event::ItemCompleted(sdk::Item::Compaction { id: "k".into() });
+        assert!(mapper.map(sub(summarised)).is_empty(), "its own context is not the conversation's");
+        assert!(mapper.map(sub(sdk::Event::Compacted)).is_empty());
+        // The session's own, later in the same turn, is still said.
+        let own = mapper.map(sdk::Event::Compacted);
+        assert!(matches!(&own[..], [AgentEvent::Note(_)]), "{own:?}");
     }
 
     #[test]
