@@ -921,6 +921,12 @@ mod tests {
         sdk::Tool { id: id.into(), title: "Running a tool".into(), kind, status, ..sdk::Tool::default() }
     }
 
+    /// A session that opened on a new conversation, answering with `model`.
+    fn ready(session_id: &str, model: &str) -> sdk::Event {
+        let catalog = sdk::Catalog { model: model.into(), ..sdk::Catalog::default() };
+        sdk::Event::Ready { session_id: session_id.into(), resumed: false, version: String::new(), catalog }
+    }
+
     fn completed(status: sdk::TurnStatus, stop_reason: &str, error: Option<&str>) -> sdk::Event {
         sdk::Event::TurnCompleted {
             status,
@@ -933,9 +939,8 @@ mod tests {
     #[test]
     fn a_turn_is_one_reply_with_its_calls_and_what_it_used() {
         let mut mapper = mapper();
-        let catalog = sdk::Catalog { model: "gemini-3-pro".into(), ..sdk::Catalog::default() };
-        let ready = sdk::Event::Ready { session_id: "s1".into(), resumed: false, version: "1.5.12".into(), catalog };
-        assert_eq!(mapper.map(ready), [AgentEvent::Remote("s1".into()), AgentEvent::Status(String::new())]);
+        let opened = mapper.map(ready("s1", "gemini-3-pro"));
+        assert_eq!(opened, [AgentEvent::Remote("s1".into()), AgentEvent::Status(String::new())]);
         assert_eq!(mapper.map(sdk::Event::TurnStarted), [AgentEvent::Working, AgentEvent::ReplyStarted]);
         // Its own prompt comes back, and is not a follow-up.
         assert!(mapper.map(sdk::Event::UserMessage { client_id: None, text: "Run the tests".into() }).is_empty());
@@ -1082,14 +1087,8 @@ mod tests {
         let mut mapper = Mapper { asked_resume: true, ..mapper() };
         // A conversation Antigravity lost is said once, in the app's words.
         assert!(mapper.map(sdk::Event::Warning("the conversation could not be continued (gone)".into())).is_empty());
-        let ready = sdk::Event::Ready {
-            session_id: "s2".into(),
-            resumed: false,
-            version: String::new(),
-            catalog: sdk::Catalog::default(),
-        };
         assert!(
-            matches!(&mapper.map(ready)[..], [AgentEvent::Remote(_), AgentEvent::Status(_), AgentEvent::Note(note)] if note.contains("starts over"))
+            matches!(&mapper.map(ready("s2", ""))[..], [AgentEvent::Remote(_), AgentEvent::Status(_), AgentEvent::Note(note)] if note.contains("starts over"))
         );
         assert_eq!(
             mapper.map(sdk::Event::Warning("Antigravity did not take the model x: no".into())),
@@ -1186,7 +1185,6 @@ mod tests {
 
     #[test]
     fn calls_are_named_as_the_app_knows_their_like() {
-        let named = |tool: &sdk::Tool| call_of(tool);
         // A server's tool by its server and its own name; one that says no server by its name alone.
         let served = sdk::Tool {
             mcp: true,
@@ -1195,23 +1193,23 @@ mod tests {
             input: json!({ "page": 2 }),
             ..tool("m", sdk::ToolKind::Execute, sdk::ToolStatus::InProgress)
         };
-        assert_eq!(named(&served), ("mcp__chrome-devtools__list_pages".into(), json!({ "page": 2 })));
+        assert_eq!(call_of(&served), ("mcp__chrome-devtools__list_pages".into(), json!({ "page": 2 })));
         let unsorted = sdk::Tool { mcp: true, name: "mcp_files_list".into(), ..served.clone() };
-        assert_eq!(named(&sdk::Tool { server: None, ..unsorted }).0, "mcp_files_list");
+        assert_eq!(call_of(&sdk::Tool { server: None, ..unsorted }).0, "mcp_files_list");
         // A tool of Antigravity's own that the app has no word for keeps its name, not the binary's sentence.
         let own = sdk::Tool {
             title: "Running html_render".into(),
             name: "html_render".into(),
             ..tool("o", sdk::ToolKind::Other, sdk::ToolStatus::InProgress)
         };
-        assert_eq!(named(&own).0, "html_render");
-        assert_eq!(named(&tool("o", sdk::ToolKind::Other, sdk::ToolStatus::InProgress)).0, "Running a tool");
+        assert_eq!(call_of(&own).0, "html_render");
+        assert_eq!(call_of(&tool("o", sdk::ToolKind::Other, sdk::ToolStatus::InProgress)).0, "Running a tool");
         // A search of the web says what it looks for.
         let web = sdk::Tool {
             input: json!({ "query": "rust 2024" }),
             ..tool("w", sdk::ToolKind::WebSearch, sdk::ToolStatus::InProgress)
         };
-        assert_eq!(named(&web), ("WebSearch".into(), json!({ "query": "rust 2024" })));
+        assert_eq!(call_of(&web), ("WebSearch".into(), json!({ "query": "rust 2024" })));
         // Another agent: what it is there for and what it is asked, one or several.
         let one = sdk::Tool {
             name: "invoke_subagent".into(),
@@ -1220,12 +1218,12 @@ mod tests {
         };
         let expected =
             json!({ "description": "Codebase Researcher", "prompt": "Find the parser.", "subagent_type": "research" });
-        assert_eq!(named(&one), ("Agent".into(), expected));
+        assert_eq!(call_of(&one), ("Agent".into(), expected));
         let several =
             json!({ "Subagents": [{ "Role": "Reader", "Prompt": "Read." }, { "Role": "Writer", "Prompt": "Write." }] });
-        let (_, input) = named(&sdk::Tool { input: several, ..one.clone() });
+        let (_, input) = call_of(&sdk::Tool { input: several, ..one.clone() });
         assert_eq!(input, json!({ "description": "Reader, Writer", "prompt": "Read.\n\nWrite." }));
-        let (_, input) = named(&sdk::Tool { input: Value::Null, ..one });
+        let (_, input) = call_of(&sdk::Tool { input: Value::Null, ..one });
         assert_eq!(input["description"], "invoke_subagent");
     }
 
@@ -1406,13 +1404,7 @@ mod tests {
     #[test]
     fn a_grok_session_says_its_limit_and_its_name() {
         let mut mapper = Mapper { product: crate::grok::PRODUCT, asked_resume: true, ..Mapper::default() };
-        let ready = sdk::Event::Ready {
-            session_id: "s".into(),
-            resumed: false,
-            version: String::new(),
-            catalog: sdk::Catalog::default(),
-        };
-        let opened = mapper.map(ready);
+        let opened = mapper.map(ready("s", ""));
         assert!(matches!(&opened[..], [_, _, AgentEvent::Note(note)] if note.starts_with("Grok Build no longer has")));
         mapper.map(sdk::Event::TurnStarted);
         let ended = mapper.map(completed(
