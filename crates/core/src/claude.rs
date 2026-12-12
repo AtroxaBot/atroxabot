@@ -24,7 +24,7 @@ use crate::engine::{AgentEvent, Ask, FollowUp, LimitWindow, Limits, QUESTION_TOO
 use crate::responses::Usage;
 #[cfg(test)]
 use crate::session::TodoState;
-use crate::session::{ContextPart, Session, Spent, ToolUse};
+use crate::session::{ContextPart, Session, Spending, Spent, ToolUse};
 use crate::tools;
 
 /// Where the user's Claude Code binary is, if it is installed.
@@ -621,6 +621,41 @@ fn tokens(usage: sdk::Usage) -> Usage {
     }
 }
 
+/// A request the model is answering, or the latest it answered, as the binary's stream tells of it.
+#[derive(Debug)]
+struct Request {
+    /// Whose it is: the agent's own, or that of the subagent this call started.
+    by: Option<String>,
+    /// Its message's id, which every piece of it repeats.
+    id: String,
+    /// The model that answers it.
+    model: String,
+    /// What it counted, as far as was said.
+    usage: sdk::Usage,
+}
+
+/// The higher of each count: a message says its counts over and over, and they only grow.
+fn most(one: sdk::Usage, other: sdk::Usage) -> sdk::Usage {
+    sdk::Usage {
+        input_tokens: one.input_tokens.max(other.input_tokens),
+        output_tokens: one.output_tokens.max(other.output_tokens),
+        cache_read_input_tokens: one.cache_read_input_tokens.max(other.cache_read_input_tokens),
+        cache_creation_input_tokens: one.cache_creation_input_tokens.max(other.cache_creation_input_tokens),
+        cache_ttl: one.cache_ttl.max(other.cache_ttl),
+    }
+}
+
+/// Adds what a request of `model` used to the counts by model.
+fn count(spent: &mut Vec<Spent>, model: &str, usage: Usage) {
+    if usage.is_empty() {
+        return;
+    }
+    match spent.iter_mut().find(|spent| spent.model == model) {
+        Some(spent) => spent.usage = spent.usage.plus(usage),
+        None => spent.push(Spent { model: model.to_owned(), usage, cost: 0.0 }),
+    }
+}
+
 /// What `now` counts beyond `before`, model by model; a model nothing was added for is left out. A
 /// count that fell was started over (another conversation, or totals the binary did not take up
 /// again): all of it is new.
@@ -660,6 +695,13 @@ struct Mapper {
     model: String,
     /// The latest message's prompt size: how full the context is.
     context: sdk::Usage,
+    /// The requests the stream last told of, one for the agent and one for each subagent: the one
+    /// each is answering, or answered last.
+    requests: Vec<Request>,
+    /// What the requests before those used since the last turn ended, by model.
+    answered: Vec<Spent>,
+    /// What the app was last told the turn used so far ([`AgentEvent::Spending`]).
+    spending: Spending,
     /// The session's cost so far, as the binary last reported it.
     total: f64,
     /// What the binary had counted for the session by model when it last said, or when the session
@@ -737,6 +779,69 @@ impl Mapper {
         (turn, counted, cost)
     }
 
+    /// Counts what a message says it used, and tells the app what the turn used so far when that
+    /// changed. The binary counts a turn only when it ends, and a turn can take an hour: until then
+    /// its requests are counted here as their messages come, each once (a message says its counts at
+    /// its start, again with every piece of it, and at its end, which names no message: it is the
+    /// one `by` was writing). Requests the binary makes without a message here (a summary, a
+    /// classifier) are not among them: the turn's end counts those too.
+    fn meter(&mut self, by: Option<&str>, id: Option<&str>, model: &str, usage: sdk::Usage, out: &mut Vec<AgentEvent>) {
+        let at = self.requests.iter().position(|request| request.by.as_deref() == by);
+        let at = match (at, id) {
+            // More of the message it is writing.
+            (Some(at), id) if id.is_none_or(|id| id == self.requests[at].id) => {
+                let request = &mut self.requests[at];
+                request.usage = most(request.usage, usage);
+                if request.model.is_empty() {
+                    model.clone_into(&mut request.model);
+                }
+                at
+            }
+            // The next one: what the one before it used stands.
+            (Some(at), Some(id)) => {
+                let before = &self.requests[at];
+                count(&mut self.answered, &before.model, tokens(before.usage));
+                self.requests[at] =
+                    Request { by: by.map(str::to_owned), id: id.to_owned(), model: model.to_owned(), usage };
+                at
+            }
+            (None, Some(id)) => {
+                self.requests.push(Request {
+                    by: by.map(str::to_owned),
+                    id: id.to_owned(),
+                    model: model.to_owned(),
+                    usage,
+                });
+                self.requests.len() - 1
+            }
+            // The end of a message whose start was not seen: nothing says which model wrote it.
+            _ => return,
+        };
+        if by.is_none() && !self.requests[at].id.is_empty() {
+            self.context = self.requests[at].usage;
+        }
+        if !self.replying {
+            return;
+        }
+        let mut turn = self.answered.clone();
+        for request in &self.requests {
+            count(&mut turn, &request.model, tokens(request.usage));
+        }
+        turn.sort_by(|a, b| a.model.cmp(&b.model));
+        let spending = Spending { context: tokens(self.context), turn };
+        if spending != self.spending && !spending.turn.is_empty() {
+            self.spending = spending.clone();
+            out.push(AgentEvent::Spending { context: spending.context, turn: spending.turn });
+        }
+    }
+
+    /// Forgets what the turn's messages counted: the turn ended, and said what it used itself.
+    fn metered(&mut self) {
+        self.requests.clear();
+        self.answered.clear();
+        self.spending = Spending::default();
+    }
+
     /// Remembers the call `id` if it starts a subagent.
     fn note_agent(&mut self, id: &str, name: &str) {
         if matches!(name, "Agent" | "Task") {
@@ -800,7 +905,8 @@ impl Mapper {
     fn unalias(&self, event: &mut sdk::Event) {
         let (sdk::Event::TextDelta { parent_tool_use_id: parent, .. }
         | sdk::Event::ThinkingDelta { parent_tool_use_id: parent, .. }
-        | sdk::Event::MessageStart { parent_tool_use_id: parent }
+        | sdk::Event::MessageStart { parent_tool_use_id: parent, .. }
+        | sdk::Event::MessageDelta { parent_tool_use_id: parent, .. }
         | sdk::Event::ThinkingStarted { parent_tool_use_id: parent }
         | sdk::Event::Assistant { parent_tool_use_id: parent, .. }
         | sdk::Event::User { parent_tool_use_id: parent, .. }) = event
@@ -842,7 +948,18 @@ impl Mapper {
             sdk::Event::SessionState(state) if state == "running" => out.push(AgentEvent::Working),
             // The model starts answering: the earliest sign of a turn, and the only one of a turn Claude Code
             // starts by itself (when a task sent to the background ends) until it writes something.
-            sdk::Event::MessageStart { parent_tool_use_id: None } => self.begin(&mut out),
+            sdk::Event::MessageStart { id, model, usage, parent_tool_use_id } => {
+                if parent_tool_use_id.is_none() {
+                    self.begin(&mut out);
+                }
+                self.meter(parent_tool_use_id.as_deref(), Some(&id), &model, usage, &mut out);
+                if parent_tool_use_id.is_none() && !model.is_empty() {
+                    self.model = model;
+                }
+            }
+            sdk::Event::MessageDelta { usage, parent_tool_use_id } => {
+                self.meter(parent_tool_use_id.as_deref(), None, "", usage, &mut out);
+            }
             // Summarised reasoning arrives whole once it is done: until then, say it is under way.
             sdk::Event::ThinkingStarted { parent_tool_use_id: None } => {
                 self.begin(&mut out);
@@ -859,10 +976,11 @@ impl Mapper {
                 self.streamed = true;
                 out.push(AgentEvent::Thinking(text));
             }
-            sdk::Event::Assistant { blocks, model, parent_tool_use_id: None, usage, error } => {
+            sdk::Event::Assistant { id, blocks, model, parent_tool_use_id: None, usage, error } => {
                 self.begin(&mut out);
-                self.model = model;
                 self.context = usage;
+                self.meter(None, Some(&id), &model, usage, &mut out);
+                self.model = model;
                 if usage.cache_ttl > 0 {
                     self.cache_kept = usage.cache_ttl;
                 }
@@ -902,7 +1020,8 @@ impl Mapper {
                 self.sub_streamed.insert(parent.clone());
                 out.push(AgentEvent::Sub { parent, event: Box::new(AgentEvent::Thinking(text)) });
             }
-            sdk::Event::Assistant { blocks, parent_tool_use_id: Some(parent), .. } => {
+            sdk::Event::Assistant { id, blocks, model, usage, parent_tool_use_id: Some(parent), .. } => {
+                self.meter(Some(&parent), Some(&id), &model, usage, &mut out);
                 let streamed = self.sub_streamed.remove(&parent);
                 for block in blocks {
                     let event = match block {
@@ -1141,6 +1260,7 @@ impl Mapper {
                 let cost = (total - self.total).max(0.0);
                 self.total = total.max(self.total);
                 let (turn, counted, cost) = self.spent(&result.model_usage, result.usage, cost);
+                self.metered();
                 if !turn.is_empty() || !counted.is_empty() {
                     out.push(AgentEvent::Spent { turn, total: counted });
                 }
@@ -1176,17 +1296,24 @@ impl Mapper {
                         "The Claude Agent stopped unexpectedly{}.",
                         why.as_ref().map_or_else(String::new, |why| format!(": {why}"))
                     );
+                    // No end says what the turn used: what its messages counted is all that is known.
+                    let turn = std::mem::take(&mut self.spending.turn);
+                    let usage = if turn.is_empty() { Usage::default() } else { tokens(self.context) };
+                    if !turn.is_empty() {
+                        out.push(AgentEvent::Spent { turn, total: Vec::new() });
+                    }
                     out.push(AgentEvent::ReplyEnded {
                         wire: crate::Wire::Messages,
                         raw: Vec::new(),
-                        model: String::new(),
-                        usage: Usage::default(),
+                        model: std::mem::take(&mut self.model),
+                        usage,
                         cost: 0.0,
                         problem: problem.clone(),
                     });
                     out.push(AgentEvent::TurnEnded { problem: Some(problem) });
                     self.replying = false;
                 }
+                self.metered();
                 out.push(AgentEvent::Disconnected(why));
             }
             // Subagent chatter, hook and status frames.
@@ -1364,6 +1491,7 @@ mod tests {
     /// A whole message of the agent's, or of the subagent the call `parent` started.
     fn said(parent: Option<&str>, blocks: Vec<sdk::Block>) -> sdk::Event {
         sdk::Event::Assistant {
+            id: String::new(),
             blocks,
             model: "m".into(),
             parent_tool_use_id: parent.map(str::to_owned),
@@ -1783,7 +1911,7 @@ mod tests {
         );
         // Claude Code says it runs again before the model answers (an older one does not: the answer starts it).
         assert_eq!(mapper.map(sdk::Event::SessionState("running".into())), [AgentEvent::Working]);
-        assert_eq!(mapper.map(sdk::Event::MessageStart { parent_tool_use_id: None }), [AgentEvent::ReplyStarted]);
+        assert_eq!(mapper.map(message_start(None)), [AgentEvent::ReplyStarted]);
         assert_eq!(
             mapper.map(sdk::Event::ThinkingStarted { parent_tool_use_id: None }),
             [AgentEvent::Status("Thinking…".into())]
@@ -1793,9 +1921,9 @@ mod tests {
         assert_eq!(thought, [AgentEvent::Status(String::new()), AgentEvent::Thinking("The build passed.".into())]);
         // A subagent's message is not the agent's turn.
         mapper.map(result(false, None, 0.0));
-        assert!(mapper.map(sdk::Event::MessageStart { parent_tool_use_id: Some("a1".into()) }).is_empty());
+        assert!(mapper.map(message_start(Some("a1"))).is_empty());
         // A task that ends during a turn is part of it: no line.
-        mapper.map(sdk::Event::MessageStart { parent_tool_use_id: None });
+        mapper.map(message_start(None));
         mapper.map(task(sdk::TaskState::Started, "Run the tests"));
         let ended = mapper.map(task(sdk::TaskState::Failed, ""));
         assert!(ended.iter().all(|event| matches!(event, AgentEvent::Background { ended: true, .. })), "{ended:?}");
@@ -1975,6 +2103,16 @@ mod tests {
         assert_eq!(spent_of(&next), (vec![("opus".into(), [101, 100, 0, 5])], 0.25, 1));
     }
 
+    /// The start of a message that says nothing of itself yet.
+    fn message_start(parent: Option<&str>) -> sdk::Event {
+        sdk::Event::MessageStart {
+            id: String::new(),
+            model: String::new(),
+            usage: sdk::Usage::default(),
+            parent_tool_use_id: parent.map(str::to_owned),
+        }
+    }
+
     fn assistant(blocks: Vec<sdk::Block>) -> sdk::Event {
         let usage = sdk::Usage {
             input_tokens: 2,
@@ -1983,13 +2121,21 @@ mod tests {
             cache_creation_input_tokens: 4,
             cache_ttl: 0,
         };
-        sdk::Event::Assistant { blocks, model: "claude-x".into(), parent_tool_use_id: None, usage, error: None }
+        sdk::Event::Assistant {
+            id: String::new(),
+            blocks,
+            model: "claude-x".into(),
+            parent_tool_use_id: None,
+            usage,
+            error: None,
+        }
     }
 
     #[test]
     fn a_reply_says_until_when_the_conversation_stays_cached() {
         let mut mapper = Mapper::default();
         let reply = |read: u64, cache_ttl: u64, parent: Option<&str>| sdk::Event::Assistant {
+            id: String::new(),
             blocks: Vec::new(),
             model: "claude-x".into(),
             parent_tool_use_id: parent.map(str::to_owned),
@@ -2020,7 +2166,13 @@ mod tests {
         let delta = |text: &str| sdk::Event::TextDelta { text: text.into(), parent_tool_use_id: None };
         assert_eq!(mapper.map(delta("Hel")), [AgentEvent::ReplyStarted, AgentEvent::Text("Hel".into())]);
         assert_eq!(mapper.map(delta("lo")), [AgentEvent::Text("lo".into())]);
-        assert!(mapper.map(assistant(vec![sdk::Block::Text("Hello".into())])).is_empty(), "already streamed");
+        // Already streamed: the message only says what its request counts.
+        let counted = Usage { input_tokens: 36, output_tokens: 1, cached_tokens: 30, cache_write_tokens: 4 };
+        let so_far = vec![Spent { model: "claude-x".into(), usage: counted, cost: 0.0 }];
+        assert_eq!(
+            mapper.map(assistant(vec![sdk::Block::Text("Hello".into())])),
+            [AgentEvent::Spending { context: counted, turn: so_far }]
+        );
         let call = sdk::Block::ToolUse { id: "t".into(), name: "Read".into(), input: json!({ "file_path": "a" }) };
         let called = mapper.map(assistant(vec![call]));
         assert!(
@@ -2044,6 +2196,93 @@ mod tests {
         assert_eq!(mapper.map(delta("x"))[0], AgentEvent::ReplyStarted);
     }
 
+    /// What a turn used so far: how full the context is (in, out), and each model's tokens in and out.
+    type SoFar = ((u64, u64), Vec<(String, u64, u64)>);
+
+    /// What the events say the turn used so far.
+    fn so_far(events: &[AgentEvent]) -> Option<SoFar> {
+        events.iter().find_map(|event| match event {
+            AgentEvent::Spending { context, turn } => {
+                let by_model =
+                    |spent: &Spent| (spent.model.clone(), spent.usage.input_tokens, spent.usage.output_tokens);
+                Some(((context.input_tokens, context.output_tokens), turn.iter().map(by_model).collect()))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn what_a_turn_uses_shows_as_its_messages_come() {
+        let counts = |input, read, output| sdk::Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_input_tokens: read,
+            ..sdk::Usage::default()
+        };
+        let start = |id: &str, model: &str, usage| sdk::Event::MessageStart {
+            id: id.into(),
+            model: model.into(),
+            usage,
+            parent_tool_use_id: None,
+        };
+        let piece = |id: &str, model: &str, parent: Option<&str>, usage| sdk::Event::Assistant {
+            id: id.into(),
+            blocks: vec![sdk::Block::Text("…".into())],
+            model: model.into(),
+            parent_tool_use_id: parent.map(str::to_owned),
+            usage,
+            error: None,
+        };
+        let end = |parent: Option<&str>, usage| sdk::Event::MessageDelta {
+            usage,
+            parent_tool_use_id: parent.map(str::to_owned),
+        };
+        let mut mapper = Mapper { metered: Some(Vec::new()), ..Mapper::default() };
+
+        // A request starts: its prompt is counted at once, long before the turn ends.
+        let first = mapper.map(start("m1", "opus", counts(10, 90, 1)));
+        assert_eq!(first[0], AgentEvent::ReplyStarted);
+        assert_eq!(so_far(&first), Some(((100, 1), vec![("opus".into(), 100, 1)])));
+        // Every piece of the message says the same counts again: it is one request.
+        for _ in 0..3 {
+            assert_eq!(so_far(&mapper.map(piece("m1", "opus", None, counts(10, 90, 1)))), None);
+        }
+        // Its end says what it wrote, and nothing of its prompt.
+        let ended = mapper.map(end(None, counts(0, 0, 40)));
+        assert_eq!(so_far(&ended), Some(((100, 40), vec![("opus".into(), 100, 40)])));
+        // The next request is added to it; the context is as full as the latest one.
+        let second = mapper.map(start("m2", "opus", counts(5, 150, 1)));
+        assert_eq!(so_far(&second), Some(((155, 1), vec![("opus".into(), 255, 41)])));
+        // A subagent's requests are the turn's too, by their own model: the context stays the agent's.
+        let sub = mapper.map(piece("s1", "haiku", Some("a1"), counts(20, 0, 7)));
+        assert_eq!(so_far(&sub), Some(((155, 1), vec![("haiku".into(), 20, 7), ("opus".into(), 255, 41)])));
+        let sub = mapper.map(piece("s2", "haiku", Some("a1"), counts(30, 0, 2)));
+        assert_eq!(so_far(&sub), Some(((155, 1), vec![("haiku".into(), 50, 9), ("opus".into(), 255, 41)])));
+        // The end of a message whose start was never seen names no model: it waits for the turn's end.
+        assert_eq!(so_far(&mapper.map(end(Some("a2"), counts(0, 0, 9)))), None);
+
+        // The turn's end counts it for good, as the binary does, and the next turn starts from nothing.
+        let done = mapper.map(counting(&[("haiku", [50, 0, 0, 9], 0.0), ("opus", [15, 240, 0, 60], 0.0)]));
+        assert_eq!(so_far(&done), None);
+        assert_eq!(spent_of(&done).0, [("haiku".to_owned(), [50, 0, 0, 9]), ("opus".to_owned(), [255, 240, 0, 60])]);
+        let next = mapper.map(start("m3", "opus", counts(1, 200, 1)));
+        assert_eq!(so_far(&next), Some(((201, 1), vec![("opus".into(), 201, 1)])));
+
+        // A process that dies says no end: what its messages counted is what the turn used.
+        let closed = mapper.map(sdk::Event::Closed { exit_code: Some(1), error: None });
+        assert_eq!(spent_of(&closed).0, [("opus".to_owned(), [201, 200, 0, 1])]);
+        let context = closed.iter().find_map(|event| match event {
+            AgentEvent::ReplyEnded { usage, model, .. } => Some((usage.input_tokens, model.as_str())),
+            _ => None,
+        });
+        assert_eq!(context, Some((201, "opus")));
+        // And one that dies before any message counted says nothing was used.
+        mapper.map(sdk::Event::TextDelta { text: "x".into(), parent_tool_use_id: None });
+        let closed = mapper.map(sdk::Event::Closed { exit_code: Some(1), error: None });
+        assert!(closed.iter().all(|event| !matches!(event, AgentEvent::Spent { .. })));
+        assert!(closed.iter().any(|event| matches!(event, AgentEvent::ReplyEnded { usage, .. } if usage.is_empty())));
+    }
+
     #[test]
     fn silent_and_failed_turns_still_say_something() {
         let mut mapper = Mapper::default();
@@ -2058,6 +2297,7 @@ mod tests {
         );
         // Claude Code's own line on a refused request says the limit stopped the turn; other errors pass by.
         let refused = |error: &str| sdk::Event::Assistant {
+            id: String::new(),
             blocks: vec![sdk::Block::Text("You've hit your limit · resets 7pm".into())],
             model: "<synthetic>".into(),
             parent_tool_use_id: None,

@@ -35,7 +35,7 @@ use crate::mcp::{McpHub, McpTool};
 use crate::responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,
 };
-use crate::session::{Block, ContextPart, Entry, Reply, Session, Spent, ToolUse};
+use crate::session::{Block, ContextPart, Entry, Reply, Session, Spending, Spent, ToolUse};
 use crate::tools::{self, Risk, Workspace};
 
 /// Most model requests one turn may make before it is stopped.
@@ -164,6 +164,16 @@ pub enum AgentEvent {
         /// What the engine has counted for the session in all, where it keeps such a count
         /// ([`Session::metered`]); empty where it keeps none.
         total: Vec<Spent>,
+    },
+    /// What the turn under way used so far, said as it goes by an engine whose reply is a whole turn
+    /// of many requests, each time that changes ([`Session::spending`]). The turn's end says it for
+    /// good ([`AgentEvent::Spent`], [`AgentEvent::ReplyEnded`]).
+    Spending {
+        /// The latest request's counts: how full the context is by now.
+        context: Usage,
+        /// What the turn's requests used so far, by model, those of its subagents included; empty
+        /// where the engine counts them only when the turn ends.
+        turn: Vec<Spent>,
     },
     /// Everything before the latest prompt was summarised to this.
     Summarized(String),
@@ -395,15 +405,25 @@ impl Session {
                 self.cached_until = *until;
                 return;
             }
-            AgentEvent::ReplyEnded { raw, wire, model, usage, cost, problem } => self.with_reply(|reply| {
-                reply.raw.clone_from(raw);
-                reply.wire = *wire;
-                reply.model.clone_from(model);
-                reply.usage = *usage;
-                reply.cost = *cost;
-                reply.problem.clone_from(problem);
-                reply.at = crate::session::unix_now();
-            }),
+            // Not a change to the conversation: what the turn uses is only noted, until its end counts it.
+            AgentEvent::Spending { context, turn } => {
+                self.spending.context = *context;
+                self.spending.turn.clone_from(turn);
+                return;
+            }
+            AgentEvent::ReplyEnded { raw, wire, model, usage, cost, problem } => {
+                // Counted on the reply from here on.
+                self.spending = Spending::default();
+                self.with_reply(|reply| {
+                    reply.raw.clone_from(raw);
+                    reply.wire = *wire;
+                    reply.model.clone_from(model);
+                    reply.usage = *usage;
+                    reply.cost = *cost;
+                    reply.problem.clone_from(problem);
+                    reply.at = crate::session::unix_now();
+                });
+            }
             AgentEvent::Spent { turn, total } => {
                 if !total.is_empty() {
                     self.metered.clone_from(total);
@@ -473,8 +493,12 @@ impl Session {
             | AgentEvent::Status(_)
             | AgentEvent::Limits(_)
             | AgentEvent::LimitReached
-            | AgentEvent::TurnEnded { .. }
             | AgentEvent::Disconnected(_) => return,
+            // A turn that ended without its reply's end leaves no count behind.
+            AgentEvent::TurnEnded { .. } => {
+                self.spending = Spending::default();
+                return;
+            }
         }
         self.updated = crate::session::unix_now();
     }

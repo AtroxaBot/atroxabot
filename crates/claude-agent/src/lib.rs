@@ -313,6 +313,21 @@ pub enum Event {
     /// The model began a message (`message_start`; needs [`Options::include_partial_messages`]). The earliest
     /// sign of a reply, also of a turn the binary starts by itself (when a task sent to the background ends).
     MessageStart {
+        /// The message's id, which every [`Event::Assistant`] that is a piece of it repeats.
+        id: String,
+        /// The model that writes it.
+        model: String,
+        /// Token counts of the message as it starts: its prompt, and next to nothing written yet.
+        usage: Usage,
+        /// Set inside a subagent: the id of the tool call that started it.
+        parent_tool_use_id: Option<String>,
+    },
+    /// The model ended the message it was writing (`message_delta`; needs
+    /// [`Options::include_partial_messages`]): the message that last started for the same
+    /// `parent_tool_use_id`.
+    MessageDelta {
+        /// Token counts of the message by its end. What it does not say again is 0 here.
+        usage: Usage,
         /// Set inside a subagent: the id of the tool call that started it.
         parent_tool_use_id: Option<String>,
     },
@@ -329,8 +344,10 @@ pub enum Event {
     /// The answer to [`Session::plan_usage`]: where the account's plan limits stand.
     PlanUsage(PlanUsage),
     /// A complete piece of an assistant message. The binary sends one of these per content block, each repeating
-    /// the message's `usage`, so add up [`TurnResult::usage`] rather than these.
+    /// the message's `id` and `usage`: count a message once, or add up [`TurnResult::usage`] rather than these.
     Assistant {
+        /// The message's id: the same for every piece of one message. Empty when the binary says none.
+        id: String,
         /// The message's content.
         blocks: Vec<Block>,
         /// The model that wrote it.

@@ -541,12 +541,15 @@ impl Shell {
     /// beside it. Returns where they end, and whether that was clicked.
     fn draw_usage(&self, p: &mut Painter, ui: &mut Ui, (x, mut y, w): (f32, f32, f32)) -> (f32, bool) {
         let t = p.theme;
-        let Some(thread) = self.thread().filter(|thread| thread.session.tokens() > 0) else {
-            p.label("Nothing used yet", theme::SMALL, x, y, t.text_faint);
+        let counted = self.thread().map(|thread| (thread, thread.total()));
+        let Some((thread, total)) = counted.filter(|(_, total)| total.tokens() > 0) else {
+            // A turn under way has used something, whatever its engine has said of it so far.
+            let working = self.thread().is_some_and(|thread| thread.busy);
+            let nothing = if working { "Nothing counted yet" } else { "Nothing used yet" };
+            p.label(nothing, theme::SMALL, x, y, t.text_faint);
             return (y + 26.0, false);
         };
         let mut compacting = false;
-        let total = thread.total();
         let context = thread.session.context_tokens();
         // How much the model takes: what its engine said, or what its provider lists.
         let listed = || {

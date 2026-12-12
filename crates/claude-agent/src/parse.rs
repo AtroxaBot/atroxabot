@@ -120,6 +120,7 @@ pub(crate) fn parse_line(line: &str) -> Parsed {
             let error = opt_text(&data, "error");
             let mut message = take(&mut data, "message");
             Event::Assistant {
+                id: text(&message, "id"),
                 model: text(&message, "model"),
                 usage: usage(field(&message, "usage")),
                 blocks: blocks(take(&mut message, "content")),
@@ -490,7 +491,18 @@ fn system(data: Value) -> Parsed {
 fn stream_event(data: Value, parent_tool_use_id: Option<String>) -> Event {
     let event = field(&data, "event");
     match field(event, "type").as_str() {
-        Some("message_start") => return Event::MessageStart { parent_tool_use_id },
+        Some("message_start") => {
+            let message = field(event, "message");
+            return Event::MessageStart {
+                id: text(message, "id"),
+                model: text(message, "model"),
+                usage: usage(field(message, "usage")),
+                parent_tool_use_id,
+            };
+        }
+        Some("message_delta") => {
+            return Event::MessageDelta { usage: usage(field(event, "usage")), parent_tool_use_id };
+        }
         Some("content_block_start") if field(field(event, "content_block"), "type").as_str() == Some("thinking") => {
             return Event::ThinkingStarted { parent_tool_use_id };
         }
@@ -887,13 +899,55 @@ mod tests {
     fn starts_of_messages_and_thinking() {
         let start =
             r#"{"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null}"#;
-        assert_eq!(event(start), Event::MessageStart { parent_tool_use_id: None });
+        let nothing = Event::MessageStart {
+            id: String::new(),
+            model: String::new(),
+            usage: Usage::default(),
+            parent_tool_use_id: None,
+        };
+        assert_eq!(event(start), nothing);
         let thinking = r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,
             "content_block":{"type":"thinking","thinking":""}},"parent_tool_use_id":"toolu_1"}"#;
         assert_eq!(
             event(&thinking.replace('\n', " ")),
             Event::ThinkingStarted { parent_tool_use_id: Some("toolu_1".into()) }
         );
+    }
+
+    #[test]
+    fn a_message_says_what_it_counts_as_it_starts_and_as_it_ends() {
+        // As Claude Code 2.1.322 passes the API's stream on: the prompt's counts at the start, what was
+        // written at the end.
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-opus-5-5",
+            "id":"msg_1","role":"assistant","content":[],"usage":{"input_tokens":3,"cache_creation_input_tokens":11,
+            "cache_read_input_tokens":7,"cache_creation":{"ephemeral_1h_input_tokens":11},"output_tokens":1}}},
+            "parent_tool_use_id":"toolu_0","session_id":"s","uuid":"u"}"#;
+        let Event::MessageStart { id, model, usage, parent_tool_use_id } = event(&start.replace('\n', " ")) else {
+            panic!("not the start of a message")
+        };
+        assert_eq!(
+            (id.as_str(), model.as_str(), parent_tool_use_id.as_deref()),
+            ("msg_1", "claude-opus-5-5", Some("toolu_0"))
+        );
+        let counted = Usage {
+            input_tokens: 3,
+            output_tokens: 1,
+            cache_read_input_tokens: 7,
+            cache_creation_input_tokens: 11,
+            cache_ttl: 3600,
+        };
+        assert_eq!(usage, counted);
+        let end = r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use",
+            "stop_sequence":null},"usage":{"output_tokens":219}},"parent_tool_use_id":null}"#;
+        let written = Usage { output_tokens: 219, ..Usage::default() };
+        assert_eq!(event(&end.replace('\n', " ")), Event::MessageDelta { usage: written, parent_tool_use_id: None });
+        // Hostile: no usage, or one that is no object.
+        for end in [
+            r#"{"type":"stream_event","event":{"type":"message_delta"}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_delta","usage":[1,"x"],"delta":7}}"#,
+        ] {
+            assert_eq!(event(end), Event::MessageDelta { usage: Usage::default(), parent_tool_use_id: None });
+        }
     }
 
     #[test]
@@ -921,11 +975,11 @@ mod tests {
             {"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}, 42],
             "usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":7,"cache_creation_input_tokens":11,
             "service_tier":"standard"}},"parent_tool_use_id":"toolu_0","session_id":"s","uuid":"u"}"#;
-        let Event::Assistant { blocks, model, parent_tool_use_id, usage, error } = event(&line.replace('\n', " "))
+        let Event::Assistant { id, blocks, model, parent_tool_use_id, usage, error } = event(&line.replace('\n', " "))
         else {
             panic!("not assistant")
         };
-        assert_eq!(model, "claude-opus-5-5");
+        assert_eq!((id.as_str(), model.as_str()), ("msg_1", "claude-opus-5-5"));
         assert_eq!(parent_tool_use_id.as_deref(), Some("toolu_0"));
         assert_eq!(error, None);
         let expected = Usage {

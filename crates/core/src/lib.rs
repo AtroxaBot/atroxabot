@@ -77,7 +77,7 @@ pub use responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,
 };
 pub use session::{
-    Block, ContextPart, Entry, Kept, Reply, SearchHit, Session, SessionStore, SessionSummary, Spent, Todo, TodoState,
-    ToolUse, new_id, unix_now,
+    Block, ContextPart, Entry, Kept, Reply, SearchHit, Session, SessionStore, SessionSummary, Spending, Spent, Todo,
+    TodoState, ToolUse, new_id, unix_now,
 };
 pub use worktree::Worktree;

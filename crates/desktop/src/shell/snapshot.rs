@@ -13,8 +13,8 @@ use atroxabot_core::worktree;
 use atroxabot_core::{
     AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Ask, Autonomy, Block, ClaudeError,
     ClaudeInfo, ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config, Connection,
-    ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, Reply, Session, ToolUse,
-    Usage, VoiceSettings, Worktree, unix_now,
+    ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, Reply, Session, Spent,
+    ToolUse, Usage, VoiceSettings, Worktree, unix_now,
 };
 use atroxabot_voice::CallState;
 
@@ -451,6 +451,43 @@ fn snapshots() {
                 tasks.agent_event(&turn, done, &mut Vec::new());
             }
             tasks
+        };
+        // A session's first turn, still at work: what it used so far shows long before it ends.
+        let first = || {
+            let mut first = panel();
+            first.new_session();
+            first.send("Fix the escape handling and cover it with tests", false, Vec::new(), &mut Vec::new());
+            let turn = first.current.clone().unwrap_or_default();
+            let read = ToolUse {
+                id: "r1".into(),
+                name: "Read".into(),
+                input: serde_json::json!({ "file_path": "src/tokenizer.rs" }).to_string(),
+                ..ToolUse::default()
+            };
+            let counted = |input, output, cached| Usage {
+                input_tokens: input,
+                output_tokens: output,
+                cached_tokens: cached,
+                cache_write_tokens: 0,
+            };
+            let so_far = AgentEvent::Spending {
+                context: counted(48_200, 310, 46_900),
+                turn: vec![Spent {
+                    model: "claude-opus-4-8".into(),
+                    usage: counted(131_400, 2_840, 96_300),
+                    cost: 0.0,
+                }],
+            };
+            for event in [
+                AgentEvent::ReplyStarted,
+                AgentEvent::Text("I'll read the tokenizer first.".into()),
+                AgentEvent::ToolCall(read),
+                AgentEvent::ToolResult { id: "r1".into(), output: "…".into(), is_error: false },
+                so_far,
+            ] {
+                first.agent_event(&turn, event, &mut Vec::new());
+            }
+            first
         };
         // A session that used a lot: what its numbers open into, under the mouse.
         let used = || {
@@ -932,6 +969,7 @@ fn snapshots() {
             ("slash", slash),
             ("mention", mention),
             ("tasks", tasks()),
+            ("panel-first-turn", first()),
             ("queued", queued),
             ("limit-wait", spent),
             ("menu-out-of-limits", out_of_limits),

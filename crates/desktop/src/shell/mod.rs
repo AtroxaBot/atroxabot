@@ -3247,6 +3247,50 @@ mod tests {
         }
     }
 
+    /// The side panel counts a turn while it works: a first turn that runs for an hour is not
+    /// "nothing used" until it ends, and its end counts it once.
+    #[test]
+    fn a_turn_at_work_shows_what_it_used_so_far() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let used = |shell: &Shell| {
+            let thread = shell.thread().expect("open");
+            let total = thread.total();
+            (total.input, total.output, total.cached, thread.session.context_tokens())
+        };
+        shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
+        assert_eq!(used(&shell), (0, 0, 0, 0));
+        let spent = |input, output| atroxabot_core::Spent {
+            model: "opus".into(),
+            usage: Usage {
+                input_tokens: input,
+                output_tokens: output,
+                cached_tokens: input / 2,
+                cache_write_tokens: 0,
+            },
+            cost: 0.0,
+        };
+        let so_far = |context, turn| AgentEvent::Spending { context: Usage::new(context, 40), turn: vec![turn] };
+        shell.agent_event(&session, so_far(4_000, spent(4_000, 40)), &mut actions);
+        assert_eq!(used(&shell), (4_000, 40, 2_000, 4_040));
+        // A tool call between two requests changes what the replies hold, not what the turn used.
+        shell.agent_event(&session, call("c1"), &mut actions);
+        shell.agent_event(&session, result("c1"), &mut actions);
+        shell.agent_event(&session, so_far(9_000, spent(13_000, 90)), &mut actions);
+        assert_eq!(used(&shell), (13_000, 90, 6_500, 9_040));
+        // The turn's end counts it for good: on its reply, and no more beside it.
+        shell.agent_event(
+            &session,
+            AgentEvent::Spent { turn: vec![spent(14_000, 120)], total: Vec::new() },
+            &mut actions,
+        );
+        shell.agent_event(&session, replied("opus", Usage::new(9_000, 120)), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert_eq!(used(&shell), (14_000, 120, 7_000, 9_120));
+    }
+
     fn sent_texts(actions: &[Action]) -> Vec<String> {
         actions
             .iter()

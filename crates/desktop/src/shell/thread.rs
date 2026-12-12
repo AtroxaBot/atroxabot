@@ -618,11 +618,13 @@ impl Thread {
     }
 
     /// The engine said `event`, which the session has taken in. More words
-    /// change nothing that is worked out from it, and what a subagent does
-    /// is no part of the agent's own task list.
+    /// change nothing that is worked out from it, nor does what the turn
+    /// used so far (it is added as it is read, see [`Thread::total`]), and
+    /// what a subagent does is no part of the agent's own task list.
     pub fn heard(&mut self, event: &AgentEvent) {
         let words = |event: &AgentEvent| matches!(event, AgentEvent::Text(_) | AgentEvent::Thinking(_));
         match event {
+            AgentEvent::Spending { .. } => {}
             AgentEvent::Sub { event, .. } if words(event) => {}
             AgentEvent::Sub { .. } => self.revision += 1,
             event if words(event) => {}
@@ -677,18 +679,25 @@ impl Thread {
         }
     }
 
-    /// What the session's replies used so far: summed when its messages
-    /// changed, not at every frame.
+    /// What the session used so far: its replies, summed when its messages
+    /// changed and not at every frame, and what the turn under way used by
+    /// now ([`Session::spending`]), which is a few numbers.
     pub fn total(&self) -> Tally {
         let stamp = (self.revision, self.session.entries.len());
-        match self.total.get() {
+        let mut total = match self.total.get() {
             Some((of, total)) if of == stamp => total,
             _ => {
                 let total = Tally::of(&self.session);
                 self.total.set(Some((stamp, total)));
                 total
             }
-        }
+        };
+        let now = self.session.spending.used();
+        total.input += now.input_tokens;
+        total.output += now.output_tokens;
+        total.cached += now.cached_tokens;
+        total.written += now.cache_write_tokens;
+        total
     }
 
     /// The turn is over; a problem no reply carries is shown on the last one.

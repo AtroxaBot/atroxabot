@@ -773,7 +773,14 @@ impl Mapper {
                 }));
                 out.push(AgentEvent::ToolResult { id, output: "The plan was updated.".to_owned(), is_error: false });
             }
-            sdk::Event::Context { used, size } => self.context = (used, size),
+            sdk::Event::Context { used, size } => {
+                self.context = (used, size);
+                // The agent counts a turn only when it ends, and says how full the context is after
+                // each reply of the model: that much the turn has used at the least, and it shows meanwhile.
+                if self.replying && used > 0 {
+                    out.push(AgentEvent::Spending { context: Usage::new(used, 0), turn: Vec::new() });
+                }
+            }
             sdk::Event::Approval(request) => {
                 self.tool(&request.tool, true, &mut out);
                 let (tool, input) = call_of(&request.tool);
@@ -958,7 +965,9 @@ mod tests {
             [AgentEvent::Text("\n\n".into()), AgentEvent::Text("Done.".into())]
         );
 
-        mapper.map(sdk::Event::Context { used: 12_000, size: 1_000_000 });
+        // How full the context is shows while the turn goes on: the least it used.
+        let held = AgentEvent::Spending { context: Usage::new(12_000, 0), turn: Vec::new() };
+        assert_eq!(mapper.map(sdk::Event::Context { used: 12_000, size: 1_000_000 }), [held]);
         let ended = mapper.map(completed(sdk::TurnStatus::Completed, "end_turn", None));
         // What the turn used is what Antigravity counted for it; how full the context is, is said apart.
         let used = Usage { input_tokens: 900, output_tokens: 40, cached_tokens: 700, cache_write_tokens: 0 };

@@ -212,6 +212,11 @@ pub struct Session {
     /// counted beyond them. Empty for the engines that keep no such count, and until one is said.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub metered: Vec<Spent>,
+    /// What the turn under way used so far, as its engine says while it works
+    /// ([`crate::AgentEvent::Spending`]). It is the turn's, on no reply: a turn is counted on its last
+    /// reply when it ends, and this is forgotten then. Never saved.
+    #[serde(skip)]
+    pub spending: Spending,
     /// The git worktree of its own it works in, when it asked for one:
     /// [`Session::workdir`] is a folder in it once it is made. See [`crate::worktree`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -369,6 +374,28 @@ pub struct Spent {
     /// What they cost in USD, when the engine says.
     #[serde(skip_serializing_if = "is_nothing")]
     pub cost: f64,
+}
+
+/// What a turn that is still under way used so far ([`Session::spending`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Spending {
+    /// The latest request's counts: how full the context is by now.
+    pub context: Usage,
+    /// What the turn's requests used so far, by model, those of its subagents included; empty where
+    /// the engine counts them only when the turn ends.
+    pub turn: Vec<Spent>,
+}
+
+impl Spending {
+    /// What the turn used so far: its requests where the engine counts them as it goes, else its
+    /// latest request, which is the least it used.
+    #[must_use]
+    pub fn used(&self) -> Usage {
+        if self.turn.is_empty() {
+            return self.context;
+        }
+        self.turn.iter().fold(Usage::default(), |sum, spent| sum.plus(spent.usage))
+    }
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
@@ -691,16 +718,22 @@ impl Session {
         self.replies().map(|r| r.cost).sum()
     }
 
-    /// The tokens in and out of every request made for it ([`Reply::used`]).
+    /// The tokens in and out of every request made for it ([`Reply::used`]), those of the turn
+    /// under way included ([`Session::spending`]).
     #[must_use]
     pub fn tokens(&self) -> u64 {
-        let used = self.replies().map(Reply::used);
+        let used = self.replies().map(Reply::used).chain([self.spending.used()]);
         used.map(|used| used.input_tokens.saturating_add(used.output_tokens)).fold(0, u64::saturating_add)
     }
 
-    /// The prompt and output tokens of the latest reply: how full the context is.
+    /// The prompt and output tokens of the latest request: how full the context is.
     #[must_use]
     pub fn context_tokens(&self) -> u64 {
+        // The turn under way says where its engine counts as it goes.
+        let now = self.spending.context;
+        if !now.is_empty() {
+            return now.input_tokens.saturating_add(now.output_tokens);
+        }
         // A reply still being written has no counts yet: the one before it says.
         let sizes = self.replies().rev().map(|r| r.usage.input_tokens.saturating_add(r.usage.output_tokens));
         sizes.into_iter().find(|size| *size > 0).unwrap_or(0)
@@ -1476,6 +1509,41 @@ mod tests {
         assert_eq!(session.cached_until, 0);
         // Left out of the file while it is not known.
         assert!(!serde_json::to_string(&session).unwrap().contains("cached_until"));
+    }
+
+    #[test]
+    fn a_turn_under_way_counts_what_it_used_so_far_once() {
+        let spent = |input| Spent { model: "opus".into(), usage: Usage::new(input, 10), cost: 0.0 };
+        let so_far =
+            |context, input| crate::AgentEvent::Spending { context: Usage::new(context, 5), turn: vec![spent(input)] };
+        let mut session = Session::new("scout");
+        session.entries.push(Entry::User { text: "go".into(), note: String::new(), files: Vec::new() });
+        session.apply(&crate::AgentEvent::ReplyStarted);
+        assert_eq!((session.context_tokens(), session.tokens()), (0, 0));
+        // Its first request shows at once, though the turn has long to go.
+        session.apply(&so_far(4_000, 4_000));
+        assert_eq!((session.context_tokens(), session.tokens()), (4_005, 4_010));
+        // A message taken in while it works starts another reply: the turn is still counted once.
+        session.apply(&crate::AgentEvent::Text("One.".into()));
+        let more =
+            crate::AgentEvent::FollowUp { id: "f".into(), text: "and".into(), note: String::new(), files: Vec::new() };
+        session.apply(&more);
+        session.apply(&crate::AgentEvent::Text("Two.".into()));
+        session.apply(&so_far(6_000, 10_000));
+        assert_eq!((session.context_tokens(), session.tokens()), (6_005, 10_010));
+        // Never saved: it is the turn's, which its end counts on its reply.
+        assert!(!serde_json::to_string(&session).unwrap().contains("spending"));
+        session.apply(&crate::AgentEvent::Spent { turn: vec![spent(11_000)], total: Vec::new() });
+        session.apply(&ended());
+        assert_eq!(session.spending, Spending::default());
+        assert_eq!((session.context_tokens(), session.tokens()), (120, 11_010));
+        // An engine that only says how full the context is: the turn used that much at the least.
+        session.apply(&crate::AgentEvent::ReplyStarted);
+        session.apply(&crate::AgentEvent::Spending { context: Usage::new(9_000, 0), turn: Vec::new() });
+        assert_eq!((session.context_tokens(), session.tokens()), (9_000, 20_010));
+        // A turn that ends without its reply's end leaves no count behind.
+        session.apply(&crate::AgentEvent::TurnEnded { problem: None });
+        assert_eq!((session.context_tokens(), session.tokens()), (120, 11_010));
     }
 
     #[test]
