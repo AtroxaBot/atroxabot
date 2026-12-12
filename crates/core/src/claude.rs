@@ -1162,6 +1162,8 @@ impl Mapper {
                 }
                 out.push(AgentEvent::TurnEnded { problem });
                 (self.replying, self.shown, self.streamed) = (false, false, false);
+                // Not past the end: what this turn showed is not the next one's.
+                return out;
             }
             sdk::Event::Retry { attempt, max_retries, delay_ms, error } => {
                 let wait = (delay_ms / 1000).max(1);
@@ -2054,6 +2056,9 @@ mod tests {
         let mut mapper = Mapper::default();
         let quiet = mapper.map(result(false, Some("Compacted."), 0.0));
         assert_eq!(quiet[..2], [AgentEvent::ReplyStarted, AgentEvent::Text("Compacted.".into())]);
+        // And so does the one after it: what a turn showed is not the next one's.
+        let again = mapper.map(result(false, Some("Compacted again."), 0.0));
+        assert_eq!(again[..2], [AgentEvent::ReplyStarted, AgentEvent::Text("Compacted again.".into())]);
         let failed = mapper.map(result(true, None, 0.0));
         assert!(
             matches!(failed.last(), Some(AgentEvent::TurnEnded { problem: Some(text) }) if text.contains("error_during_execution"))
