@@ -2325,7 +2325,7 @@ fn folder_label(folder: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use atroxabot_core::Entry;
+    use atroxabot_core::{Entry, Usage};
 
     use super::*;
 
@@ -2370,7 +2370,7 @@ mod tests {
         assert_eq!((folder_label(""), folder_label("C:\\code\\parser")), ("Home", "parser"));
     }
 
-    fn signed_in(shell: &mut Shell) {
+    pub(super) fn signed_in(shell: &mut Shell) {
         let mut info = ClaudeInfo::default();
         info.account.email = "me@example.com".into();
         shell.claude_info(Connection::CLAUDE_AGENT, Ok(info));
@@ -2470,15 +2470,27 @@ mod tests {
 
     /// Draws one frame of `shell` at 1440 by 900 with the mouse as `ui` has it.
     pub(super) fn paint(shell: &mut Shell, ui: &mut Ui) {
+        paints(shell, ui, 1);
+    }
+
+    /// Draws `frames` such frames: time for the view to ease where it is headed.
+    fn paints(shell: &mut Shell, ui: &mut Ui, frames: usize) {
+        paints_at(shell, ui, (1440.0, 900.0), frames);
+    }
+
+    /// Draws `frames` frames of `shell` in a window `size` large.
+    fn paints_at(shell: &mut Shell, ui: &mut Ui, size: (f32, f32), frames: usize) {
         let fonts = crate::text::Fonts::load();
         let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
-        let mut instances = Vec::new();
-        let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        let palette = Scheme::Black.palette();
-        ui.begin(0.016, 1.0);
-        let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
-        shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
-        ui.end();
+        let view = Rect::new(0.0, 0.0, size.0, size.1);
+        for _ in 0..frames {
+            let mut instances = Vec::new();
+            ui.begin(0.016, 1.0);
+            let mut p =
+                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+            shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
+            ui.end();
+        }
     }
 
     #[test]
@@ -2618,15 +2630,7 @@ mod tests {
         let call =
             atroxabot_core::ToolUse { id: "t".into(), name: "Read".into(), ..atroxabot_core::ToolUse::default() };
         shell.agent_event(&session, AgentEvent::ToolCall(call), &mut actions);
-        let ended = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::default(),
-            model: "claude-opus-5-5".into(),
-            usage: atroxabot_core::Usage::new(1_200, 40),
-            cost: 0.02,
-            problem: String::new(),
-        };
-        shell.agent_event(&session, ended, &mut actions);
+        shell.agent_event(&session, replied("claude-opus-5-5", Usage::new(1_200, 40)), &mut actions);
         let logged: Vec<_> =
             actions.iter().filter_map(|a| if let Action::LogUsage(record) = a { Some(record) } else { None }).collect();
         assert_eq!(logged.len(), 1, "one line per reply");
@@ -2640,16 +2644,8 @@ mod tests {
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         shell.send("/compact", false, Vec::new(), &mut actions);
         actions.clear();
-        let empty = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::default(),
-            model: String::new(),
-            usage: atroxabot_core::Usage::default(),
-            cost: 0.0,
-            problem: String::new(),
-        };
         shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
-        shell.agent_event(&session, empty, &mut actions);
+        shell.agent_event(&session, replied("", Usage::default()), &mut actions);
         assert!(!actions.iter().any(|a| matches!(a, Action::LogUsage(_))));
         // Limits are kept as they come in.
         let limits = Limits { at: 5, status: "allowed".into(), ..Limits::default() };
@@ -2686,17 +2682,7 @@ mod tests {
 
     #[test]
     fn another_claude_account_is_told_what_was_said() {
-        let agent = Agent::new("Scout");
-        let mut config = Config::default();
-        config.connections.push(Connection {
-            id: "work".into(),
-            config_dir: "/accounts/work".into(),
-            ..Connection::claude_agent()
-        });
-        let mut shell = Shell::new(config, vec![agent], Vec::new());
-        let mut actions = Vec::new();
-        shell.start(&mut actions);
-        signed_in(&mut shell);
+        let (mut shell, mut actions) = two_claude_accounts();
         shell.send("Hello", false, Vec::new(), &mut actions);
         let session = shell.current.clone().unwrap();
         shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
@@ -2711,9 +2697,6 @@ mod tests {
 
         // The other account has no history of it: it gets the gist, and its own session.
         shell.choose(Menu::Provider, "work", &mut actions);
-        let mut info = ClaudeInfo::default();
-        info.account.email = "me@work.example".into();
-        shell.claude_info("work", Ok(info));
         actions.clear();
         shell.send("And now?", false, Vec::new(), &mut actions);
         let taken_over = actions.iter().find_map(|a| match a {
@@ -2905,16 +2888,8 @@ mod tests {
         shell.start(&mut actions);
         let session = working(&mut shell, &mut actions);
         shell.config.panel = true;
-        let ended = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::Messages,
-            model: "claude-x".into(),
-            usage: atroxabot_core::Usage { input_tokens: 250_000, output_tokens: 10, ..Default::default() },
-            cost: 0.0,
-            problem: String::new(),
-        };
         shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
-        shell.agent_event(&session, ended, &mut actions);
+        shell.agent_event(&session, replied("claude-x", Usage::new(250_000, 10)), &mut actions);
         let until = unix_now() + 3_000;
         shell.agent_event(&session, AgentEvent::Cached(until), &mut actions);
         assert_eq!(shell.cache_turns(), None, "at work, every request keeps it");
@@ -3029,36 +3004,6 @@ mod tests {
         shell.thread_mut().expect("open").open_agent(Some("old-agent".into()));
         shell.send("and the tests", false, Vec::new(), &mut actions);
         assert_eq!(shell.thread().expect("open").sub, None, "a follow-up");
-    }
-
-    /// Draws `frames` frames of `shell`, as [`paint`] does: time for the view to ease where it is headed.
-    fn paints(shell: &mut Shell, ui: &mut Ui, frames: usize) {
-        let fonts = crate::text::Fonts::load();
-        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
-        let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
-        for _ in 0..frames {
-            let mut instances = Vec::new();
-            ui.begin(0.016, 1.0);
-            let mut p =
-                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
-            shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
-            ui.end();
-        }
-    }
-
-    /// Draws `frames` frames of `shell` in a window `size` large.
-    fn paints_at(shell: &mut Shell, ui: &mut Ui, size: (f32, f32), frames: usize) {
-        let fonts = crate::text::Fonts::load();
-        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
-        let view = Rect::new(0.0, 0.0, size.0, size.1);
-        for _ in 0..frames {
-            let mut instances = Vec::new();
-            ui.begin(0.016, 1.0);
-            let mut p =
-                Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
-            shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
-            ui.end();
-        }
     }
 
     /// A day's work in the open session, with how many tool calls its conversation shows.
@@ -3221,6 +3166,18 @@ mod tests {
         let session = shell.current.clone().expect("a session");
         shell.agent_event(&session, AgentEvent::Remote("r1".into()), actions);
         session
+    }
+
+    /// A reply of `model` ends, having used `usage`.
+    fn replied(model: &str, usage: Usage) -> AgentEvent {
+        AgentEvent::ReplyEnded {
+            raw: Vec::new(),
+            wire: atroxabot_core::Wire::default(),
+            model: model.into(),
+            usage,
+            cost: 0.0,
+            problem: String::new(),
+        }
     }
 
     fn sent_texts(actions: &[Action]) -> Vec<String> {
@@ -3586,15 +3543,7 @@ mod tests {
         shell.choose(Menu::Provider, "work", &mut actions);
         actions.clear();
         shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
-        let ended = AgentEvent::ReplyEnded {
-            raw: Vec::new(),
-            wire: atroxabot_core::Wire::default(),
-            model: "claude-opus-5-5".into(),
-            usage: atroxabot_core::Usage::new(1_200, 40),
-            cost: 0.02,
-            problem: String::new(),
-        };
-        shell.agent_event(&session, ended, &mut actions);
+        shell.agent_event(&session, replied("claude-opus-5-5", Usage::new(1_200, 40)), &mut actions);
         let logged: Vec<_> =
             actions.iter().filter_map(|a| if let Action::LogUsage(record) = a { Some(record) } else { None }).collect();
         assert_eq!(logged.len(), 1);
@@ -3606,19 +3555,7 @@ mod tests {
 
     #[test]
     fn the_plan_usage_is_of_the_account_the_top_bar_names() {
-        let mut config = Config::default();
-        config.connections.push(Connection {
-            id: "work".into(),
-            config_dir: "/accounts/work".into(),
-            ..Connection::claude_agent()
-        });
-        let mut shell = Shell::new(config, vec![Agent::new("Scout")], Vec::new());
-        let mut actions = Vec::new();
-        shell.start(&mut actions);
-        signed_in(&mut shell);
-        let mut info = ClaudeInfo::default();
-        info.account.email = "me@work.example".into();
-        shell.claude_info("work", Ok(info));
+        let (mut shell, mut actions) = two_claude_accounts();
         shell.send("Hello", false, Vec::new(), &mut actions);
         let session = shell.current.clone().unwrap();
         assert_eq!(shell.limits_account().as_deref(), Some(Connection::CLAUDE_AGENT));
