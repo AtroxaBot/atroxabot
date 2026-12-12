@@ -151,7 +151,7 @@ impl Editor {
     pub fn set_cursor(&mut self, byte: usize, select: bool) {
         self.cursor = self.text.floor_char_boundary(byte);
         if !select {
-            self.anchor = byte;
+            self.anchor = self.cursor;
         }
     }
 
