@@ -361,12 +361,6 @@ pub(crate) fn start(
 }
 
 impl AcpAgent {
-    /// Which agent it is.
-    #[must_use]
-    pub fn dialect(&self) -> sdk::Dialect {
-        self.product.dialect
-    }
-
     /// Sends the user's message with the `files` that go with it (pictures
     /// for the model to look at, the rest named by path); the reply arrives
     /// as events.
