@@ -132,44 +132,25 @@ pub enum Cli {
 /// What an account says while its tool's installer is open and the tool is not found yet.
 const INSTALLING: &str = "Installing: finish in the installer's window";
 
-/// What is known of a Claude account: what Claude Code said when asked.
+/// What is known of an account: what its tool said when asked.
 #[derive(Debug, Clone)]
-enum Account {
-    /// Being asked.
-    Checking,
-    /// Claude Code is not installed.
-    Missing,
-    /// It could not be asked; why.
-    Failed(String),
-    /// Its models and who is signed in.
-    Ready(Box<ClaudeInfo>),
-}
-
-/// What is known of a Codex account: what Codex said when asked.
-#[derive(Debug, Clone)]
-enum CodexAccount {
-    /// Being asked.
-    Checking,
-    /// Codex is not installed.
-    Missing,
-    /// It could not be asked; why.
-    Failed(String),
-    /// Its models and who is signed in.
-    Ready(Box<CodexInfo>),
-}
-
-/// What is known of an Antigravity or Grok Build account: what the agent said when asked.
-#[derive(Debug, Clone)]
-enum AcpAccount {
+enum Known<T> {
     /// Being asked, or not asked yet.
     Checking,
-    /// The agent is not installed.
+    /// Its tool is not installed.
     Missing,
     /// It could not be asked; why.
     Failed(String),
-    /// Its models and whether it is signed in.
-    Ready(Box<AcpInfo>),
+    /// Its models and who is signed in.
+    Ready(Box<T>),
 }
+
+/// What Claude Code said of a Claude account.
+type Account = Known<ClaudeInfo>;
+/// What Codex said of a Codex account.
+type CodexAccount = Known<CodexInfo>;
+/// What Antigravity or Grok Build said of one of its accounts.
+type AcpAccount = Known<AcpInfo>;
 
 /// How an account of Codex, Antigravity or Grok Build stands, for its row in the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
