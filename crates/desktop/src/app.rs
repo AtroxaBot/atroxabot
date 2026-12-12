@@ -383,7 +383,7 @@ pub enum Action {
     /// Open a link from a reply in the browser.
     OpenLink(String),
     /// Open a file or folder on this computer that a reply links to (`platform::open_file`).
-    OpenFile(std::path::PathBuf),
+    OpenFile(PathBuf),
     /// Look for a newer version, or download one: only ever because the user clicked.
     Update(update::Job),
     /// Move the downloaded version in and restart into it.
@@ -539,7 +539,7 @@ impl App {
             // Shown after the first frame so the user never sees a blank window.
             .with_visible(false)
             // The app draws its own title bar (`titlebar.rs`), in the scheme's colours.
-            .with_decorations(!crate::titlebar::CUSTOM);
+            .with_decorations(!titlebar::CUSTOM);
         // Undecorated, a window still casts the system's shadow.
         #[cfg(windows)]
         let attributes =
@@ -1079,7 +1079,7 @@ impl App {
             Action::StopTask { session, call } => match self.live.get(&session) {
                 Some(Live::Claude(agent)) => {
                     if !agent.stop_task(&call) {
-                        crate::log::error(format!("session {session}: Claude Code named no task for the call {call}"));
+                        log::error(format!("session {session}: Claude Code named no task for the call {call}"));
                     }
                 }
                 // Between turns the stop of Antigravity or Grok ends the commands it left running, all of
@@ -1976,9 +1976,9 @@ impl Live {
 /// copy in the app's own folder (`atroxabot_core::picture`). A pasted
 /// picture such a copy stands in for is the app's own file, and goes.
 /// Scaling a large picture takes a moment: not for the UI thread.
-fn attachable(picked: Vec<std::path::PathBuf>) -> Vec<String> {
+fn attachable(picked: Vec<PathBuf>) -> Vec<String> {
     let folder = Config::dir().map(|dir| dir.join("attachments")).ok();
-    let sent = |path: std::path::PathBuf| {
+    let sent = |path: PathBuf| {
         let Some(folder) = &folder else { return path };
         let sent = atroxabot_core::picture::sendable(&path, folder);
         if sent != path && path.starts_with(folder) {

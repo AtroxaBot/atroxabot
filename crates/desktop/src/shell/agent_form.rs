@@ -4,8 +4,7 @@
 //! under the message box, not here.
 
 use arboard::Clipboard;
-use atroxabot_core::Connection;
-use atroxabot_core::{Agent, AgentVoice, Autonomy, ConnectionKind};
+use atroxabot_core::{Agent, AgentVoice, Autonomy, Connection, ConnectionKind};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;

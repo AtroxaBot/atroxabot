@@ -21,6 +21,7 @@
 //! sidebar keeps listing it, and opening it reads them again.
 
 use super::Shell;
+use super::thread::Thread;
 use crate::app::Action;
 
 /// How long a process is kept for a session that is not looked at and has nothing to do, in seconds.
@@ -79,7 +80,7 @@ impl Shell {
     fn idle(&self) -> Vec<(u64, String)> {
         let open = self.current.as_deref();
         let called = self.call.as_ref().map(|call| call.session.as_str());
-        let idle = |(id, thread): &(&String, &super::thread::Thread)| {
+        let idle = |(id, thread): &(&String, &Thread)| {
             let wanted = open == Some(id.as_str()) || called == Some(id.as_str());
             let waiting = !thread.asks.is_empty()
                 || thread.queued.is_some()
@@ -87,8 +88,7 @@ impl Shell {
                 || thread.resume.is_some();
             thread.loaded && !wanted && !thread.live && !thread.at_work() && !waiting
         };
-        let since =
-            |(id, thread): (&String, &super::thread::Thread)| (thread.left.max(thread.session.updated), id.clone());
+        let since = |(id, thread): (&String, &Thread)| (thread.left.max(thread.session.updated), id.clone());
         self.threads.iter().filter(idle).map(since).collect()
     }
 
@@ -102,11 +102,8 @@ impl Shell {
     /// after that.
     fn resting(&self) -> Vec<(u64, String)> {
         let open = self.current.as_deref();
-        let waits = |(id, thread): &(&String, &super::thread::Thread)| {
-            thread.live && !thread.at_work() && open != Some(id.as_str())
-        };
-        let since =
-            |(id, thread): (&String, &super::thread::Thread)| (thread.left.max(thread.session.updated), id.clone());
+        let waits = |(id, thread): &(&String, &Thread)| thread.live && !thread.at_work() && open != Some(id.as_str());
+        let since = |(id, thread): (&String, &Thread)| (thread.left.max(thread.session.updated), id.clone());
         self.threads.iter().filter(waits).map(since).collect()
     }
 }
