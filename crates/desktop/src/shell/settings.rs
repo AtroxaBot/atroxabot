@@ -9,7 +9,7 @@
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
 use arboard::Clipboard;
-use atroxabot_core::{ClaudeMcpServer, Connection, ConnectionKind, McpServer, new_id};
+use atroxabot_core::{ClaudeMcpServer, Connection, ConnectionKind, McpServer, VoiceSettings, new_id};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -87,6 +87,19 @@ const CUSTOM: usize = PRESETS.len() - 1;
 /// The voice providers: what the config calls them, their name, and a line about them.
 const VOICE_PROVIDERS: [(&str, &str, &str); 2] =
     [("fish", "Fish Audio", "Expressive voices and clones"), ("elevenlabs", "ElevenLabs", "Fast, natural voices")];
+
+/// Saves `key` as the key of the voice provider at `index` of [`VOICE_PROVIDERS`]. The first one added is
+/// the one calls use; one added beside it leaves that to "Use for calls".
+fn add_voice(voice: &mut VoiceSettings, index: usize, key: String) {
+    let first = voice.fish_key.is_none() && voice.elevenlabs_key.is_none();
+    match index {
+        0 => voice.fish_key = Some(key),
+        _ => voice.elevenlabs_key = Some(key),
+    }
+    if first {
+        VOICE_PROVIDERS[index.min(VOICE_PROVIDERS.len() - 1)].0.clone_into(&mut voice.provider);
+    }
+}
 
 /// What the settings say under the accounts: the one thing no control says.
 const ACCOUNTS_NOTE: &str = "An account runs the tool you installed, as it is, on your own plan. Signing in opens \
@@ -942,7 +955,7 @@ impl Settings {
                 y += 42.0;
             }
             Adding::Voice(index) => {
-                let (key, name, _) = VOICE_PROVIDERS[index.min(VOICE_PROVIDERS.len() - 1)];
+                let (_, name, _) = VOICE_PROVIDERS[index.min(VOICE_PROVIDERS.len() - 1)];
                 let card = Rect::new(x, y, w, 148.0);
                 p.bordered(card, t.surface, theme::RADIUS, 1.0, t.border_focus);
                 p.label(name, theme::LABEL, card.x + 16.0, card.y + 14.0, t.text);
@@ -959,15 +972,7 @@ impl Settings {
                     ButtonStyle::Primary,
                     !typed.is_empty(),
                 ) {
-                    let voice = &mut shell.config.voice;
-                    match index {
-                        0 => voice.fish_key = Some(typed),
-                        _ => voice.elevenlabs_key = Some(typed),
-                    }
-                    // The first one added is the one calls use.
-                    if only || missing.len() == VOICE_PROVIDERS.len() {
-                        key.clone_into(&mut voice.provider);
-                    }
+                    add_voice(&mut shell.config.voice, index, typed);
                     changed = true;
                     self.add(Adding::Nothing);
                 }
@@ -1223,5 +1228,15 @@ mod tests {
         settings.tab = Tab::Integrations;
         settings.add(Adding::Mcp(true));
         assert_eq!((settings.visible(), settings.fields.focused()), (vec![NAME, URL, VARS], NAME));
+    }
+
+    #[test]
+    fn only_the_first_voice_provider_added_is_the_one_calls_use() {
+        let mut voice = VoiceSettings::default();
+        add_voice(&mut voice, 1, "eleven".into());
+        assert_eq!(voice.provider, "elevenlabs", "the first one added");
+        add_voice(&mut voice, 0, "fish".into());
+        assert_eq!(voice.fish_key.as_deref(), Some("fish"));
+        assert_eq!(voice.provider, "elevenlabs", "another one added waits for \"Use for calls\"");
     }
 }
