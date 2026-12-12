@@ -466,7 +466,6 @@ mod tests {
                 let bitmap = fonts.face(font).rasterize(glyph, 16.0).expect("CJK glyphs have ink");
                 assert!(bitmap.w > 4 && bitmap.h > 4);
             }
-            eprintln!("{c:?} -> font {font:?}, glyph {glyph}");
         }
     }
 

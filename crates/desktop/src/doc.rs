@@ -1334,6 +1334,11 @@ mod tests {
         markdown(&Fonts::load(), src, 400.0, None)
     }
 
+    /// A folder that is there, with pictures and a page in it.
+    fn assets_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")
+    }
+
     #[test]
     fn builds_pieces_in_reading_order() {
         let d = doc(
@@ -1429,7 +1434,7 @@ mod tests {
     #[test]
     fn pictures_on_disk_sit_side_by_side() {
         let fonts = Fonts::load();
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let folder = assets_dir();
         let src = "Lineup:\n![big](icon/256.png)\n![small](icon/64.png)\n![gone](icon/none.png)\n\n\
                    - `icon/missing.png` was never made\n\nAfter.";
         let d = Doc::markdown_in(&fonts, src, (600.0, 1.0), INK_TEXT, &folder, None);
@@ -1481,7 +1486,7 @@ mod tests {
 
     #[test]
     fn pictures_are_only_found_on_this_computer() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let assets = assets_dir();
         let icon = assets.join("icon").join("256.png");
         let absolute = icon.to_string_lossy().into_owned();
         assert_eq!(on_disk("icon/256.png", &assets).map(PathBuf::from), Some(assets.join("icon/256.png")));
@@ -1508,7 +1513,7 @@ mod tests {
 
     #[test]
     fn links_find_files_in_the_folder() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let assets = assets_dir();
         let page = assets.join("Inter-LICENSE.txt");
         for named in [
             "Inter-LICENSE.txt",
@@ -1571,7 +1576,7 @@ mod tests {
             assert!(!names_file(code), "{code}");
         }
         let fonts = Fonts::load();
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let assets = assets_dir();
         let src = "See `Inter-LICENSE.txt`, `missing.txt` and `x.len()`.\n\n| file |\n|---|\n| `icon/64.png` |";
         let d = Doc::markdown_in(&fonts, src, (600.0, 1.0), INK_TEXT, &assets, None);
         // Only the one that is there is a link, to the whole path.

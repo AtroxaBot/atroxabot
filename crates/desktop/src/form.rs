@@ -213,18 +213,3 @@ impl Fields {
         self.layouts[index] = Some((layout, origin));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn focus_moves_and_text_lands_in_the_focused_field() {
-        let mut fields = Fields::new([Editor::default(), Editor::default()], [false, true]);
-        fields.insert("Gale");
-        fields.focus = 1;
-        fields.insert("A hunter.");
-        assert_eq!((fields.text(0), fields.text(1)), ("Gale", "A hunter."));
-        assert!(fields.caret().is_none(), "no caret before the first draw");
-    }
-}

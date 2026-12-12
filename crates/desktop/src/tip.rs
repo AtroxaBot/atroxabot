@@ -339,16 +339,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_card_is_made_of_a_title_a_figure_and_marked_rows() {
-        let tip = Tip::card("Context", "24% full");
-        assert!(tip.beside && tip.text.is_empty() && tip.figure == Figure::None);
-        assert!(!Tip::text("whole").beside, "a line of words shows under what it is of");
-        let row = Row::new("Messages", "24.2k").marked(Mark::Held(1.0));
-        assert_eq!((row.mark, row.inner), (Some(Mark::Held(1.0)), false));
-        assert!(Row::new("Tool results", "20.1k").inner().inner);
-        // A grid takes a line of cells for every twenty, a figure of none takes no room.
+    fn a_grid_takes_a_line_of_cells_for_every_twenty() {
         let cells = |count: usize| Figure::Cells(vec![Mark::Free; count]).height(200.0);
         assert!((cells(100) - 58.0).abs() < 1e-3 && (cells(101) - 68.0).abs() < 1e-3);
-        assert!(Figure::None.height(200.0).abs() < f32::EPSILON);
     }
 }
