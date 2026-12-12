@@ -849,6 +849,21 @@ mod opening {
     }
 }
 
+#[cfg(test)]
+mod motion {
+    use super::*;
+
+    #[test]
+    fn less_motion_is_read_from_what_the_setting_prints() {
+        assert!(asks_less_motion(b"1\n"));
+        assert!(asks_less_motion(b"false\n"));
+        assert!(!asks_less_motion(b"0\n"));
+        assert!(!asks_less_motion(b"true\n"));
+        assert!(!asks_less_motion(b""));
+        assert!(!asks_less_motion(&[0xFF, 0xFE]));
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod terminal {
     use super::*;
@@ -940,16 +955,6 @@ mod tests {
         let _ = Command::new("taskkill").args(["/F", "/PID", &lasting]).output();
         assert!(!tied_runs, "the process it started ended with it");
         assert!(lasting_runs, "the user's process stays");
-    }
-
-    #[test]
-    fn less_motion_is_read_from_what_the_setting_prints() {
-        assert!(asks_less_motion(b"1\n"));
-        assert!(asks_less_motion(b"false\n"));
-        assert!(!asks_less_motion(b"0\n"));
-        assert!(!asks_less_motion(b"true\n"));
-        assert!(!asks_less_motion(b""));
-        assert!(!asks_less_motion(&[0xFF, 0xFE]));
     }
 
     /// Opens a real console window for a moment: `cargo test -p atroxabot terminal -- --ignored`.
