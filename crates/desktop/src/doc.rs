@@ -242,8 +242,6 @@ struct Builder<'a> {
     texts: Vec<TextPiece>,
     decos: Vec<DecoPiece>,
     codes: usize,
-    /// Ink of emphasised (italic) text.
-    emphasis_ink: u8,
     /// The folder a picture's relative path is from; an empty one finds
     /// only pictures named from the root.
     folder: &'a Path,
@@ -357,8 +355,7 @@ impl Doc {
     ) -> Self {
         let blocks = markdown::parse(src);
         let key = (width.to_bits(), scale.to_bits());
-        let mut b =
-            Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, emphasis_ink: base_ink, folder };
+        let mut b = Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, folder };
         let mut block_ends = Vec::with_capacity(blocks.len());
         let mut y = 0.0;
         let mut reused = 0;
@@ -715,8 +712,6 @@ impl Builder<'_> {
                 INK_LINK
             } else if mark.code {
                 INK_CODE
-            } else if mark.emphasis {
-                self.emphasis_ink
             } else {
                 base_ink
             };
@@ -1363,6 +1358,34 @@ mod tests {
         let tabbed = Doc::diff(&fonts, &[(DiffKind::Context, "\tx\r".to_owned())], style, 300.0, 1.0);
         assert_eq!(tabbed.texts[0].text, "     x");
         assert!(washes(&Doc::diff(&fonts, &[], style, 300.0, 1.0)).is_empty());
+    }
+
+    #[test]
+    fn a_quote_mutes_what_it_emphasises() {
+        use crate::text::{Align, GlyphAtlas};
+        let fonts = Fonts::load();
+        // The inks a piece draws its glyphs in, one of each.
+        let inks = |piece: &TextPiece| -> Vec<u8> {
+            let mut inks = Vec::new();
+            let seen = [0.0, 0.0, 1000.0, 1000.0];
+            let placed =
+                piece.layout.place(&fonts, &mut GlyphAtlas::default(), (0.0, 0.0), (Align::Left, 0.0), seen, |g| {
+                    if !inks.contains(&g.ink) {
+                        inks.push(g.ink);
+                    }
+                });
+            assert!(placed);
+            inks
+        };
+        let d =
+            markdown(&fonts, "plain *soft* **strong** ***both***\n\n> plain *soft* **strong** ***both***", 600.0, None);
+        assert_eq!(d.texts[0].text, d.texts[1].text);
+        assert_eq!(inks(&d.texts[0]), [INK_TEXT]);
+        // Emphasis in a quote is as quiet as the quote, not as bright as the text around the quote.
+        assert_eq!(inks(&d.texts[1]), [INK_MUTED]);
+        // A link and code keep their own ink there.
+        let d = markdown(&fonts, "> see *[the page](https://example.com)* and `code`", 600.0, None);
+        assert_eq!(inks(&d.texts[0]), [INK_MUTED, INK_LINK, INK_CODE]);
     }
 
     #[test]
