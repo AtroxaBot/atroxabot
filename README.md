@@ -1360,7 +1360,7 @@ Licensed under either of Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE
 ([`LICENSE-MIT`](LICENSE-MIT)) at your option. The renderer, text engine and widgets come from
 [OpenRP](https://github.com/Luvarly/openrp), under the same licenses.
 
-The bundled fonts keep their own licenses: Inter, Literata and JetBrains Mono (SIL Open Font License),
+The bundled fonts keep their own licenses: Inter and JetBrains Mono (SIL Open Font License),
 Twemoji Mozilla (Apache 2.0 code, CC-BY 4.0 graphics) and Lucide (ISC); see `crates/desktop/assets/`.
 The outlines of the platforms' marks in `crates/desktop/assets/logos/` are from Simple Icons (CC0); the
 marks themselves are trademarks of their owners.
