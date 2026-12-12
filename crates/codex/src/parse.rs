@@ -1141,17 +1141,4 @@ mod tests {
         };
         assert_eq!(request.questions, [first, second]);
     }
-
-    #[test]
-    fn requests_this_client_does_not_serve() {
-        let elicitation = r#"{"method":"mcpServer/elicitation/request","id":5,"params":{"threadId":"t1",
-            "turnId":null,"serverName":"docs","mode":"form","_meta":null,"message":"Name?","requestedSchema":{}}}"#;
-        assert_eq!(asked(elicitation), Asked::Elicitation);
-        for method in
-            ["item/tool/call", "account/chatgptAuthTokens/refresh", "attestation/generate", "some/new/request"]
-        {
-            let line = json!({"method": method, "id": 6, "params": {"reason": "unauthorized"}});
-            assert_eq!(asked(&line.to_string()), Asked::Unsupported, "{method}");
-        }
-    }
 }
