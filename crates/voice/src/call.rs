@@ -262,9 +262,7 @@ impl Call {
         options: CallOptions,
         on_event: impl Fn(CallEvent) + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        if config.api_key.is_empty() {
-            return Err(Error::MissingKey(config.provider));
-        }
+        provider::require_key(&config)?;
         let shared = Arc::new(Shared::new());
         let config = Arc::new(config);
         let (sender, receiver) = mpsc::channel();

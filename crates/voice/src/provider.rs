@@ -109,7 +109,7 @@ fn decode_pcm(carry: &mut Option<u8>, mut bytes: &[u8], samples: &mut Vec<i16>) 
     *carry = rest.first().copied();
 }
 
-fn require_key(config: &VoiceConfig) -> Result<(), Error> {
+pub(crate) fn require_key(config: &VoiceConfig) -> Result<(), Error> {
     if config.api_key.is_empty() { Err(Error::MissingKey(config.provider)) } else { Ok(()) }
 }
 
