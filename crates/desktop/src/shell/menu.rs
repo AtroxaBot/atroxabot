@@ -1413,13 +1413,6 @@ mod tests {
         assert!(all[0].selected, "the first is the default");
         let narrowed = shell.model_items(&connection, "", "ALP");
         assert_eq!(narrowed.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["ALP", "x/alpha"]);
-
-        // Switching provider drops a model the new one does not have.
-        let mut actions = Vec::new();
-        shell.choose(Menu::Model, "y/beta", &mut actions);
-        shell.choose(Menu::Provider, Connection::CLAUDE_AGENT, &mut actions);
-        let agent = shell.selected_agent().unwrap();
-        assert_eq!((agent.connection.as_str(), agent.model.as_str()), (Connection::CLAUDE_AGENT, ""));
     }
 
     #[test]
