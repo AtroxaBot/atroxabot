@@ -239,8 +239,6 @@ pub enum Event {
     UserMessage {
         /// The `client_id` it was sent with ([`Session::send`]).
         client_id: Option<String>,
-        /// Its text.
-        text: String,
     },
     /// Streamed text of the reply.
     TextDelta {
@@ -336,8 +334,8 @@ pub struct Tool {
     pub exit_code: Option<i64>,
     /// The changes to files it makes.
     pub diffs: Vec<Diff>,
-    /// The files it touches, each with a line where the binary says.
-    pub locations: Vec<(String, Option<u64>)>,
+    /// The files it touches.
+    pub locations: Vec<String>,
     /// The tool's input, as the binary gave it; `null` when it did not.
     pub input: Value,
     /// Whether it is a tool of an MCP server.

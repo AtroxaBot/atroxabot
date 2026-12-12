@@ -238,7 +238,7 @@ impl Policy {
     /// Whether every file `tool` touches is the agent's own: in its folder, or among its notes.
     fn within(&self, tool: &sdk::Tool) -> bool {
         let changed = tool.diffs.iter().map(|diff| diff.path.as_str());
-        let mut touched = changed.chain(tool.locations.iter().map(|(path, _)| path.as_str())).peekable();
+        let mut touched = changed.chain(tool.locations.iter().map(String::as_str)).peekable();
         touched.peek().is_some() && touched.all(|path| self.owns(Path::new(path)))
     }
 
@@ -468,7 +468,7 @@ fn call_of(tool: &sdk::Tool) -> (String, Value) {
     let given = |key: &str| tool.input.get(key).and_then(Value::as_str).map(str::to_owned);
     let file = || {
         let changed = tool.diffs.first().map(|diff| diff.path.clone());
-        changed.or_else(|| tool.locations.first().map(|(path, _)| path.clone())).unwrap_or_default()
+        changed.or_else(|| tool.locations.first().cloned()).unwrap_or_default()
     };
     // What it is given says most; where it gives nothing, what it calls itself does.
     let or_given = |shaped: Value| if tool.input.is_object() { tool.input.clone() } else { shaped };
@@ -725,7 +725,7 @@ impl Mapper {
                 self.begin(&mut out);
             }
             // A message handed over during the turn is taken in: the model reads it here.
-            sdk::Event::UserMessage { client_id: Some(id), .. } => {
+            sdk::Event::UserMessage { client_id: Some(id) } => {
                 let taken = lock(&self.shared).follow_ups.remove(&id);
                 if let Some(FollowUp { id, text, files }) = taken {
                     self.text_of = None;
@@ -926,7 +926,7 @@ mod tests {
         assert_eq!(opened, [AgentEvent::Remote("s1".into()), AgentEvent::Status(String::new())]);
         assert_eq!(mapper.map(sdk::Event::TurnStarted), [AgentEvent::Working, AgentEvent::ReplyStarted]);
         // Its own prompt comes back, and is not a follow-up.
-        assert!(mapper.map(sdk::Event::UserMessage { client_id: None, text: "Run the tests".into() }).is_empty());
+        assert!(mapper.map(sdk::Event::UserMessage { client_id: None }).is_empty());
         let text = |of: &str, text: &str| sdk::Event::TextDelta { message_id: Some(of.into()), text: text.into() };
         assert_eq!(mapper.map(text("m1", "I'll run ")), [AgentEvent::Text("I'll run ".into())]);
         assert_eq!(mapper.map(text("m1", "them.")), [AgentEvent::Text("them.".into())]);
@@ -1081,7 +1081,7 @@ mod tests {
         mapper.map(sdk::Event::TurnStarted);
         let follow_up = FollowUp { id: "f1".into(), text: "Also the docs".into(), files: Vec::new() };
         lock(&mapper.shared).follow_ups.insert("f1".into(), follow_up);
-        let taken = mapper.map(sdk::Event::UserMessage { client_id: Some("f1".into()), text: "Also the docs".into() });
+        let taken = mapper.map(sdk::Event::UserMessage { client_id: Some("f1".into()) });
         assert!(matches!(&taken[..], [AgentEvent::FollowUp { id, text, .. }] if id == "f1" && text == "Also the docs"));
 
         // Out of quota: the app is told, to wait for it or go on elsewhere.

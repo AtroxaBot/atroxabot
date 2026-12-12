@@ -552,7 +552,7 @@ impl Machine {
             }
             (Awaiting::Interject(message), Ok(_)) => {
                 // Queued: the agent reads it at its next step, in the turn that runs.
-                out.events.push(Event::UserMessage { client_id: message.client_id.clone(), text: message.text() });
+                out.events.push(Event::UserMessage { client_id: message.client_id.clone() });
             }
             // Not taken: the caller sees no `UserMessage` and sends it again.
             (Awaiting::Interject(_), Err(_)) => {}
@@ -714,7 +714,7 @@ impl Machine {
         out.lines.push(self.request("session/prompt", params, Awaiting::Prompt(id)));
         self.prompts += 1;
         self.begin(out);
-        out.events.push(Event::UserMessage { client_id: message.client_id.clone(), text: message.text() });
+        out.events.push(Event::UserMessage { client_id: message.client_id.clone() });
     }
 
     /// Puts a message into the running turn, Grok's way: the agent reads it at its next step, and what runs
@@ -1423,10 +1423,7 @@ mod tests {
         let out = machine.command(say("hello", "m1"));
         assert_eq!(methods(&out), ["session/prompt"]);
         assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "hello"}]}));
-        assert_eq!(
-            out.events,
-            [Event::TurnStarted, Event::UserMessage { client_id: Some("m1".into()), text: "hello".into() }]
-        );
+        assert_eq!(out.events, [Event::TurnStarted, Event::UserMessage { client_id: Some("m1".into()) }]);
 
         let out = update(
             &mut machine,
@@ -1463,7 +1460,7 @@ mod tests {
         machine.command(say("first", "m1"));
         let out = machine.command(say("and this", "m2"));
         assert_eq!(methods(&out), ["session/prompt"]);
-        assert_eq!(out.events, [Event::UserMessage { client_id: Some("m2".into()), text: "and this".into() }]);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("m2".into()) }]);
         let out = answer(&mut machine, 3, r#"{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1}}"#);
         assert!(out.events.is_empty());
         let out = answer(&mut machine, 4, r#"{"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":2}}"#);
@@ -1483,7 +1480,7 @@ mod tests {
         machine.command(say("go", "m1"));
         let out = machine.command(steer("faster"));
         assert_eq!(methods(&out), ["session/prompt"]);
-        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f".into()), text: "faster".into() }]);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f".into()) }]);
     }
 
     #[test]
@@ -2049,7 +2046,7 @@ mod tests {
         assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "text": "faster"}));
         assert!(out.events.is_empty(), "taken in only once queued");
         let out = answer(&mut machine, 4, r#"{"status":"queued"}"#);
-        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f1".into()), text: "faster".into() }]);
+        assert_eq!(out.events, [Event::UserMessage { client_id: Some("f1".into()) }]);
         // One it does not take is not reported: the caller sends it again.
         let steer = Command::Steer(Message { parts: vec![Part::Text("no".into())], client_id: Some("f2".into()) });
         machine.command(steer);

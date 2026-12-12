@@ -540,13 +540,12 @@ pub(crate) fn tool(known: Option<Tool>, update: &Value) -> Option<Tool> {
         }
     }
     if let Some(locations) = field(update, "locations").as_array() {
-        let place = |location: &Value| Some((opt_text(location, "path")?, field(location, "line").as_u64()));
-        tool.locations = locations.iter().filter_map(place).collect();
+        tool.locations = locations.iter().filter_map(|location| opt_text(location, "path")).collect();
     }
     if tool.locations.is_empty() && !tool.mcp {
         // A call that says no place may still be given the file it is about.
         let given = first_text(&tool.input, &["file_path", "filePath", "TargetFile", "AbsolutePath"]);
-        tool.locations.extend(given.map(|path| (path, None)));
+        tool.locations.extend(given);
     }
     let mut said = None;
     if let Some(content) = field(update, "content").as_array() {
@@ -906,10 +905,10 @@ mod tests {
 
         // The place a call says counts; without one, the file it is given does.
         let read = json!({"toolCallId": "t", "kind": "read", "rawInput": {"file_path": "/work/a.rs"}});
-        assert_eq!(tool(None, &read).unwrap().locations, [("/work/a.rs".to_owned(), None)]);
+        assert_eq!(tool(None, &read).unwrap().locations, ["/work/a.rs"]);
         let edit = json!({"toolCallId": "t", "kind": "edit", "rawInput": {"TargetFile": "/work/b.rs"},
             "locations": [{"path": "/work/c.rs"}]});
-        assert_eq!(tool(None, &edit).unwrap().locations, [("/work/c.rs".to_owned(), None)]);
+        assert_eq!(tool(None, &edit).unwrap().locations, ["/work/c.rs"]);
 
         // What a command printed is given without the binary's lines on when it ran.
         let wrapped = "Created At: 10:00\nCompleted At: 10:01\nCommand exited with code 0.\n\nCommand output:\nok\n";
@@ -945,7 +944,7 @@ mod tests {
                         {"type": "diff", "newText": "nowhere"}]});
         let call = tool(None, &edit).unwrap();
         assert_eq!(call.kind, ToolKind::Edit);
-        assert_eq!(call.locations, [("/work/main.rs".to_owned(), Some(12))]);
+        assert_eq!(call.locations, ["/work/main.rs"]);
         assert_eq!(call.diffs.len(), 2);
         assert_eq!(call.diffs[0].old_text.as_deref(), Some("a"));
         assert_eq!(call.diffs[1], Diff { path: "/work/new.rs".into(), old_text: None, new_text: "c".into() });
