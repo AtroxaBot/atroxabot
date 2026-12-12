@@ -304,7 +304,6 @@ impl Blocks {
                 }
             }
             "message_stop" => return Ok(true),
-            "ping" => on_event(StreamEvent::Ping),
             "error" => {
                 let code = match value.pointer("/error/type").and_then(Value::as_str).unwrap_or_default() {
                     "" => None,
@@ -556,7 +555,7 @@ mod tests {
         feed(r#"{"type":"ping"}"#);
         feed(r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":4}}"#);
         assert!(feed(r#"{"type":"message_stop"}"#));
-        assert_eq!(events, [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into()), StreamEvent::Ping]);
+        assert_eq!(events, [StreamEvent::Reasoning("Hm.".into()), StreamEvent::Text("Hi".into())]);
 
         let done = blocks.completion();
         assert_eq!(done.usage, Usage { input_tokens: 10, output_tokens: 4, cached_tokens: 5, cache_write_tokens: 2 });

@@ -1184,7 +1184,6 @@ impl ApiEngine {
                     );
                 }
                 StreamEvent::Completed(done) => completion = Some(done),
-                StreamEvent::Ping => {}
             });
             let error = match (result, completion) {
                 (Ok(true), Some(completion)) => return Ok(Some(completion)),

@@ -185,9 +185,6 @@ pub enum StreamEvent {
     Text(String),
     /// A chunk of the model's reasoning, for servers that stream it.
     Reasoning(String),
-    /// A keep-alive from the server; it sends one every 15 seconds while the
-    /// model works, so a silent connection means a dead one.
-    Ping,
     /// Claude ran one of Anthropic's server tools (a web search, a page
     /// fetch); nothing is asked of the caller.
     ServerTool {
@@ -269,10 +266,9 @@ impl Client {
 }
 
 /// Reads `response` as server-sent events, handing each to `handle` until it
-/// returns `Ok(true)`: the response is complete. Comments are the server's
-/// keep-alives. Returns `Ok(true)` when complete and `Ok(false)` when
-/// `cancel` was raised or the stream ended first; `cancel` is checked
-/// between lines.
+/// returns `Ok(true)`: the response is complete. Returns `Ok(true)` when
+/// complete and `Ok(false)` when `cancel` was raised or the stream ended
+/// first; `cancel` is checked between lines.
 pub(crate) fn read_events(
     response: ureq::http::Response<ureq::Body>,
     cancel: &AtomicBool,
@@ -292,10 +288,6 @@ pub(crate) fn read_events(
             ended = true;
             String::new()
         });
-        if line.starts_with(':') {
-            on_event(StreamEvent::Ping);
-            continue;
-        }
         let Some(event) = decoder.line(&line) else {
             if decoder.pending() > MAX_EVENT {
                 return Err(too_large("event"));
