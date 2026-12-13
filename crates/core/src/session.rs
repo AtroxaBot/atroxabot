@@ -221,14 +221,63 @@ pub struct Session {
     /// [`Session::workdir`] is a folder in it once it is made. See [`crate::worktree`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// Set on a session forked from another ([`Session::fork_at`]) whose account's engine has yet to
+    /// copy that one's conversation: until it has, [`Session::remote`] is still the other session's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
+    /// It began as a fork of another session: the sidebar marks it, as it has that one's title.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forked: bool,
+    /// How many replies a fork took from the session it came from. What they used was that
+    /// session's: it is counted there, once ([`crate::stats::Ledger::collect`]).
+    #[serde(skip_serializing_if = "is_nil")]
+    pub copied: usize,
+    /// The entry from which replies' marks ([`Reply::mark`]) are of the conversation
+    /// [`Session::remote`] names: an earlier reply was written in another one (on another
+    /// account, or before a fork), which the engine cannot be asked to cut this one at.
+    #[serde(skip_serializing_if = "is_nil")]
+    pub marks_from: usize,
+    /// The provider, model and effort its last message went with, as the session kept them then:
+    /// the conversation says where the next one goes with another. `None` before a message went
+    /// (and in a session older than this), when there is nothing to tell a change from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_with: Option<Choice>,
     /// What was said and done, oldest first.
     pub entries: Vec<Entry>,
+}
+
+/// What a session thinks with: [`Session::provider`], [`Session::model`] and [`Session::effort`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    /// The provider's id.
+    pub provider: String,
+    /// The model, as the provider's list names it; empty for the provider's default.
+    pub model: String,
+    /// The effort; empty for the model's usual one.
+    pub effort: String,
+}
+
+/// What an account's engine is asked when a session forked from another sends its first message:
+/// to take that one's conversation ([`Session::remote`]) up as a copy of its own, cut where the
+/// fork was made. Claude Code does (`--fork-session`, `--resume-session-at`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fork {
+    /// The engine's id of the last message the copy keeps ([`Reply::mark`]); empty for all of them.
+    pub at: String,
 }
 
 /// Whether a number is 0: such a field is left out of the file.
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
 fn is_zero(number: &u64) -> bool {
     *number == 0
+}
+
+/// Whether a count is 0: such a field is left out of the file.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
+fn is_nil(count: &usize) -> bool {
+    *count == 0
 }
 
 /// One kind of thing a context holds, and the tokens it takes.
@@ -349,6 +398,11 @@ pub struct Reply {
     pub problem: String,
     /// When it ended, in Unix seconds; 0 for a reply saved before replies were dated.
     pub at: u64,
+    /// Its last message's id in its account engine's own record of the conversation
+    /// ([`crate::AgentEvent::Mark`]): where a fork made after it cuts that record ([`Fork::at`]).
+    /// Empty where the engine says none: an API engine, whose context is the entries themselves.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mark: String,
 }
 
 impl Reply {
@@ -581,6 +635,78 @@ impl Session {
         }
     }
 
+    /// A session of its own that takes this one's conversation up before its entry `end`: the
+    /// same agent's, in the same folder, with the same provider, model and effort. This one is
+    /// left as it is. `copies` when the engine of its account can copy its own record of a
+    /// conversation, as Claude Code does.
+    ///
+    /// What the fork's engine knows of the conversation:
+    ///
+    /// * An API engine reads the entries, which the fork shares (a reply is not copied), under the
+    ///   system prompt this session began with: what the provider cached of them serves both.
+    /// * An engine that `copies` is asked to at the fork's first message ([`Session::fork`]),
+    ///   where the cut is one it can name: after a reply that kept its [`Reply::mark`], or after
+    ///   everything. Until then the fork holds this session's [`Session::remote`].
+    /// * Any other is told what was said, as an account is that takes a session over: the fork
+    ///   starts without a `remote`.
+    ///
+    /// A fork of a session in a worktree asks for one of its own, which starts from what that one
+    /// has committed: it works in this session's folder there until its first message makes it.
+    #[must_use]
+    pub fn fork_at(&self, end: usize, copies: bool) -> Self {
+        let end = end.min(self.entries.len());
+        let all = self.entries[end..].iter().all(|entry| matches!(entry, Entry::Note { .. }));
+        // What the app said between messages at the cut belongs to what came after it.
+        let kept = self.entries[..end].iter().rposition(|entry| !matches!(entry, Entry::Note { .. }));
+        let mut entries = self.entries[..kept.map_or(0, |last| last + 1)].to_vec();
+        let mark = match entries.last() {
+            Some(Entry::Reply(reply)) => reply.mark.as_str(),
+            _ => "",
+        };
+        // The cut is named by its mark, so that what this session says after the fork was made is
+        // not copied with it; a mark of another conversation than the engine holds names nothing.
+        let marked = !mark.is_empty() && kept.is_some_and(|last| last >= self.marks_from);
+        let native = copies && !self.remote.is_empty() && !entries.is_empty() && (all || marked);
+        let fork = native.then(|| Fork { at: if marked { mark.to_owned() } else { String::new() } });
+        let taken = entries.iter().filter(|entry| matches!(entry, Entry::Reply(_))).count();
+        if !entries.is_empty() {
+            let from = self.title.trim();
+            let text =
+                if from.is_empty() { "Forked".to_owned() } else { format!("Forked from \u{201c}{from}\u{201d}") };
+            entries.push(Entry::Note { text });
+        }
+        // A worktree is one session's: the fork's starts where this one's stands.
+        let apart = self.worktree.as_ref().is_some_and(Worktree::made);
+        let workdir = if apart && !Path::new(&self.workdir).is_dir() { self.origin() } else { self.workdir.clone() };
+        Self {
+            title: self.title.clone(),
+            named: self.named,
+            workdir,
+            worktree: self.worktree.as_ref().map(|_| Worktree::default()),
+            remote: if native { self.remote.clone() } else { String::new() },
+            account: if native { self.account.clone() } else { String::new() },
+            // The engine goes on counting where the conversation it copies stood.
+            metered: if native { self.metered.clone() } else { Vec::new() },
+            fork,
+            forked: true,
+            copied: taken,
+            marks_from: if native { self.marks_from } else { 0 },
+            sent_with: self.sent_with.clone(),
+            window: self.window,
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            context: if all { self.context.clone() } else { Vec::new() },
+            // In a worktree of its own it works in another folder: its prompt is made anew.
+            system: if apart { String::new() } else { self.system.clone() },
+            memory: self.memory.clone(),
+            cached_until: if all && !apart { self.cached_until } else { 0 },
+            blind: self.blind,
+            entries,
+            ..Self::new(&self.agent)
+        }
+    }
+
     /// Gives `agent` the provider, model and effort this session keeps,
     /// when it keeps any and its provider still exists (`known`): a
     /// session thinks with its own choice, not with what its agent was
@@ -593,6 +719,13 @@ impl Session {
         }
     }
 
+    /// Notes that a message goes with the provider, model and effort the session keeps now.
+    /// Returns whether the message before it went with another: `false` for the first one.
+    pub fn sends_with_another(&mut self) -> bool {
+        let now = Choice { provider: self.provider.clone(), model: self.model.clone(), effort: self.effort.clone() };
+        self.sent_with.replace(now).is_some_and(|before| self.sent_with.as_ref() != Some(&before))
+    }
+
     /// Makes `agent`'s provider, model and effort this session's own.
     pub fn keep_choice(&mut self, agent: &Agent) {
         // Another provider or model has nothing of this conversation cached.
@@ -602,6 +735,21 @@ impl Session {
         agent.connection.clone_into(&mut self.provider);
         agent.model.clone_into(&mut self.model);
         agent.effort.clone_into(&mut self.effort);
+    }
+
+    /// The entries that are the session's own: all of them, or for a fork those after the
+    /// replies it took from the session it came from ([`Session::copied`]), which were used there.
+    #[must_use]
+    pub fn own(&self) -> &[Entry] {
+        if self.copied == 0 {
+            return &self.entries;
+        }
+        let mut left = self.copied;
+        let last = self.entries.iter().position(|entry| {
+            left -= usize::from(matches!(entry, Entry::Reply(_)));
+            left == 0
+        });
+        last.map_or(&[], |last| &self.entries[last + 1..])
     }
 
     /// The folder it works in: its own, or the home directory.
@@ -825,6 +973,7 @@ impl Session {
             provider: self.provider.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            forked: self.forked,
         }
     }
 }
@@ -862,6 +1011,9 @@ pub struct SessionSummary {
     /// How hard it thinks ([`Session::effort`]).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    /// It began as a fork of another session ([`Session::forked`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forked: bool,
 }
 
 /// A session whose messages contain the search text.
@@ -2405,5 +2557,152 @@ mod tests {
         assert!(matches!(&reply.blocks[0], Block::Tool(call) if call.output.as_deref() != Some("late")));
         assert!(Entry::Summary { text: "a".into() }.is(&Entry::Summary { text: "a".into() }));
         assert!(!Entry::from(Reply::default()).is(&Entry::from(Reply::default())), "equal, but not the same");
+    }
+
+    /// A session of three turns on an account whose engine said where each reply ends.
+    fn marked() -> Session {
+        let mut session = Session::new("scout");
+        for (prompt, mark) in [("one", "m-1"), ("two", "m-2"), ("three", "m-3")] {
+            turn(&mut session, prompt, 100);
+            session.apply(&AgentEvent::Mark(mark.into()));
+        }
+        session.remote = "theirs".into();
+        session.account = "claude".into();
+        session.metered = vec![Spent { model: "m".into(), cost: 2.0, ..Spent::default() }];
+        session.system = "You are Scout.".into();
+        session.context = vec![ContextPart::new("Messages", 9)];
+        session.cached_until = 77;
+        "/work".clone_into(&mut session.workdir);
+        session
+    }
+
+    #[test]
+    fn a_fork_takes_the_conversation_up_before_an_entry_and_shares_what_it_keeps() {
+        let source = marked();
+        let before = source.clone();
+        // After the second turn's reply: the first four entries, and a line that says where they are from.
+        let fork = source.fork_at(4, true);
+        assert_eq!(source, before, "the session it was forked from is left as it is");
+        assert_eq!(fork.entries.len(), 5);
+        assert!(fork.entries.iter().zip(&source.entries).take(4).all(|(theirs, ours)| theirs.is(ours)));
+        assert_eq!(fork.entries[4], Entry::Note { text: "Forked from \u{201c}one\u{201d}".into() });
+        assert!(fork.id != source.id && valid_id(&fork.id));
+        assert_eq!((fork.agent.as_str(), fork.title.as_str(), fork.workdir.as_str()), ("scout", "one", "/work"));
+        assert!(fork.summary().forked && !source.summary().forked, "the sidebar tells the two apart");
+        // Its engine copies the conversation it has, up to the reply the fork was made after.
+        assert_eq!((fork.remote.as_str(), fork.account.as_str()), ("theirs", "claude"));
+        assert_eq!(fork.fork, Some(Fork { at: "m-2".into() }));
+        assert_eq!(fork.metered, source.metered, "it goes on counting where that conversation stood");
+        assert_eq!(fork.system, source.system, "an API reads it under the same prompt: its cache serves both");
+        assert!(fork.context.is_empty() && fork.cached_until == 0, "what was known of the whole is not of a part");
+
+        // All of it, and what was known of it still holds. The cut is named all the same: what
+        // the session says after the fork was made is not the fork's.
+        let whole = source.fork_at(usize::MAX, true);
+        assert_eq!(whole.fork, Some(Fork { at: "m-3".into() }));
+        assert_eq!((whole.entries.len(), whole.cached_until, whole.copied), (7, 77, 3));
+        assert_eq!(whole.context, source.context);
+        assert_eq!((fork.copied, source.copied), (2, 0), "the replies it took, whose usage is the session's");
+
+        // Its engine holds another conversation since (it moved to another account): the marks of
+        // what was said before name nothing in it. Such a cut is told, not copied; all of it is copied whole.
+        let mut moved = source.clone();
+        moved.apply(&AgentEvent::Remote("another".into()));
+        turn(&mut moved, "four", 100);
+        moved.apply(&AgentEvent::Mark("m-4".into()));
+        let before = moved.fork_at(4, true);
+        assert_eq!((before.fork, before.remote.as_str()), (None, ""), "a mark of the conversation before");
+        assert_eq!(moved.fork_at(usize::MAX, true).fork, Some(Fork { at: "m-4".into() }));
+        let mut unmarked = moved.clone();
+        unmarked.apply(&AgentEvent::Remote("a third".into()));
+        assert_eq!(unmarked.fork_at(usize::MAX, true).fork, Some(Fork::default()), "all of it needs no mark");
+
+        // Before a message (to say it another way): the line the app wrote over it goes with it.
+        let mut noted = source.clone();
+        noted.entries.insert(4, Entry::Note { text: "Another model from here".into() });
+        let earlier = noted.fork_at(5, true);
+        assert_eq!(earlier.entries.len(), 5, "four of the conversation, and where they are from");
+        assert_eq!(earlier.fork, Some(Fork { at: "m-2".into() }));
+
+        // The engine's conversation is theirs alone once it has one: the copy is asked for once.
+        let mut started = fork.clone();
+        started.apply(&AgentEvent::Remote("mine".into()));
+        assert_eq!((started.remote.as_str(), started.fork), ("mine", None));
+    }
+
+    #[test]
+    fn a_fork_and_the_session_it_came_from_are_saved_apart() {
+        // What makes sharing replies safe on disk: the store keeps what it wrote by session, so the
+        // fork is written whole and neither one's later saves touch the other's files.
+        let mut store = store("fork-saved-apart");
+        let mut source = marked();
+        store.save(&source).unwrap();
+        let mut fork = source.fork_at(4, true);
+        store.save(&fork).unwrap();
+        turn(&mut fork, "another way", 100);
+        store.save(&fork).unwrap();
+        turn(&mut source, "four", 100);
+        store.save(&source).unwrap();
+        for session in [&source, &fork] {
+            let read = read_back(&store, &session.id).unwrap();
+            assert_eq!((&read.entries, read.forked), (&session.entries, session.forked));
+        }
+        // A reply the fork changes is its own copy: the source keeps what was said.
+        let said = source.entries[1].clone();
+        if let Entry::Reply(reply) = &mut fork.entries[1] {
+            Arc::make_mut(reply).problem = "changed in the fork".into();
+        }
+        store.save(&fork).unwrap();
+        assert_eq!(read_back(&store, &source.id).unwrap().entries[1], said);
+        assert_eq!(read_back(&store, &fork.id).unwrap().entries, fork.entries);
+    }
+
+    #[test]
+    fn a_fork_no_engine_can_copy_is_told_what_was_said() {
+        let source = marked();
+        // An engine that copies nothing, a cut it cannot name, and a conversation it never had.
+        let mut unmarked = source.clone();
+        if let Entry::Reply(reply) = &mut unmarked.entries[1] {
+            Arc::make_mut(reply).mark.clear();
+        }
+        let fresh = Session { remote: String::new(), ..source.clone() };
+        for fork in [source.fork_at(4, false), unmarked.fork_at(2, true), fresh.fork_at(4, true)] {
+            assert_eq!((fork.remote.as_str(), fork.account.as_str(), &fork.fork), ("", "", &None));
+            assert!(fork.metered.is_empty(), "a conversation of its own is counted from nothing");
+            assert!(matches!(fork.entries.last(), Some(Entry::Note { .. })));
+            assert!(!fork.digest(10_000).is_empty(), "what an account that takes it over is told");
+        }
+        // Before the first message there is nothing to take up: a new session in the same folder.
+        let empty = source.fork_at(0, true);
+        assert!(empty.entries.is_empty() && empty.remote.is_empty() && empty.fork.is_none());
+        assert_eq!(empty.workdir, "/work");
+    }
+
+    #[test]
+    fn a_fork_of_a_session_in_a_worktree_asks_for_one_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-fork-{}", new_id()));
+        fs::create_dir_all(dir.join("tree/src")).unwrap();
+        let tree = dir.join("tree").display().to_string();
+        let mut source = marked();
+        source.workdir = dir.join("tree/src").display().to_string();
+        source.worktree = Some(Worktree {
+            repo: dir.join("repo").display().to_string(),
+            path: tree,
+            branch: "atroxabot/one-1".into(),
+            base: "main".into(),
+            start: "abc".into(),
+        });
+        // It starts where that one stands: in its folder, until its first message makes its own.
+        let fork = source.fork_at(4, true);
+        assert_eq!(fork.worktree, Some(Worktree::default()), "wanted, and not made: no two sessions share one");
+        assert_eq!(fork.workdir, source.workdir);
+        assert!(fork.system.is_empty(), "it works in another folder: its prompt is made anew");
+        assert!(fork.fork.is_some(), "Claude Code takes a conversation up from another folder");
+        // That worktree was taken away since: the folder it stood for.
+        fs::remove_dir_all(dir.join("tree")).unwrap();
+        let later = source.fork_at(4, true);
+        assert_eq!(later.workdir, dir.join("repo").join("src").display().to_string());
+        assert_eq!(later.worktree, Some(Worktree::default()));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

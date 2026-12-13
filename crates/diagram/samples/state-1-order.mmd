@@ -1,0 +1,18 @@
+stateDiagram-v2
+    [*] --> Pending
+    Pending --> Paid : payment captured
+    Pending --> Cancelled : customer cancels
+    Paid --> Packed
+    Packed --> Shipped : carrier pickup
+    Shipped --> Delivered
+    Delivered --> Returned : within 30 days
+    Returned --> Refunded
+    Paid --> Refunded : out of stock
+    Cancelled --> [*]
+    Delivered --> [*]
+    Refunded --> [*]
+    state "Order placed" as Pending
+    Pending : awaiting payment
+    state "On its way" as Shipped
+    Shipped : tracking number sent
+    note right of Paid : stock is reserved here

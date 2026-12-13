@@ -1,0 +1,56 @@
+sequenceDiagram
+    actor Customer
+    participant App as Mobile app
+    participant Edge as CDN edge
+    participant API as API gateway
+    participant Auth
+    participant Cart
+    participant Catalog
+    participant Pricing
+    participant Orders
+    participant Payments
+    participant Warehouse
+    participant Notify as Notifications
+
+    Customer->>App: Open the app
+    App->>Edge: GET /home
+    Edge-->>App: Cached home page
+    App->>API: GET /me
+    API->>Auth: Validate token
+    Auth-->>API: Token valid
+    API-->>App: Profile
+    Customer->>App: Search "running shoes"
+    App->>API: GET /search?q=running+shoes
+    API->>Catalog: Query the index
+    Catalog->>Pricing: Prices for 24 items
+    Pricing-->>Catalog: Prices
+    Catalog-->>API: 24 results
+    API-->>App: Results
+    Customer->>App: Add to cart
+    App->>API: POST /cart/items
+    API->>Cart: Add item
+    Cart->>Catalog: Check stock
+    Catalog-->>Cart: In stock
+    Cart-->>API: Cart updated
+    API-->>App: 3 items
+    Customer->>App: Check out
+    App->>API: POST /checkout
+    API->>Orders: Create order
+    Orders->>Cart: Lock the cart
+    Cart-->>Orders: Locked
+    Orders->>Pricing: Final total
+    Pricing-->>Orders: 129.90 EUR
+    Orders->>Payments: Charge
+    Payments-->>Orders: Charged
+    Orders->>Warehouse: Reserve the items
+    Warehouse-->>Orders: Reserved
+    Orders-)Notify: Order placed
+    Notify-)Customer: Confirmation email
+    Orders-->>API: Order #1042
+    API-->>App: Order confirmed
+    App-->>Customer: Thank you
+    Warehouse->>Warehouse: Pick and pack
+    Warehouse-)Notify: Shipped
+    Notify-)Customer: Tracking link
+    Orders->>Cart: Clear the cart
+    Cart-->>Orders: Cleared

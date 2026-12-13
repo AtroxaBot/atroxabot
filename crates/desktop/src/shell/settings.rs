@@ -23,6 +23,7 @@ use crate::app::Action;
 use crate::editor::Editor;
 use crate::form::Fields;
 use crate::logo::Logo;
+use crate::notice::{self, Kind, When};
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::theme::{self, Scheme};
 use crate::tray::CloseAction;
@@ -43,6 +44,8 @@ const VARS: usize = 3;
 pub(super) enum Tab {
     /// How the app looks, and where its data is.
     General,
+    /// What the system tells the user while they look elsewhere.
+    Notifications,
     /// Accounts and API providers.
     Providers,
     /// Voice providers for calls.
@@ -56,12 +59,20 @@ pub(super) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Self; 6] =
-        [Self::General, Self::Providers, Self::Voice, Self::Integrations, Self::Skills, Self::Worktrees];
+    const ALL: [Self; 7] = [
+        Self::General,
+        Self::Notifications,
+        Self::Providers,
+        Self::Voice,
+        Self::Integrations,
+        Self::Skills,
+        Self::Worktrees,
+    ];
 
     fn label(self) -> (&'static str, char) {
         match self {
             Self::General => ("General", icon::SETTINGS),
+            Self::Notifications => ("Notifications", icon::BELL),
             Self::Providers => ("Providers", icon::PLUG),
             Self::Voice => ("Voice", icon::AUDIO),
             Self::Integrations => ("Integrations", icon::LINK),
@@ -382,6 +393,7 @@ impl Settings {
             Tab::Voice => self.voice(p, ui, (x, top, w), shell, actions),
             Tab::Integrations => self.integrations(p, ui, (x, top, w), shell, actions),
             Tab::Skills => self.skills.draw(p, ui, (x, top, w), (area.y, area.bottom()), shell, actions),
+            Tab::Notifications => Self::notifications(p, ui, (x, top, w), shell, actions),
             Tab::Worktrees => {
                 // Looked at afresh when the page opens; their sizes follow.
                 if !std::mem::replace(&mut self.listed, true) {
@@ -550,6 +562,18 @@ impl Settings {
         }
         y += 58.0 + 34.0;
 
+        // A long turn is not cut short by the computer going to sleep under it.
+        p.label("Power", theme::LABEL, x, y, t.text);
+        y += 30.0;
+        let rect = Rect::new(x, y, w, 58.0);
+        let about = "While an agent works, the computer does not go to sleep by itself. The screen still may.";
+        row(p, rect, (icon::COFFEE, None), "Keep the computer awake", about, 70.0);
+        if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.config.keep_awake, "keep-awake") {
+            shell.config.keep_awake = !shell.config.keep_awake;
+            actions.push(Action::SaveConfig);
+        }
+        y += 58.0 + 34.0;
+
         p.label("On this computer", theme::LABEL, x, y, t.text);
         y += 30.0;
         y = super::update::draw(p, ui, (x, y, w), shell, actions) + 8.0;
@@ -575,6 +599,114 @@ impl Settings {
             true,
         ) {
             actions.push(Action::OpenDataDir);
+        }
+        y + 58.0
+    }
+
+    /// What the system tells the user while they look elsewhere: whether, when and how it
+    /// shows a notification, which news is worth one, and whether the window's button flashes.
+    fn notifications(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        shell: &mut Shell,
+        actions: &mut Vec<Action>,
+    ) -> f32 {
+        /// Who shows a notification here.
+        const SYSTEM: &str = if cfg!(windows) {
+            "From Windows"
+        } else if cfg!(target_os = "macos") {
+            "From macOS"
+        } else {
+            "From your desktop"
+        };
+        let t = p.theme;
+        let about = "What your agents tell you while you look elsewhere, and how.";
+        let mut y = Self::title(p, (x, y, w), "Notifications", about);
+        // A row with a switch at its right. Returns whether the switch was flipped.
+        let switch = |p: &mut Painter, ui: &mut Ui, y: f32, (glyph, title, detail): (char, &str, &str), on: bool| {
+            let rect = Rect::new(x, y, w, 58.0);
+            row(p, rect, (glyph, None), title, detail, 70.0);
+            toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), on, title)
+        };
+        let before = shell.config.notifications.clone();
+        let mut settings = before.clone();
+
+        p.label(SYSTEM, theme::LABEL, x, y, t.text);
+        y += 30.0;
+        let shown = (icon::BELL, "Show notifications", "A message on your screen when an agent needs you or is done.");
+        if switch(p, ui, y, shown, !settings.off) {
+            settings.off = !settings.off;
+        }
+        y += 66.0;
+        // How they are shown matters only while they are.
+        if !settings.off {
+            let when = When::from_key(settings.when.as_deref());
+            let rect = Rect::new(x, y, w, 58.0);
+            row(p, rect, (icon::MONITOR, None), "Show them", when.detail(), 256.0);
+            let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
+            if dropdown(p, ui, anchor, None, when.label(), shell.menu_open(Menu::NotifyWhen)) {
+                shell.toggle_menu(Menu::NotifyWhen, anchor);
+            }
+            y += 66.0;
+            if switch(p, ui, y, (icon::VOLUME, "Play a sound", "The system's own, with each one."), !settings.silent) {
+                settings.silent = !settings.silent;
+            }
+            y += 66.0;
+            let said = "The session's title and a line of the conversation. Off, only who and what happened.";
+            if switch(p, ui, y, (icon::EYE, "Show what was said", said), !settings.hide_text) {
+                settings.hide_text = !settings.hide_text;
+            }
+            y += 66.0;
+            let rect = Rect::new(x, y, w, 58.0);
+            row(p, rect, (icon::SEND, None), "Try it", "Shows one now, as it is set here.", 130.0);
+            let send = Rect::new(rect.right() - 122.0, rect.y + 13.0, 110.0, 32.0);
+            if button(p, ui, send, "Send a test", ButtonStyle::Secondary, true) {
+                actions.push(Action::TestNotice);
+            }
+            y += 66.0;
+        }
+        y += 26.0;
+
+        // Which news is worth telling: what is off here neither shows nor flashes.
+        p.label("Tell me when", theme::LABEL, x, y, t.text);
+        y += 30.0;
+        for kind in Kind::ALL {
+            let said = settings.says(kind.key());
+            if switch(p, ui, y, kind.row(), said) {
+                settings.say(kind.key(), !said);
+            }
+            y += 66.0;
+            // A quick answer is read as it comes: only a turn the user walked away from needs a word.
+            if kind == Kind::Finished && said {
+                // Set in from the rows: it is about the one above it.
+                let rect = Rect::new(x + 28.0, y, w - 28.0, 58.0);
+                let about = "A reply that came sooner ends without a word.";
+                row(p, rect, (icon::HOURGLASS, None), "Leave out short turns", about, 216.0);
+                let anchor = Rect::new(rect.right() - 212.0, rect.y + 9.0, 200.0, 40.0);
+                let label = notice::length_label(settings.longer_than);
+                if dropdown(p, ui, anchor, None, &label, shell.menu_open(Menu::NotifyLonger)) {
+                    shell.toggle_menu(Menu::NotifyLonger, anchor);
+                }
+                y += 66.0;
+            }
+        }
+        y += 26.0;
+
+        let (place, flash) = if cfg!(target_os = "macos") {
+            ("In the Dock", "Bounce the Dock icon")
+        } else {
+            ("In the taskbar", "Flash the taskbar button")
+        };
+        p.label(place, theme::LABEL, x, y, t.text);
+        y += 30.0;
+        let about = "For the same news, while another app has the keyboard.";
+        if switch(p, ui, y, (icon::APP_WINDOW, flash, about), !settings.no_flash) {
+            settings.no_flash = !settings.no_flash;
+        }
+        if settings != before {
+            shell.config.notifications = settings;
+            actions.push(Action::SaveConfig);
         }
         y + 58.0
     }

@@ -816,6 +816,114 @@ mod tests {
         println!("mistyped: {:?}", change(json!({"effortLevel": 7})));
     }
 
+    /// Uses the owner's Claude usage (four short replies): run by hand when Claude Code changes, to confirm
+    /// that a conversation is resumed as a copy of its own, cut after a message (`--fork-session` with
+    /// `--resume-session-at`), and that the one it was copied from is left as it was.
+    #[test]
+    #[ignore = "talks to the real Claude Code binary"]
+    fn live_fork_at_a_message() {
+        let options = Options {
+            cwd: Some(std::env::temp_dir()),
+            system_prompt: SystemPrompt::Custom(
+                "You keep a list of the words the user asks you to keep. Answer in one short line.".into(),
+            ),
+            model: Some("haiku".into()),
+            effort: Some("low".into()),
+            // Another account's with `ATROXABOT_TEST_CLAUDE_DIR`: the folder of one the app added.
+            env: std::env::var("ATROXABOT_TEST_CLAUDE_DIR")
+                .map(|dir| vec![("CLAUDE_CONFIG_DIR".to_owned(), dir)])
+                .unwrap_or_default(),
+            ..Options::default()
+        };
+        // One turn: what was said, the id of its last message, and the conversation's id.
+        let turn = |session: &Session, events: &mpsc::Receiver<Event>, text: &str| {
+            session.send(text).unwrap();
+            let (mut said, mut last) = (String::new(), String::new());
+            loop {
+                match events.recv_timeout(Duration::from_secs(180)).expect("the turn takes too long") {
+                    Event::Assistant { blocks, uuid, parent_tool_use_id: None, .. } => {
+                        last = uuid;
+                        said.extend(blocks.into_iter().filter_map(|block| match block {
+                            Block::Text(text) => Some(text),
+                            _ => None,
+                        }));
+                    }
+                    Event::Result(result) => {
+                        assert!(!result.is_error, "{result:?}");
+                        // Whether a copy goes on counting where the conversation it was taken from stood.
+                        let counted: u64 = result.model_usage.iter().map(|model| model.output_tokens).sum();
+                        println!("counted so far: ${:?}, {counted} tokens written", result.total_cost_usd);
+                        return (said, last, result.session_id);
+                    }
+                    Event::Closed { exit_code, error } => panic!("closed early: {exit_code:?} {error:?}"),
+                    Event::Error(error) => println!("error: {error}"),
+                    _ => {}
+                }
+            }
+        };
+        let (sender, events) = mpsc::channel();
+        let session = Session::connect(&options, move |event| drop(sender.send(event))).unwrap();
+        let (_, first, id) = turn(&session, &events, "Keep the word: walnut.");
+        let (_, second, same) = turn(&session, &events, "Keep the word: harbour.");
+        println!("conversation {id}: first turn ended at {first}, second at {second}");
+        assert!(!first.is_empty() && first != second && id == same, "every message has an id of its own");
+        session.close();
+
+        // A copy cut after the first turn knows the first word and not the second.
+        let (sender, events) = mpsc::channel();
+        let forked =
+            Options { resume: Some(id.clone()), fork_session: true, resume_at: Some(first), ..options.clone() };
+        let fork = Session::connect(&forked, move |event| drop(sender.send(event))).unwrap();
+        let (said, _, fork_id) = turn(&fork, &events, "Which words do you keep? Name every one.");
+        println!("the fork {fork_id} keeps: {said}");
+        let said = said.to_lowercase();
+        assert!(said.contains("walnut") && !said.contains("harbour"), "{said}");
+        assert_ne!(fork_id, id, "a fork is a conversation of its own");
+        fork.close();
+
+        // From another folder (a session forked into a worktree of its own): said, not required.
+        let elsewhere = std::env::temp_dir().join("atroxabot-fork-elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let (sender, events) = mpsc::channel();
+        let moved = Options { cwd: Some(elsewhere), ..forked };
+        let far = Session::connect(&moved, move |event| drop(sender.send(event))).unwrap();
+        far.send("Which words do you keep? Name every one.").unwrap();
+        let mut said = String::new();
+        loop {
+            match events.recv_timeout(Duration::from_secs(180)) {
+                Ok(Event::Assistant { blocks, .. }) => {
+                    said.extend(blocks.into_iter().filter_map(|block| match block {
+                        Block::Text(text) => Some(text),
+                        _ => None,
+                    }));
+                }
+                Ok(Event::Result(result)) => {
+                    println!("from another folder: error={} {:?} said {said:?}", result.is_error, result.result);
+                    break;
+                }
+                Ok(Event::Closed { exit_code, error }) => {
+                    println!("from another folder: closed {exit_code:?} {error:?}");
+                    break;
+                }
+                Ok(Event::Error(error)) => println!("from another folder: error {error}"),
+                Ok(_) => {}
+                Err(error) => panic!("the turn takes too long: {error}"),
+            }
+        }
+        far.close();
+
+        // The one it was copied from still holds both, under the id it had.
+        let (sender, events) = mpsc::channel();
+        let resumed = Options { resume: Some(id.clone()), ..options };
+        let original = Session::connect(&resumed, move |event| drop(sender.send(event))).unwrap();
+        let (said, _, original_id) = turn(&original, &events, "Which words do you keep? Name every one.");
+        println!("the original {original_id} keeps: {said}");
+        let said = said.to_lowercase();
+        assert!(said.contains("walnut") && said.contains("harbour"), "{said}");
+        assert_eq!(original_id, id);
+        original.close();
+    }
+
     #[test]
     fn what_waits_for_an_answer_is_done_once_with_how_it_went() {
         let shared = Shared {

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
+use crate::diagram::{Measurer, Picture as Drawing};
 use crate::highlight::{self, Token};
 use crate::image::{Lookup, MAX_THUMB};
 use crate::markdown::{self, Align as ColumnAlign, Block, Inline, Mark, Picture};
@@ -71,6 +72,10 @@ const CODE_PAD: f32 = 12.0;
 const CODE_STYLE: Style = Style::mono(13.0);
 /// The tallest a reply's picture is shown in the conversation.
 const PICTURE_HEIGHT: f32 = 300.0;
+/// The smallest a diagram is drawn to fit the width there is: one that is wider still scrolls.
+const DIAGRAM_SMALLEST: f32 = 0.7;
+/// Most lines a diagram's card says it left out.
+const PROBLEMS_SAID: usize = 8;
 /// The least height a row of pictures shrinks them to before the next goes
 /// to a row of its own (a picture smaller than that is shown whole).
 const PICTURE_ROW: f32 = 160.0;
@@ -140,6 +145,26 @@ pub enum Deco {
         /// Number of this code block within the document.
         index: usize,
     },
+    /// A diagram, drawn from the text of a code block that describes one: its frame, its header
+    /// and the picture.
+    Diagram {
+        /// Frame width.
+        w: f32,
+        /// Frame height.
+        h: f32,
+        /// Width of the picture plus padding; more than `w` when it scrolls.
+        content_w: f32,
+        /// What kind of diagram it is.
+        name: &'static str,
+        /// The lines of its text that were not understood and left out: each line's number and why.
+        problems: Vec<(usize, String)>,
+        /// The text it was drawn from, for the copy button and for opening it large.
+        source: String,
+        /// Number of this block among the document's code blocks.
+        index: usize,
+        /// The diagram itself.
+        picture: Drawing,
+    },
     /// Table grid.
     Table {
         /// Column boundaries relative to the table's left edge.
@@ -196,6 +221,8 @@ pub struct DocEvent {
     pub open_link: Option<String>,
     /// The file of a picture that was clicked, to be opened whole.
     pub open_picture: Option<String>,
+    /// The text of a diagram that was clicked, to be opened large.
+    pub open_diagram: Option<String>,
 }
 
 /// A laid-out document.
@@ -562,6 +589,65 @@ impl Doc {
                         scroll_code(p, ui, body, *content_w, (scroll, dragging, *index), interactive);
                     }
                 }
+                Deco::Diagram { w, h, content_w, name, problems, source, index, picture } => {
+                    if piece.y > bottom || piece.y + h < top {
+                        continue;
+                    }
+                    let frame = Rect::new(x, y, *w, *h);
+                    p.bordered(frame, t.code_bg, theme::RADIUS, 1.0, t.border);
+                    p.rect(Rect::new(x, y + CODE_HEADER - 1.0, *w, 1.0), t.border, 0.0);
+                    let label = p.layout(name, theme::CAPTION, None);
+                    let line = y + (CODE_HEADER - label.height()) * 0.5;
+                    p.text(&label, x + CODE_PAD, line, t.text_faint);
+                    if !problems.is_empty() {
+                        let said = if problems.len() == 1 {
+                            "1 line left out".to_owned()
+                        } else {
+                            format!("{} lines left out", problems.len())
+                        };
+                        let said = p.layout(&said, theme::CAPTION, None);
+                        let at =
+                            Rect::new(x + CODE_PAD + label.width() + 10.0, y + 4.0, said.width(), CODE_HEADER - 8.0);
+                        p.text(&said, at.x, line, t.danger);
+                        ui.tip(crate::ui::id(("diagram-left-out", index, at.y.to_bits())), at, || left_out(problems));
+                    }
+                    let copy = if copied == Some(*index) { "✓ Copied" } else { "Copy" };
+                    let button = Rect::new(x + w - 78.0, y + 4.0, 72.0, CODE_HEADER - 8.0);
+                    let larger = Rect::new(button.x - 28.0, y + 4.0, 24.0, CODE_HEADER - 8.0);
+                    // Only refuse clicks through the header onto a button scrolled beneath it.
+                    let enabled = interactive || !(ui.hovered(button) || ui.hovered(larger));
+                    if crate::ui::button(p, ui, button, copy, crate::ui::ButtonStyle::Ghost, enabled) {
+                        event.copy_code = Some(*index);
+                    }
+                    if crate::ui::icon_button(p, ui, larger, crate::ui::icon::ENLARGE, enabled) {
+                        event.open_diagram = Some(source.clone());
+                    }
+                    let body = Rect::new(x + 1.0, y + CODE_HEADER, *w - 2.0, h - CODE_HEADER - 1.0);
+                    let scrolls = content_w > w;
+                    let scroll = self.code_scroll.get(*index).copied().unwrap_or(0.0);
+                    // In the middle of its frame, or from its left edge when it is wider than that.
+                    let left = if scrolls { x + CODE_PAD - scroll } else { x + (w - picture.size.0) * 0.5 };
+                    let inner = p.push_clip(body);
+                    picture.draw(p, (left.round(), y + CODE_HEADER + CODE_PAD), t.code_bg);
+                    p.set_clip(inner);
+                    if scrolls && let Some(scroll) = self.code_scroll.get_mut(*index) {
+                        scroll_code(p, ui, body, *content_w, (scroll, &mut self.code_drag, *index), interactive);
+                    }
+                    let shown = Rect::new(
+                        left.max(body.x),
+                        body.y,
+                        picture.size.0.min(body.w),
+                        body.h - if scrolls { 12.0 } else { 0.0 },
+                    );
+                    if interactive && self.code_drag.is_none() && ui.hovered(shown) && clip.contains(ui.mouse) {
+                        ui.cursor = winit::window::CursorIcon::Pointer;
+                        // A click, not the end of a drag.
+                        let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
+                        if ui.released && still && shown.contains(ui.press_pos) {
+                            event.open_diagram = Some(source.clone());
+                        }
+                    }
+                }
                 Deco::Table { cols, rows } => {
                     let (table_w, table_h) = (cols.last().copied().unwrap_or(0.0), rows.last().copied().unwrap_or(0.0));
                     let header = rows.get(1).copied().unwrap_or(table_h);
@@ -648,17 +734,70 @@ impl Doc {
         event
     }
 
-    /// Code of the block with this index, for copying.
+    /// Code of the block with this index, for copying: of a diagram, the text it was drawn from.
     #[must_use]
     pub fn code(&self, index: usize) -> Option<&str> {
         self.decos.iter().find_map(|d| match &d.deco {
-            Deco::Code { code, index: i, .. } if *i == index => Some(code.as_str()),
+            Deco::Code { code, index: i, .. } | Deco::Diagram { source: code, index: i, .. } if *i == index => {
+                Some(code.as_str())
+            }
             _ => None,
         })
     }
 }
 
+/// What a diagram's card says of the lines it left out.
+fn left_out(problems: &[(usize, String)]) -> crate::tip::Tip {
+    let mut tip = crate::tip::Tip { title: "Not understood".to_owned(), ..crate::tip::Tip::default() };
+    for (line, why) in problems.iter().take(PROBLEMS_SAID) {
+        tip.rows.push(crate::tip::Row {
+            name: format!("Line {line}"),
+            detail: why.clone(),
+            ..crate::tip::Row::default()
+        });
+    }
+    if problems.len() > PROBLEMS_SAID {
+        tip.note = format!("and {} more", problems.len() - PROBLEMS_SAID);
+    }
+    tip
+}
+
 impl Builder<'_> {
+    /// Lays out the diagram that `code` describes at `(x, y)`, as large as it is or as fits
+    /// `width`; returns its height. `None` when `code` is no diagram that is drawn here, or one
+    /// with nothing in it.
+    fn diagram(&mut self, code: &str, x: f32, y: f32, width: f32) -> Option<f32> {
+        let diagram = atroxabot_diagram::parse(code)?;
+        let room = (width - 2.0 * CODE_PAD).max(1.0);
+        let scene = diagram.layout(&Measurer { fonts: self.fonts, scale: self.scale }, room);
+        if scene.items.is_empty() || scene.width <= 0.0 {
+            return None;
+        }
+        let zoom = (room / scene.width).clamp(DIAGRAM_SMALLEST, 1.0);
+        let picture = Drawing::new(self.fonts, self.scale, &scene, zoom);
+        let content_w = picture.size.0 + 2.0 * CODE_PAD;
+        // Room for the scrollbar when the diagram is wider than the frame.
+        let bar = if content_w > width { 8.0 } else { 0.0 };
+        let h = CODE_HEADER + picture.size.1 + 2.0 * CODE_PAD + bar;
+        let index = self.codes;
+        self.codes += 1;
+        self.decos.push(DecoPiece {
+            x,
+            y,
+            deco: Deco::Diagram {
+                w: width,
+                h,
+                content_w,
+                name: diagram.kind.name(),
+                problems: diagram.problems.into_iter().map(|problem| (problem.line, problem.text)).collect(),
+                source: code.to_owned(),
+                index,
+                picture,
+            },
+        });
+        Some(h)
+    }
+
     /// `inline` with each code span that names a file or folder found from
     /// [`Builder::folder`] made a link to it, or `None` when none does. It
     /// is looked for once, as the block is laid out; a link's target is the
@@ -760,7 +899,15 @@ impl Builder<'_> {
                 let layout = self.inline(text, Style::semibold(size), width, ink);
                 above + self.text(x, y + above, layout, text, sep)
             }
-            Block::Code { lang, code } => {
+            Block::Code { lang, code, closed } => {
+                // A diagram is drawn once all of its text is there; until then, and when it is
+                // of no kind that is drawn here, it is the code it is.
+                if *closed
+                    && lang == "mermaid"
+                    && let Some(h) = self.diagram(code, x, y, width)
+                {
+                    return h;
+                }
                 let spans: Vec<(Range<usize>, Run)> = highlight::highlight(lang, code)
                     .into_iter()
                     .map(|(range, token)| {
@@ -1431,6 +1578,63 @@ mod tests {
         // A streamed rebuild keeps the scroll.
         let next = markdown(&fonts, &format!("{src}\n\nmore"), 400.0, Some(d));
         assert!((next.code_scroll[0] - 200.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_mermaid_block_is_drawn_once_it_is_closed() {
+        let fonts = Fonts::load();
+        let drawn = |d: &Doc| d.decos.iter().filter(|piece| matches!(piece.deco, Deco::Diagram { .. })).count();
+        let source = "flowchart LR\n A[Start] --> B{Sure?}\n B -->|yes| C[(Store)]";
+        // Still being written: the text it is, in a code block, so nothing jumps about under the words.
+        let writing = markdown(&fonts, &format!("Look:\n\n```mermaid\n{source}"), 600.0, None);
+        assert_eq!((drawn(&writing), writing.code(0)), (0, Some(source)));
+        // Closed: a diagram, whose text is still what Copy gives.
+        let closed = format!("Look:\n\n```mermaid\n{source}\n```\n\nAfter.");
+        let d = markdown(&fonts, &closed, 600.0, Some(writing));
+        assert_eq!((drawn(&d), d.code(0)), (1, Some(source)));
+        let Some((frame, picture)) = d.decos.iter().find_map(|piece| match &piece.deco {
+            Deco::Diagram { w, h, picture, name, problems, .. } => {
+                assert_eq!((*name, problems.len()), ("Flowchart", 0));
+                Some(((*w, *h), picture.size))
+            }
+            _ => None,
+        }) else {
+            panic!("a diagram")
+        };
+        assert!(
+            picture.0 > 150.0 && picture.0 <= frame.0 && picture.1 + CODE_HEADER < frame.1,
+            "{frame:?} {picture:?}"
+        );
+        assert!(d.texts.iter().any(|piece| piece.text == "After." && piece.y >= frame.1), "what follows is under it");
+        // What follows it is written on: the diagram stays where it is.
+        let before = d.decos.iter().position(|piece| matches!(piece.deco, Deco::Diagram { .. }));
+        let more = markdown(&fonts, &format!("{closed} And more."), 600.0, Some(d));
+        assert_eq!(
+            (drawn(&more), more.decos.iter().position(|piece| matches!(piece.deco, Deco::Diagram { .. }))),
+            (1, before)
+        );
+        // Narrower than it is: made smaller as far as it stays readable, then it scrolls.
+        let wide = "flowchart LR\n a[A long first step] --> b[A long second step] --> c[A long third step] --> d[The last one]";
+        let narrow = markdown(&fonts, &format!("```mermaid\n{wide}\n```"), 300.0, None);
+        assert!(
+            narrow.decos.iter().any(|piece| matches!(piece.deco, Deco::Diagram { w, content_w, .. } if content_w > w))
+        );
+        // A line that says nothing is left out and said; the rest is drawn.
+        let odd = markdown(&fonts, &format!("```mermaid\n{source}\n what is this ]\n```"), 600.0, None);
+        assert!(odd.decos.iter().any(
+            |piece| matches!(&piece.deco, Deco::Diagram { problems, .. } if problems.len() == 1 && problems[0].0 == 4)
+        ));
+        // What is no diagram, a kind that is not drawn here, or one with nothing in it: the code it is.
+        for other in [
+            "```mermaid\nnot a diagram\n```",
+            "```mermaid\nsankey-beta\n a,b,1\n```",
+            "```mermaid\nflowchart TD\n```",
+            "```rust\nflowchart TD\n A --> B\n```",
+        ] {
+            let d = markdown(&fonts, other, 600.0, None);
+            assert_eq!(drawn(&d), 0, "{other}");
+            assert!(d.decos.iter().any(|piece| matches!(piece.deco, Deco::Code { .. })), "{other}");
+        }
     }
 
     #[test]

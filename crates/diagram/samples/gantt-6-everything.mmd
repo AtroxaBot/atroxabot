@@ -1,0 +1,23 @@
+---
+title: Mobile app 3.0
+---
+gantt
+    dateFormat DD/MM/YYYY
+    axisFormat %d %b
+    tickInterval 1week
+    inclusiveEndDates
+    excludes weekends
+    includes 19/04/2025
+    todayMarker off
+    section Plan
+    Scope the release       :done, scope, 07/04/2025, 11/04/2025
+    Design review           :done, crit, review, after scope, 2d
+    section Build
+    Offline mode            :active, crit, offline, after review, 8d
+    Push notifications      :push, after review, 6d
+    Settings screen         :settings, 22/04/2025, until beta
+    Accessibility pass      :a11y, after push, 3d
+    section Release
+    Beta to testers         :milestone, beta, after offline a11y, 0d
+    Store review            :crit, store, after beta, 4d
+    Launch                  :milestone, crit, launch, after store, 0d

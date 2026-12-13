@@ -1,14 +1,15 @@
 //! The side panel, right of the session: what the session used and how full
 //! its context is, the agent's task list and the turn's subagents, where
 //! the account's plan limits stand, and its folder's git repository
-//! (the branch, the pull request it is on and what changed: committing and
-//! pushing are the agent's to do). A changed file opens as a diff, a modal.
+//! (the branch, the pull request it is on, what changed and the commits that
+//! wait to be pushed: committing and pushing are the agent's to do). A changed
+//! file opens as a diff, a modal, and so does what a commit changed.
 
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
 use std::time::{Duration, Instant};
 
-use atroxabot_core::git::{Change, GitFile, GitStatus, Job, PullRequest, PullState, Report};
+use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, Job, PullRequest, PullState, Report};
 use atroxabot_core::skills::Loaded;
 use atroxabot_core::stats::{Calls, Tally};
 use atroxabot_core::{ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState};
@@ -30,8 +31,10 @@ use crate::ui::{Ui, icon, icon_button, id};
 
 /// The panel's width.
 pub(super) const WIDTH: f32 = 320.0;
-/// Height of a changed file's row.
+/// Height of a changed file's row, and of a commit's.
 const FILE_H: f32 = 30.0;
+/// How many of the commits that wait to be pushed are listed before the rest is asked for.
+const COMMITS_SHOWN: usize = 5;
 /// How long GitHub is not asked again about the branch's pull request
 /// when the repository is read again by itself (the window coming back,
 /// a turn ending); the refresh button and another branch always ask.
@@ -70,8 +73,8 @@ const CACHE_MATTERS: u64 = 100_000;
 
 /// How strongly the parts of a figure are drawn, the largest first: what follows the last is as faint.
 const SHADES: [f32; 6] = [1.0, 0.66, 0.47, 0.34, 0.25, 0.18];
-/// Cells in the grid a context is drawn as: each a hundredth of it.
-const CELLS: usize = 100;
+/// The least of a ring a part takes that holds anything: a sliver that still shows.
+const LEAST_SHARE: f32 = 0.016;
 /// Most tools a card names before the rest count as one.
 const TOOLS_NAMED: usize = 6;
 /// Most skills a card names.
@@ -159,28 +162,33 @@ fn share(part: u64, whole: u64) -> String {
     if part > 0 && percent < 0.5 { "<1%".to_owned() } else { format!("{percent:.0}%") }
 }
 
-/// The cells of a grid of [`CELLS`] that stands for `whole` tokens: those of each of `held` (its
-/// tokens and its mark) in order, then what is free, then the `reserved` ones at its end. What
-/// holds anything shows as a cell at least, at the cost of the largest.
-fn cells(held: &[(u64, Mark)], reserved: u64, whole: u64) -> Vec<Mark> {
-    let of = |tokens: u64| -> usize {
-        let cells = (tokens as f64 / whole.max(1) as f64 * CELLS as f64).round() as usize;
-        if tokens > 0 { cells.clamp(1, CELLS) } else { 0 }
-    };
-    let mut counts: Vec<usize> = held.iter().map(|(tokens, _)| of(*tokens)).collect();
-    let kept = of(reserved);
-    while counts.iter().sum::<usize>() + kept > CELLS {
-        let Some(most) = counts.iter_mut().max_by_key(|count| **count).filter(|count| **count > 1) else { break };
-        *most -= 1;
+/// The parts of a ring that stands for `whole` tokens: each of `held` (its tokens and its mark)
+/// in order from the top, then what is free, then what is `reserved` at its end, so that the
+/// ring fills towards what is kept free. What holds anything shows as a sliver at least
+/// ([`LEAST_SHARE`]), at the cost of the largest.
+fn ring_parts(held: &[(u64, Mark)], reserved: u64, whole: u64) -> Vec<(f32, Mark)> {
+    let of = |tokens: u64| if tokens > 0 { (tokens as f32 / whole.max(1) as f32).max(LEAST_SHARE) } else { 0.0 };
+    let mut shares: Vec<f32> = held.iter().map(|(tokens, _)| of(*tokens)).collect();
+    let mut kept = of(reserved);
+    let over = shares.iter().sum::<f32>() + kept - 1.0;
+    if over > 0.0
+        && let Some(most) = shares.iter_mut().max_by(|a, b| a.total_cmp(b))
+    {
+        *most = (*most - over).max(LEAST_SHARE);
     }
-    let mut grid: Vec<Mark> = Vec::with_capacity(CELLS);
-    for ((_, mark), count) in held.iter().zip(counts) {
-        grid.extend(std::iter::repeat_n(*mark, count));
+    // More slivers than a ring has room for: all of them give way alike.
+    let all = shares.iter().sum::<f32>() + kept;
+    if all > 1.0 {
+        for share in &mut shares {
+            *share /= all;
+        }
+        kept /= all;
     }
-    grid.truncate(CELLS - kept.min(CELLS));
-    grid.resize(CELLS - kept.min(CELLS), Mark::Free);
-    grid.resize(CELLS, Mark::Reserved);
-    grid
+    let free = (1.0 - shares.iter().sum::<f32>() - kept).max(0.0);
+    let mut parts: Vec<(f32, Mark)> = shares.into_iter().zip(held).map(|(share, (_, mark))| (share, *mark)).collect();
+    parts.retain(|(share, _)| *share > 0.0);
+    parts.extend([(free, Mark::Free), (kept, Mark::Reserved)].into_iter().filter(|(share, _)| *share > 0.0));
+    parts
 }
 
 /// The start of a section of the panel, under a line across it: its caption, and `count` at the
@@ -212,11 +220,21 @@ pub(super) struct GitView {
     pulling: Option<String>,
     /// When GitHub was last asked.
     pulled_at: Option<Instant>,
+    /// All the commits that wait to be pushed are listed, not only the newest few.
+    pub all_unpushed: bool,
 }
 
-/// A changed file's diff, open as a modal.
+/// What a [`DiffView`] shows the diff of.
+enum Shown {
+    /// A changed file.
+    File(GitFile),
+    /// A commit: all it changed.
+    Commit(Commit),
+}
+
+/// A changed file's diff or a commit's, open as a modal.
 pub(super) struct DiffView {
-    file: GitFile,
+    of: Shown,
     /// `None` while git is asked.
     text: Option<Result<String, String>>,
     /// The text is the app's own (what a turn did to the file, see
@@ -264,15 +282,66 @@ fn limits_age(at: u64, now: u64) -> Option<String> {
     (now.saturating_sub(at) >= FRESH).then(|| format!("Reported {} ago", ago(now, at)))
 }
 
+/// How long the window of a plan's limits called `name` lasts, in seconds, where its name
+/// says: Claude Code's `five_hour` and `seven_day` (also a model's own week, `seven_day_opus`),
+/// Codex's `300_minute` or `7_day`. `None` for one that does not say (`long_window`).
+fn window_length(name: &str) -> Option<u64> {
+    let mut words = name.split('_');
+    let count = match words.next()? {
+        "one" => 1,
+        "five" => 5,
+        "seven" => 7,
+        digits => digits.parse::<u64>().ok()?,
+    };
+    let unit = match words.next()? {
+        "minute" | "minutes" => 60,
+        "hour" | "hours" => 3_600,
+        "day" | "days" => 86_400,
+        "week" | "weeks" => 604_800,
+        _ => return None,
+    };
+    count.checked_mul(unit).filter(|length| *length > 0)
+}
+
+/// How much of `window` has passed at `now` (`0..=1`), and how many seconds it lasts: where the
+/// mark on its bar stands. `None` when its name does not say how long it is, when it does not
+/// say when it starts over, or when the two do not fit (it would start over later than it lasts).
+fn passed(window: &LimitWindow, now: u64) -> Option<(f32, u64)> {
+    let length = window_length(&window.name)?;
+    let left = window.resets.checked_sub(now).filter(|left| *left > 0 && *left <= length)?;
+    Some(((length - left) as f32 / length as f32, length))
+}
+
+/// What the mark on a window's bar says, in words: how much of the window has `passed` (and how
+/// long it lasts) against how much of it is `used`, and whether the limit is reached before it
+/// starts over if the rest goes as fast.
+fn pace_line((passed, length): (f32, u64), used: f32) -> String {
+    let said = format!("{:.0}% of the time has passed, {:.0}% is used.", passed * 100.0, used * 100.0);
+    // Too early to say how fast it goes.
+    if passed < 0.03 || used <= 0.0 {
+        return said;
+    }
+    let gone = passed * length as f32;
+    let (to_limit, left) = (gone * (1.0 - used) / used, length as f32 - gone);
+    if to_limit < left {
+        format!("{said} At this pace the limit is reached {}.", until(0, to_limit as u64).replace("now", "any moment"))
+    } else {
+        format!("{said} At this pace it lasts until it starts over.")
+    }
+}
+
 /// A plan's limits as bars, one per window, each with how much is used
-/// and when it starts over. A window that started over since it was last
-/// reported is shown empty. Returns where they end.
-pub(super) fn limit_bars(p: &mut Painter, limits: &Limits, (x, mut y, w): (f32, f32, f32)) -> f32 {
+/// and when it starts over. A mark on a bar stands where the time is: a
+/// bar that ends left of it lasts until the window starts over, and what
+/// that comes to is said under the mouse. A window that started over since
+/// it was last reported is shown empty. Returns where they end.
+pub(super) fn limit_bars(p: &mut Painter, ui: &mut Ui, limits: &Limits, (x, mut y, w): (f32, f32, f32)) -> f32 {
     let t = p.theme;
     let now = atroxabot_core::unix_now();
     for window in &limits.windows {
         let over = window.resets > 0 && window.resets <= now;
         let full = if over { 0.0 } else { window.used.clamp(0.0, 1.0) as f32 };
+        let top = y;
         p.label(&window_name(window), theme::SMALL, x, y, t.text_muted);
         let used = p.layout(&format!("{:.0}%", full * 100.0), theme::SMALL, None);
         p.text(&used, x + w - used.width(), y, t.text);
@@ -281,6 +350,13 @@ pub(super) fn limit_bars(p: &mut Painter, limits: &Limits, (x, mut y, w): (f32, 
         if full > 0.0 {
             let ink = mix(t.text_muted, t.danger, ((full - 0.7) / 0.3).max(0.0));
             p.rect(Rect::new(x, y, (w * full).max(4.0), 4.0), ink, 2.0);
+        }
+        // Where the time is. A limit that is reached has nothing left to pace.
+        if let Some(pace) = passed(window, now).filter(|_| full < 1.0) {
+            let at = (x + w * pace.0).round().clamp(x + 1.0, x + w - 2.0);
+            p.rect(Rect::new(at - 1.0, y - 3.0, 2.0, 10.0), t.text, 1.0);
+            let row = Rect::new(x, top, w, 34.0);
+            ui.tip(id(("pace", &window.name, x.to_bits(), top.to_bits())), row, || Tip::text(pace_line(pace, full)));
         }
         y += 10.0;
         if window.resets > 0 {
@@ -329,7 +405,12 @@ pub(super) fn counts(p: &mut Painter, (added, removed): (u32, u32), right: f32, 
 impl DiffView {
     /// The diff of `file`, still to be read.
     pub fn new(file: GitFile) -> Self {
-        Self { file, text: None, own: false, scroll: Scroll::default(), across: Scroll::default() }
+        Self { of: Shown::File(file), text: None, own: false, scroll: Scroll::default(), across: Scroll::default() }
+    }
+
+    /// What `commit` changed, still to be read.
+    pub fn of_commit(commit: Commit) -> Self {
+        Self { of: Shown::Commit(commit), ..Self::new(GitFile::default()) }
     }
 
     /// What a turn did to a file, as its own edits say.
@@ -337,6 +418,14 @@ impl DiffView {
         let named =
             GitFile { path: file.path.clone(), change: Change::Modified, added: file.added, removed: file.removed };
         Self { text: Some(Ok(file.text())), own: true, ..Self::new(named) }
+    }
+
+    /// What git's answer for it is told by: the file's path, or the commit's name.
+    fn key(&self) -> &str {
+        match &self.of {
+            Shown::File(file) => &file.path,
+            Shown::Commit(commit) => &commit.hash,
+        }
     }
 
     /// Draws the diff over `view`. Returns whether it was closed.
@@ -347,15 +436,20 @@ impl DiffView {
         if icon_button(p, ui, Rect::new(card.right() - 44.0, card.y + 14.0, 30.0, 30.0), icon::X, true) {
             close = true;
         }
-        let letter = p.label(
-            self.file.change.letter(),
-            theme::HEADING,
-            card.x + 24.0,
-            card.y + 19.0,
-            change_ink(&t, self.file.change),
-        );
-        let left = counts(p, (self.file.added, self.file.removed), card.right() - 58.0, card.y + 23.0);
-        let mut path = p.layout(&self.file.path, theme::HEADING, None);
+        // A file leads with what happened to it, a commit with the first digits of its name.
+        let (letter, title, changed) = match &self.of {
+            Shown::File(file) => {
+                let ink = change_ink(&t, file.change);
+                let letter = p.label(file.change.letter(), theme::HEADING, card.x + 24.0, card.y + 19.0, ink);
+                (letter, file.path.as_str(), (file.added, file.removed))
+            }
+            Shown::Commit(commit) => {
+                let name = p.label(commit.short(), MONO, card.x + 24.0, card.y + 20.0, t.text_faint);
+                (name + 2.0, subject(commit), (commit.added, commit.removed))
+            }
+        };
+        let left = counts(p, changed, card.right() - 58.0, card.y + 23.0);
+        let mut path = p.layout(title, theme::HEADING, None);
         path.truncate(p.fonts, left - card.x - 50.0 - letter);
         p.text(&path, card.x + 34.0 + letter, card.y + 19.0, t.text);
         p.rect(Rect::new(card.x + 1.0, card.y + 56.0, card.w - 2.0, 1.0), t.border, 0.0);
@@ -449,6 +543,7 @@ impl Shell {
             // Another repository: what GitHub said was of the last one.
             (self.git.pull, self.git.pulled_at) = (None, None);
             self.git.pull_branch.clear();
+            self.git.all_unpushed = false;
         }
         self.git.folder = folder;
         self.git.loading = true;
@@ -481,6 +576,13 @@ impl Shell {
 
     /// Git answered about `folder`.
     pub fn git_report(&mut self, folder: &str, report: Report) {
+        // About a pull request a card in a conversation names: for the sessions that work there.
+        if let Report::Named { named, pull } = &report {
+            let Some(found) = pull else { return };
+            let there = |thread: &&mut Thread| thread.session.folder().as_os_str() == std::ffi::OsStr::new(folder);
+            self.threads.values_mut().filter(there).for_each(|thread| thread.pull_found(named, found));
+            return;
+        }
         if let Report::Pull { .. } = report
             && self.git.pulling.as_deref() == Some(folder)
         {
@@ -491,6 +593,7 @@ impl Shell {
         }
         match report {
             Report::Pull { pull, .. } => self.git.pull = pull,
+            Report::Named { .. } => {}
             Report::Status { status, problem } => {
                 (self.git.status, self.git.loading) = (status, false);
                 if let Some(problem) = problem {
@@ -499,7 +602,7 @@ impl Shell {
             }
             Report::Diff { path, text } => {
                 if let Some(Modal::Diff(view)) = &mut self.modal
-                    && view.file.path == path
+                    && view.key() == path
                     && !view.own
                 {
                     view.text = Some(text);
@@ -876,7 +979,7 @@ impl Shell {
         y += 28.0;
         let known = self.limits.get(&account).filter(|limits| !limits.windows.is_empty());
         if let Some(limits) = known {
-            y = limit_bars(p, limits, (x, y, w));
+            y = limit_bars(p, ui, limits, (x, y, w));
         }
         // Claude Code no longer answers as the app expects: said, with what it answered on the line's tooltip.
         if let Some(why) = self.check_changed(&account) {
@@ -1040,7 +1143,9 @@ impl Shell {
 
         // The files, scrolling with the rest of the panel: only those in sight are drawn.
         if status.files.is_empty() {
-            p.label("Nothing changed", theme::SMALL, x, y + 4.0, t.text_faint);
+            // What was committed is no change any more: it is listed under this until it is pushed.
+            let note = if status.unpushed.is_empty() { "Nothing changed" } else { "Everything is committed" };
+            p.label(note, theme::SMALL, x, y + 4.0, t.text_faint);
             y += 24.0;
         }
         let sight = p.clip();
@@ -1077,14 +1182,116 @@ impl Shell {
             actions.push(Action::Git { folder: self.git.folder.clone(), job: Job::Diff(file.clone()) });
             self.modal = Some(Modal::Diff(Box::new(DiffView::new(file))));
         }
+        if !status.unpushed.is_empty() {
+            y = self.draw_unpushed(p, ui, (x, y + 16.0, w), status, actions);
+        }
         y
     }
+
+    /// The commits that wait to be pushed, under the changes: the newest first, more of one under
+    /// the mouse and what it changed on a click. Only the newest few until the rest is asked for,
+    /// so the list stays a glance. Returns where they end.
+    fn draw_unpushed(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, mut y, w): (f32, f32, f32),
+        status: &GitStatus,
+        actions: &mut Vec<Action>,
+    ) -> f32 {
+        let t = p.theme;
+        let commits = &status.unpushed;
+        let waiting = (status.ahead as usize).max(commits.len());
+        p.label(&format!("TO PUSH  {waiting}"), theme::CAPTION, x, y, t.text_muted);
+        // What they come to, while every one of them was read.
+        if commits.len() == waiting {
+            let sum = |sum: (u32, u32), commit: &Commit| {
+                (sum.0.saturating_add(commit.added), sum.1.saturating_add(commit.removed))
+            };
+            counts(p, commits.iter().fold((0, 0), sum), x + w, y);
+        }
+        y += 24.0;
+        let listed = if self.git.all_unpushed { commits.len() } else { COMMITS_SHOWN.min(commits.len()) };
+        let (sight, now) = (p.clip(), atroxabot_core::unix_now());
+        let mut open = None;
+        for commit in &commits[..listed] {
+            let row = Rect::new(x - 8.0, y, w + 16.0, FILE_H - 2.0);
+            y += FILE_H;
+            if row.bottom() < sight.y || row.y > sight.bottom() {
+                continue;
+            }
+            let hovered = ui.hovered(row);
+            let hover = ui.anim(id(("commit", &commit.hash)), f32::from(u8::from(hovered)));
+            p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
+            let mid = row.y + row.h * 0.5;
+            icon::draw(p, icon::COMMIT, (row.x + 14.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
+            let left = counts(p, (commit.added, commit.removed), row.right() - 8.0, mid - 7.0);
+            let mut said = p.layout(subject(commit), theme::SMALL, None);
+            said.truncate(p.fonts, left - row.x - 34.0);
+            p.text(&said, row.x + 26.0, mid - said.height() * 0.5, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
+            ui.tip(id(("commit-tip", &commit.hash)), row, || commit_tip(commit, now));
+            if hovered {
+                ui.cursor = CursorIcon::Pointer;
+                if ui.clicked(row) {
+                    open = Some(commit.clone());
+                }
+            }
+        }
+        if commits.len() > COMMITS_SHOWN {
+            let words =
+                if self.git.all_unpushed { "Show fewer".to_owned() } else { format!("Show all {}", commits.len()) };
+            let width = p.layout(&words, theme::TINY, None).width();
+            if link(p, ui, &words, (x + 18.0 + width, y + 3.0)) {
+                self.git.all_unpushed = !self.git.all_unpushed;
+                ui.animating = true;
+            }
+            y += 24.0;
+        }
+        // More wait than are read: the oldest are only counted.
+        if listed == commits.len() && waiting > commits.len() {
+            let older = format!("and {} older", waiting - commits.len());
+            p.label(&older, theme::TINY, x + 18.0, y + 3.0, t.text_faint);
+            y += 24.0;
+        }
+        if let Some(commit) = open {
+            actions.push(Action::Git { folder: self.git.folder.clone(), job: Job::Show(commit.hash.clone()) });
+            self.modal = Some(Modal::Diff(Box::new(DiffView::of_commit(commit))));
+        }
+        y
+    }
+}
+
+/// The first line of a commit's message, or what stands in for one left empty.
+fn subject(commit: &Commit) -> &str {
+    if commit.subject.is_empty() { "No message" } else { &commit.subject }
+}
+
+/// A commit as a card: the first line of its message in full, who wrote it, when, and how much
+/// it changed.
+fn commit_tip(commit: &Commit, now: u64) -> Tip {
+    let when = match ago(now, commit.at).as_str() {
+        "now" => "just now".to_owned(),
+        past => format!("{past} ago"),
+    };
+    let mut tip = Tip::card(format!("Commit {}", commit.short()), when);
+    subject(commit).clone_into(&mut tip.text);
+    tip.rows.push(Row::new("Author", commit.author.as_str()));
+    // A merge lists no files of its own, and a picture has no lines.
+    if commit.files > 0 {
+        tip.rows.push(Row::new("Files", commit.files.to_string()));
+    }
+    let lines = [(commit.added, '+'), (commit.removed, '−')]
+        .map(|(count, sign)| if count > 0 { format!("{sign}{count}") } else { String::new() });
+    if lines.iter().any(|part| !part.is_empty()) {
+        tip.rows.push(Row::new("Lines", lines.join(" ").trim()));
+    }
+    tip
 }
 
 /// The icon of a branch on a pull request that stands at `state`, and its ink:
 /// green while open, as a diff's added lines, purple once merged, red once
 /// closed unmerged.
-fn pull_mark(t: &Palette, state: PullState) -> (char, Color) {
+pub(super) fn pull_mark(t: &Palette, state: PullState) -> (char, Color) {
     match state {
         PullState::Open => (icon::PULL, t.positive),
         PullState::Draft => (icon::PULL_DRAFT, t.text_muted),
@@ -1104,10 +1311,10 @@ fn pull_line(pull: &PullRequest) -> String {
     }
 }
 
-/// What the context holds, as a card: a grid of a hundred cells, each a hundredth of a `window`
-/// of that many tokens (0 when unknown: then of what is held), and under it each kind with its
-/// tokens and its share, what the larger ones are made of, the room kept for summarising and
-/// what is free.
+/// What the context holds, as a card: a ring that stands for a `window` of that many tokens (0
+/// when unknown: then for what is held) and fills from its top, with how full it is in its
+/// middle; under it each kind with its tokens and its share, what the larger ones are made of,
+/// the room kept for summarising (hollow, at the ring's end) and what is free (the bare track).
 fn context_tip(parts: &[ContextPart], window: u64) -> Tip {
     if parts.is_empty() {
         return Tip::text("What the context holds is known after the agent's next reply.");
@@ -1140,8 +1347,18 @@ fn context_tip(parts: &[ContextPart], window: u64) -> Tip {
     if whole > used + reserved {
         rows.push(Row::new("Free space", said(whole - used - reserved)).marked(Mark::Free));
     }
-    let sum = if window > 0 { format!("{} full", share(used, window)) } else { compact(used) };
-    Tip { figure: Figure::Cells(cells(&figure, reserved, whole)), rows, ..Tip::card("Context", sum) }
+    let (middle, sum) = if window > 0 {
+        (share(used, window), format!("{} window", compact(window)))
+    } else {
+        (compact(used), "Window not known".to_owned())
+    };
+    // Beside the ring: how much more fits before the agent summarises to make room.
+    let mut beside = vec![("In use".to_owned(), compact(used))];
+    if window > 0 {
+        beside.push(("Room left".to_owned(), compact(whole - used - reserved)));
+    }
+    let figure = Figure::Ring { parts: ring_parts(&figure, reserved, whole), middle, beside };
+    Tip { figure, rows, ..Tip::card("Context", sum) }
 }
 
 /// Where the session's tokens went, as a card: one bar in four parts, as the statistics draw a
@@ -1285,6 +1502,40 @@ mod tests {
         assert_eq!(todo_tip(&Todo { subject: "Fix it".into(), ..Todo::default() }).text, "Fix it");
     }
 
+    #[test]
+    fn a_mark_on_a_limits_bar_says_where_the_time_is() {
+        let hour = 3_600;
+        let lengths = ["five_hour", "seven_day", "seven_day_opus", "300_minute", "7_day", "1_week"].map(window_length);
+        assert_eq!(
+            lengths.map(Option::unwrap_or_default),
+            [5 * hour, 168 * hour, 168 * hour, 5 * hour, 168 * hour, 168 * hour]
+        );
+        for unknown in ["long_window", "short_window", "", "five", "0_hour", "seven_moons", "99999999999999999999_day"]
+        {
+            assert_eq!(window_length(unknown), None, "{unknown}");
+        }
+        let window =
+            |name: &str, resets: u64| LimitWindow { name: name.into(), used: 0.5, resets, label: String::new() };
+        let now = 1_000_000;
+        // Two of five hours have passed.
+        let (share, length) = passed(&window("five_hour", now + 3 * hour), now).unwrap();
+        assert!((share - 0.4).abs() < 1e-4 && length == 5 * hour);
+        // It does not say when it starts over, has started over, or would start over later than it lasts.
+        for resets in [0, now, now - 60, now + 6 * hour] {
+            assert_eq!(passed(&window("five_hour", resets), now), None, "{resets}");
+        }
+        assert_eq!(passed(&window("long_window", now + hour), now), None);
+
+        // Half used with two fifths of the time gone: the other half goes in two more hours, an hour short.
+        let fast = pace_line((0.4, 5 * hour), 0.5);
+        assert_eq!(fast, "40% of the time has passed, 50% is used. At this pace the limit is reached in 2h 0m.");
+        let slow = pace_line((0.4, 5 * hour), 0.3);
+        assert_eq!(slow, "40% of the time has passed, 30% is used. At this pace it lasts until it starts over.");
+        // Too early to say, or nothing used: only where things stand.
+        assert_eq!(pace_line((0.01, 5 * hour), 0.2), "1% of the time has passed, 20% is used.");
+        assert_eq!(pace_line((0.5, 5 * hour), 0.0), "50% of the time has passed, 0% is used.");
+    }
+
     /// A card's rows, as (name, value, whether it is part of the one above).
     fn rows(tip: &Tip) -> Vec<(&str, &str, bool)> {
         tip.rows.iter().map(|row| (row.name.as_str(), row.value.as_str(), row.inner)).collect()
@@ -1304,7 +1555,7 @@ mod tests {
             ContextPart { reserved: true, ..ContextPart::new("Autocompact buffer", 10_000) },
         ];
         let tip = context_tip(&parts, 200_000);
-        assert_eq!((tip.title.as_str(), tip.sum.as_str(), tip.beside), ("Context", "6% full", true));
+        assert_eq!((tip.title.as_str(), tip.sum.as_str(), tip.beside), ("Context", "200.0k window", true));
         let said = [
             ("System prompt", "4.0k · 2%", false),
             ("Skills", "400 · <1%", false),
@@ -1316,33 +1567,36 @@ mod tests {
             ("Free space", "177.6k · 89%", false),
         ];
         assert_eq!(rows(&tip), said, "the skills it lists are named where they are loaded, not here");
-        // The largest is drawn the strongest; each row wears what stands for it in the grid.
+        // The largest is drawn the strongest; each row wears what stands for it in the ring.
         let marks: Vec<_> = tip.rows.iter().filter_map(|row| row.mark).collect();
         let (strong, mid, faint) = (Mark::Held(SHADES[0]), Mark::Held(SHADES[1]), Mark::Held(SHADES[2]));
         assert_eq!(marks, [mid, faint, strong, Mark::Reserved, Mark::Free]);
-        let Figure::Cells(grid) = &tip.figure else { panic!("no grid") };
-        let count = |mark: Mark| grid.iter().filter(|cell| **cell == mark).count();
-        assert_eq!(
-            (grid.len(), count(mid), count(faint), count(strong)),
-            (CELLS, 2, 1, 4),
-            "what holds anything shows"
-        );
-        assert_eq!((count(Mark::Free), count(Mark::Reserved)), (88, 5));
-        assert_eq!(grid[CELLS - 5..], [Mark::Reserved; 5], "what is kept free is at the grid's end");
+        let Figure::Ring { parts: ring, middle, beside } = &tip.figure else { panic!("no ring") };
+        let drawn: Vec<Mark> = ring.iter().map(|(_, mark)| *mark).collect();
+        assert_eq!(drawn, [mid, faint, strong, Mark::Free, Mark::Reserved], "what is kept free ends the ring");
+        let near = |share: f32, wanted: f32| (share - wanted).abs() < 1e-4;
+        assert!(near(ring[0].0, 0.02) && near(ring[1].0, LEAST_SHARE), "what holds anything shows: {ring:?}");
+        assert!(near(ring[2].0, 0.04) && near(ring[4].0, 0.05), "{ring:?}");
+        assert!(near(ring.iter().map(|(share, _)| share).sum(), 1.0), "the ring closes: {ring:?}");
+        let beside: Vec<_> = beside.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        assert_eq!((middle.as_str(), beside), ("6%", vec![("In use", "12.4k"), ("Room left", "177.6k")]));
 
-        // No window known: the grid is of what is held, and nothing is free.
+        // No window known: the ring is of what is held, and nothing is free.
         let tip = context_tip(&parts[..3], 0);
-        assert_eq!(tip.sum, "12.4k");
+        assert_eq!(tip.sum, "Window not known");
         assert!(tip.rows.iter().all(|row| row.name != "Free space"), "no window, no free space");
-        let Figure::Cells(grid) = &tip.figure else { panic!("no grid") };
-        assert!(grid.iter().all(|cell| matches!(cell, Mark::Held(_))));
+        let Figure::Ring { parts: ring, middle, .. } = &tip.figure else { panic!("no ring") };
+        assert!(ring.iter().all(|(_, mark)| matches!(mark, Mark::Held(_))) && middle == "12.4k");
         let unknown = context_tip(&[], 200_000);
         assert!(unknown.rows.is_empty() && !unknown.text.is_empty(), "not known yet: a line says when it will be");
 
-        // A grid never has more cells than it has, however the shares round.
+        // A ring never has more than a turn, however many slivers it is of; a context over its window is full.
         let many: Vec<(u64, Mark)> = (0..150).map(|_| (10, Mark::Held(1.0))).collect();
-        assert_eq!(cells(&many, 600, 1_500).len(), CELLS);
-        assert_eq!(cells(&[], 0, 0), vec![Mark::Free; CELLS]);
+        let turn = |parts: &[(f32, Mark)]| parts.iter().map(|(share, _)| share).sum::<f32>();
+        assert!(near(turn(&ring_parts(&many, 600, 1_500)), 1.0));
+        let over = ring_parts(&[(900, mid), (300, strong)], 100, 1_000);
+        assert!(near(turn(&over), 1.0) && over.iter().all(|(share, _)| *share > 0.0), "{over:?}");
+        assert_eq!(ring_parts(&[], 0, 0), [(1.0, Mark::Free)]);
         assert_eq!(
             (share(0, 10), share(1, 1_000), share(1, 3), share(5, 0)),
             ("0%".into(), "<1%".into(), "33%".into(), "500%".into())
@@ -1502,6 +1756,96 @@ mod tests {
         assert!(actions.is_empty(), "already there");
         shell.switch_branch("side", &mut actions);
         assert!(matches!(&actions[..], [Action::Git { job: Job::Switch(branch), .. }] if branch == "side"));
+    }
+
+    #[test]
+    fn a_commit_that_waits_to_be_pushed_opens_into_what_it_is() {
+        let commit = |subject: &str, files, added, removed| Commit {
+            hash: "9b04e17c0ffee".repeat(4)[..40].to_owned(),
+            subject: subject.into(),
+            author: "Ada".into(),
+            at: 50_000,
+            files,
+            added,
+            removed,
+        };
+        let tip = commit_tip(&commit("Add forks", 2, 12, 0), 50_000 + 2 * 3600);
+        assert_eq!(
+            (tip.title.as_str(), tip.sum.as_str(), tip.text.as_str()),
+            ("Commit 9b04e17", "2h ago", "Add forks")
+        );
+        assert_eq!(rows(&tip), [("Author", "Ada", false), ("Files", "2", false), ("Lines", "+12", false)]);
+        assert_eq!(rows(&commit_tip(&commit("x", 1, 3, 4), 0))[2].1, "+3 −4");
+        // A merge lists no files, and a message may be empty.
+        let merge = commit_tip(&commit("", 0, 0, 0), 50_000);
+        assert_eq!((merge.sum.as_str(), merge.text.as_str()), ("just now", "No message"));
+        assert_eq!(rows(&merge), [("Author", "Ada", false)]);
+    }
+
+    #[test]
+    fn a_click_on_a_commit_shows_what_it_changed() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.pending_folder = "/work".into();
+        shell.toggle_panel(&mut actions);
+        let commit = |index: usize| Commit {
+            hash: format!("{index:040x}"),
+            subject: format!("Commit {index}"),
+            files: 1,
+            added: 1,
+            ..Commit::default()
+        };
+        let status = GitStatus {
+            branch: "main".into(),
+            upstream: "origin/main".into(),
+            ahead: 7,
+            unpushed: (1..=7).map(commit).collect(),
+            ..GitStatus::default()
+        };
+        shell.git_report("/work", Report::Status { status: Some(status), problem: None });
+
+        // The mouse is let go on the panel, from its foot up, until a click lands on a commit:
+        // the list is the last thing in it, and shows the newest few.
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let (view, mut ui) = (Rect::new(0.0, 0.0, 1440.0, 900.0), Ui::default());
+        let mut frame = |shell: &mut Shell, at: Option<(f32, f32)>| {
+            let (mut instances, mut asked) = (Vec::new(), Vec::new());
+            ui.begin(0.016, 1.0);
+            ui.focused = true;
+            if let Some(at) = at {
+                (ui.mouse, ui.press_pos, ui.released) = (at, at, true);
+            }
+            let palette = crate::theme::Scheme::Black.palette();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            shell.draw(&mut p, &mut ui, view, crate::theme::Scheme::Black, &mut asked);
+            ui.end();
+            asked
+        };
+        frame(&mut shell, None);
+        let mut asked = Vec::new();
+        for y in (300..880).rev().step_by(6) {
+            asked = frame(&mut shell, Some((1300.0, y as f32)));
+            if shell.modal.is_some() {
+                break;
+            }
+        }
+        let shown = |action: &Action| match action {
+            Action::Git { folder, job: Job::Show(hash) } if folder == "/work" => Some(hash.clone()),
+            _ => None,
+        };
+        let hash = asked.iter().find_map(shown).expect("git is asked what the commit changed");
+        assert_eq!(hash, format!("{:040x}", 5), "the last of the few that are listed");
+        let reading = |shell: &Shell| match &shell.modal {
+            Some(Modal::Diff(view)) => view.text.clone(),
+            _ => panic!("the commit is open"),
+        };
+        assert_eq!(reading(&shell), None, "still being read");
+        // Git's answer about another commit, or about a file, is not this one's.
+        shell.git_report("/work", Report::Diff { path: format!("{:040x}", 4), text: Ok("other".into()) });
+        assert_eq!(reading(&shell), None);
+        shell.git_report("/work", Report::Diff { path: hash, text: Ok("diff --git".into()) });
+        assert_eq!(reading(&shell), Some(Ok("diff --git".into())));
     }
 
     #[test]

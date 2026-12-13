@@ -1,0 +1,12 @@
+flowchart BT
+    subgraph hardware [Hardware]
+        cpu[CPU] ~~~ gpu[GPU] ~~~ disk[Disk]
+    end
+    subgraph os [Operating system]
+        kernel[Kernel] --> drivers[Drivers]
+    end
+    subgraph app [The app]
+        ui[Interface] <--> core[Core] --> store[(Storage)]
+    end
+    hardware --> os
+    os --> app

@@ -1,0 +1,24 @@
+sequenceDiagram
+    actor User
+    participant Web as Web app
+    participant Auth as Auth service
+    participant Cache as Session cache
+    participant DB as Users DB
+
+    User->>Web: Submit email and password
+    Web->>+Auth: POST /login
+    Auth->>+Cache: GET attempts:user@example.com
+    Cache-->>-Auth: 2 failed attempts
+    Auth->>+DB: SELECT hash FROM users
+    DB-->>-Auth: Password hash
+    Auth->>Auth: Verify with Argon2
+    alt Password matches
+        Auth->>Cache: SET session (TTL 30 min)
+        Auth-->>Web: 200 OK, session cookie
+        Web-->>User: Redirect to dashboard
+    else Wrong password
+        Auth->>Cache: INCR attempts
+        Auth-->>Web: 401 Unauthorized
+        Web-->>User: Show "Wrong email or password"
+    end
+    deactivate Auth

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use atroxabot_core::git::{Change, GitFile, GitStatus, PullRequest, PullState, Report};
+use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, PullRequest, PullState, Report};
 use atroxabot_core::skills::{self, Catalog, Elsewhere, Group, Origin, Skill, Source};
 use atroxabot_core::stats::{Ledger, Record, day_of};
 use atroxabot_core::update::{Release, Staged, Version};
@@ -625,6 +625,22 @@ fn snapshots() {
         diff.modal = Some(Modal::Diff(Box::new(DiffView::new(file.clone()))));
         let repo = diff.git.folder.clone();
         diff.git_report(&repo, Report::Diff { path: file.path, text: Ok(DIFF.into()) });
+        // All of the work is committed: the commits that wait to be pushed, and what one changed.
+        let committed = || {
+            let mut shell = panel();
+            let clean = GitStatus { ahead: 7, files: Vec::new(), unpushed: commits(7), ..repository() };
+            shell.git.status = Some(clean);
+            shell
+        };
+        let mut all_commits = committed();
+        all_commits.git.all_unpushed = true;
+        let mut many_commits = panel();
+        many_commits.git.all_unpushed = true;
+        many_commits.git.status = Some(GitStatus { ahead: 64, unpushed: commits(3), ..repository() });
+        let mut commit_diff = committed();
+        let commit = commits(1).remove(0);
+        commit_diff.modal = Some(Modal::Diff(Box::new(DiffView::of_commit(commit.clone()))));
+        commit_diff.git_report(&repo, Report::Diff { path: commit.hash, text: Ok(DIFF.into()) });
         // A picture of the conversation, opened whole (the app's own icon stands in for one).
         let mut picture = shell();
         let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon/256.png");
@@ -637,6 +653,8 @@ fn snapshots() {
             shell.modal = Some(Modal::Settings(Box::new(Settings::new(tab))));
             shell
         };
+        let mut notify_when = settings(Tab::Notifications);
+        notify_when.open_menu(Menu::NotifyWhen, Rect::new(905.0, 330.0, 240.0, 40.0));
         // Updating the app, a click at a time: a newer version is out, comes down, waits for a restart; and a
         // download that could not be saved.
         let updating = |state: Updater| {
@@ -931,6 +949,75 @@ fn snapshots() {
             }
             edits
         };
+        // What the agent did to pull requests, as cards in the conversation: opened, opened as a draft,
+        // merged and closed. The second message went with another model, which a line says.
+        let pulls = || {
+            let mut pulls = shell();
+            let turn = pulls.current.clone().unwrap_or_default();
+            let ran = |id: &str, command: &str, printed: &str| {
+                let input = serde_json::json!({ "command": command }).to_string();
+                let call = ToolUse { id: id.into(), name: "Bash".into(), input, ..ToolUse::default() };
+                [
+                    AgentEvent::ToolCall(call),
+                    AgentEvent::ToolResult { id: id.into(), output: printed.into(), is_error: false },
+                ]
+            };
+            let said = |text: &str| AgentEvent::Text(text.into());
+            let mut events = vec![AgentEvent::ReplyStarted, said("Pushed the branch and opened both.")];
+            events.extend(ran(
+                "p1",
+                "git push -u origin fix/escapes && gh pr create --title \"Keep the character a backslash escapes\" --body \"$(cat notes.md)\"",
+                "https://github.com/acme/parser/pull/128\n",
+            ));
+            events.extend(ran(
+                "p2",
+                "gh pr create --draft --title 'Cover escapes in the fuzz target' --body 'Follows #128.'",
+                "https://github.com/acme/parser/pull/129\n",
+            ));
+            events.push(AgentEvent::TurnEnded { problem: None });
+            pulls.send(
+                "Open a pull request for the fix, and a draft for the fuzzing follow-up",
+                false,
+                Vec::new(),
+                &mut Vec::new(),
+            );
+            for event in events {
+                pulls.agent_event(&turn, event, &mut Vec::new());
+            }
+            pulls.choose(Menu::Model, "sonnet", &mut Vec::new());
+            pulls.send("The checks are green: merge the fix and drop the draft", false, Vec::new(), &mut Vec::new());
+            let mut events = vec![AgentEvent::ReplyStarted];
+            events.extend(ran("p3", "gh pr merge 128 --squash --delete-branch", ""));
+            events.extend(ran("p4", "gh pr close 129 --comment 'Folded into the fuzzing work.'", ""));
+            events.push(said("Merged the fix and closed the draft."));
+            events.push(AgentEvent::TurnEnded { problem: None });
+            for event in events {
+                pulls.agent_event(&turn, event, &mut Vec::new());
+            }
+            pulls
+        };
+        // A reply that draws: a diagram in the conversation, one line of which was not understood.
+        let drawing = |source: &str| {
+            let mut drawing = shell();
+            let turn = drawing.current.clone().unwrap_or_default();
+            drawing.send("Draw how a request gets its answer", false, Vec::new(), &mut Vec::new());
+            let reply = format!(
+                "A request is answered from the cache when it can be:\n\n```mermaid\n{source}\n```\n\nOnly a miss reaches the database."
+            );
+            for event in [AgentEvent::ReplyStarted, AgentEvent::Text(reply), AgentEvent::TurnEnded { problem: None }] {
+                drawing.agent_event(&turn, event, &mut Vec::new());
+            }
+            drawing
+        };
+        let mut drawn_large = shell();
+        drawn_large.modal = Some(Modal::Diagram(Box::new(super::chart::Chart::new(DIAGRAM.to_owned()))));
+        // A fork of the session, from its last reply: a line says where it came from, and the sidebar marks it.
+        let forked = || {
+            let mut forked = shell();
+            let last = forked.thread().map_or(0, |thread| thread.session.entries.len().saturating_sub(1));
+            forked.fork(super::thread::Cut::After(last), &mut Vec::new());
+            forked
+        };
         let screens = vec![
             ("first-run", Shell::new(Config::default(), Vec::new(), Vec::new())),
             ("session", shell()),
@@ -975,6 +1062,10 @@ fn snapshots() {
             ("menu-out-of-limits", out_of_limits),
             ("menu-branch", branch),
             ("diff", diff),
+            ("diff-commit", commit_diff),
+            ("panel-committed", committed()),
+            ("panel-committed-all", all_commits),
+            ("panel-committed-older", many_commits),
             ("picture", picture),
             ("reply-pictures", shown),
             ("menu-autonomy", autonomy),
@@ -993,6 +1084,10 @@ fn snapshots() {
             ("settings-general-installing", installing),
             ("menu-provider-private", private_menu),
             ("settings-voice", settings(Tab::Voice)),
+            ("settings-notifications", settings(Tab::Notifications)),
+            ("menu-notify-when", notify_when),
+            ("settings-notifications-foot", foot(settings(Tab::Notifications))),
+            ("settings-general-foot", foot(settings(Tab::General))),
             ("settings-integrations", connected),
             ("settings-skills", skilled(None)),
             ("skills-repository", skilled(Some(0))),
@@ -1019,6 +1114,11 @@ fn snapshots() {
             ("call", call),
             ("edits", edits(true)),
             ("edits-cache-cold", edits(false)),
+            ("pulls", pulls()),
+            ("diagram", drawing(DIAGRAM)),
+            ("diagram-left-out", drawing(&format!("{DIAGRAM}\n    this line says nothing"))),
+            ("diagram-open", drawn_large),
+            ("forked", forked()),
         ];
         // Tooltips: the mouse rests on a row of the side panel (which starts at x 1112).
         let hovered = vec![
@@ -1029,6 +1129,7 @@ fn snapshots() {
             ("tip-tools", used(), (1180.0, 176.0)),
             ("tip-skills", used(), (1180.0, 200.0)),
             ("tip-cost", used(), (1180.0, 224.0)),
+            ("tip-commit", committed(), (1200.0, COMMIT_ROW)),
             ("stop-subagent", stoppable(), (1200.0, STOP_ROWS.0)),
             ("stop-background", stoppable(), (1200.0, STOP_ROWS.1)),
         ];
@@ -1070,6 +1171,45 @@ const DIFF: &str = "diff --git a/src/tokenizer.rs b/src/tokenizer.rs\nindex 3f1c
 @@ -71,6 +74,13 @@ mod tests {\n         assert_eq!(tokens(\"a b\"), [\"a\", \"b\"]);\n     }\n\
 +\n+    #[test]\n+    fn escaped_quotes_stay_inside_the_string() {\n+        assert_eq!(tokens(r#\"\"a\\\\\"b\"\"#).len(), 1);\n+    }\n }\n";
 
+/// Where the second commit of the side panel's list is drawn, for the mouse to rest on it.
+const COMMIT_ROW: f32 = 548.0;
+
+/// A diagram an agent drew.
+const DIAGRAM: &str = "flowchart LR
+    client([Browser]) --> edge{{Edge}}
+    edge -->|cached| client
+    edge -->|miss| api[API]
+    subgraph Back end
+        api --> auth{Signed in?}
+        auth -->|yes| db[(Database)]
+        auth -.->|no| deny[/401/]
+    end
+    db --> api";
+
+/// The newest `count` commits of a made-up branch, as they wait to be pushed.
+fn commits(count: usize) -> Vec<Commit> {
+    let made = [
+        ("Keep an escaped quote inside its string", 2, 12, 3),
+        ("Test the tokenizer on escapes, a backslash at the end of the input and the quotes an escape hides", 1, 38, 0),
+        ("Drop the notes the parser outgrew", 1, 0, 21),
+        ("Merge branch 'main' into fix/escaped-quotes", 0, 0, 0),
+        ("Name the spans after what they hold", 6, 84, 61),
+        ("Update the lock file", 1, 6, 6),
+        ("", 1, 1, 1),
+    ];
+    let now = unix_now();
+    let commit = |(index, (subject, files, added, removed)): (usize, (&str, u32, u32, u32))| Commit {
+        hash: format!("{:07x}{}", 0x9b0_4e17 + index * 0x31_7f3d, "c0ffee".repeat(6)).chars().take(40).collect(),
+        subject: subject.into(),
+        author: "Jerry".into(),
+        at: now - 1_700 * (index as u64 * index as u64 + 1),
+        files,
+        added,
+        removed,
+    };
+    made.into_iter().enumerate().take(count).map(commit).collect()
+}
+
 /// A repository mid-change.
 pub(super) fn repository() -> GitStatus {
     let file = |path: &str, change, added, removed| GitFile { path: path.into(), change, added, removed };
@@ -1086,6 +1226,7 @@ pub(super) fn repository() -> GitStatus {
             file("Cargo.lock", Change::Modified, 6, 6),
         ],
         branches: vec!["main".into(), "fix/escaped-quotes".into(), "feature/spans".into()],
+        unpushed: commits(2),
     }
 }
 
@@ -1434,7 +1575,7 @@ pub(super) fn shell() -> Shell {
 }
 
 /// Writes RGBA `pixels` as a PNG.
-fn write_png(path: &Path, (width, height): (u32, u32), pixels: &[u8]) {
+pub(crate) fn write_png(path: &Path, (width, height): (u32, u32), pixels: &[u8]) {
     let file = std::io::BufWriter::new(std::fs::File::create(path).expect("snapshot file"));
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);

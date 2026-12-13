@@ -1,0 +1,35 @@
+erDiagram
+    ORGANIZATION ||--|{ TEAM : has
+    ORGANIZATION ||--o{ MEMBER : employs
+    TEAM }o--o{ MEMBER : includes
+    TEAM ||--o{ PROJECT : owns
+    PROJECT ||--o{ REPOSITORY : tracks
+    REPOSITORY ||--o{ BRANCH : has
+    BRANCH ||--o{ COMMIT : holds
+    MEMBER ||--o{ COMMIT : authors
+    REPOSITORY ||--o{ PULL-REQUEST : receives
+    PULL-REQUEST }o--|| BRANCH : merges
+    MEMBER ||--o{ REVIEW : writes
+    PULL-REQUEST ||--o{ REVIEW : gets
+    PROJECT ||--o{ PIPELINE : runs
+    PIPELINE ||--|{ JOB : schedules
+    COMMIT ||--o{ JOB : triggers
+    MEMBER |o--o{ MEMBER : mentors
+    ORGANIZATION {
+        uuid id PK
+        string slug UK
+    }
+    MEMBER {
+        uuid id PK
+        uuid org_id FK
+        string handle UK
+    }
+    COMMIT {
+        string sha PK
+        uuid author_id FK
+        string message
+    }
+    JOB {
+        uuid id PK
+        string state
+    }

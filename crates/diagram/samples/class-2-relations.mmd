@@ -1,0 +1,36 @@
+---
+title: Every relation
+---
+classDiagram
+    direction TB
+    class Vehicle {
+        <<abstract>>
+        #String vin
+        +start()*
+    }
+    class Engine
+    class Wheel
+    class Driver
+    class Garage
+    class Logger
+    class Serializable {
+        <<interface>>
+        +serialize() bytes
+    }
+    class Fleet
+    class Route
+    class Depot
+    Vehicle <|-- Car
+    Vehicle <|-- Truck
+    Car "1" *-- "1" Engine : powered by
+    Car "1" *-- "4" Wheel
+    Garage "1" o-- "0..*" Vehicle : stores
+    Driver "1" --> "0..1" Car : drives
+    Car ..> Logger : uses
+    Car ..|> Serializable
+    Fleet -- Route
+    Route .. Depot
+    Fleet <--> Garage : shares
+    note for Engine "petrol or electric"
+    classDef highlight fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    cssClass "Car" highlight

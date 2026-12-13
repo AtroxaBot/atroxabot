@@ -1,0 +1,35 @@
+stateDiagram-v2
+    [*] --> Queued
+    Queued --> Provisioning : runner free
+    Queued --> Cancelled : cancelled
+    Provisioning --> Checkout
+    Checkout --> Restore : cache hit
+    Checkout --> Install : cache miss
+    Restore --> Install
+    Install --> Lint
+    Install --> Compile
+    Lint --> Report
+    Compile --> UnitTests
+    Compile --> IntegrationTests
+    UnitTests --> Report
+    IntegrationTests --> Flaky : intermittent failure
+    Flaky --> IntegrationTests : rerun
+    IntegrationTests --> Report
+    Report --> Upload : artefacts
+    Upload --> Succeeded
+    Report --> FailedRun : any job failed
+    Provisioning --> FailedRun : no capacity
+    Succeeded --> [*]
+    FailedRun --> [*]
+    Cancelled --> [*]
+    state Report {
+        [*] --> Collect
+        Collect --> Summarise
+        Summarise --> Comment : on a pull request
+        Summarise --> [*]
+        Comment --> [*]
+    }
+    state "Compiling" as Compile
+    Compile : rustc, release profile
+    state "Upload artefacts" as Upload
+    Upload : to the artefact store

@@ -1,0 +1,13 @@
+gitGraph TB:
+    commit id: "3f2a1c0" msg: "Scaffold the service"
+    commit id: "8b41d2e" msg: "Add health check" tag: "v0.1"
+    branch deploy
+    commit id: "c19e7a4" msg: "Dockerfile and compose"
+    commit id: "e0d5f93" msg: "Push images from CI"
+    checkout main
+    branch metrics
+    commit id: "47aa0b1" msg: "Export Prometheus metrics"
+    checkout main
+    merge deploy id: "91c3b6f"
+    merge metrics id: "d7e2084" tag: "v0.2"
+    commit id: "5a6f1e2" msg: "Rollback on failed probe" type: HIGHLIGHT

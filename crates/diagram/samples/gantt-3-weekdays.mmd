@@ -1,0 +1,13 @@
+gantt
+    title Onboarding sprint
+    dateFormat YYYY-MM-DD
+    excludes weekends, 2025-05-26
+    tickInterval 1week
+    weekday monday
+    section Week one
+    Laptop and accounts     :done, s1, 2025-05-19, 1d
+    Read the architecture   :done, s2, after s1, 2d
+    Pair on a small bug     :active, s3, after s2, 3d
+    section Week two
+    First feature           :s4, after s3, 5d
+    Demo to the team        :milestone, after s4, 0d

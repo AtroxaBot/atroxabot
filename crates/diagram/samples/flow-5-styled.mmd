@@ -1,0 +1,11 @@
+flowchart LR
+    classDef ok fill:#1f7a4d,stroke:#2fa36a,color:#fff
+    classDef bad fill:#8a2331,stroke:#c2394b,color:#fff
+    classDef wait fill:#fde68a,stroke:#d97706
+    build[Build]:::ok --> test[Test]:::ok --> review{Review}:::wait
+    review -- approved --> deploy[Deploy]:::ok
+    review -- changes --> fix[Fix]:::bad
+    fix --> build
+    deploy --> done((Done))
+    style done stroke-width:3px,stroke-dasharray: 5 5
+    linkStyle 3 stroke:#c2394b,stroke-width:2px

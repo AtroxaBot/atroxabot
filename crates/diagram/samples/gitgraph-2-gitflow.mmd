@@ -1,0 +1,31 @@
+---
+title: Release flow
+---
+gitGraph
+    commit tag: "v1.0.0"
+    branch develop
+    commit
+    branch feature/search
+    commit
+    commit
+    checkout develop
+    commit
+    checkout feature/search
+    commit
+    checkout develop
+    merge feature/search
+    branch release/1.1
+    commit
+    commit tag: "v1.1.0-rc1"
+    checkout main
+    branch hotfix
+    commit
+    checkout main
+    merge hotfix tag: "v1.0.1"
+    checkout develop
+    merge hotfix
+    checkout main
+    merge release/1.1 tag: "v1.1.0"
+    checkout develop
+    merge release/1.1
+    commit

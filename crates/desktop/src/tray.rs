@@ -1,9 +1,12 @@
 //! What closing the window does ([`CloseAction`]), and the icon in the
-//! Windows notification area (the tray) that brings a hidden window back.
+//! Windows notification area (the tray) that brings a hidden window back and
+//! that Windows shows the app's notifications through.
 //!
 //! Windows: closing hides the window and puts an icon by the clock; a click
 //! on it opens the window again, its menu opens it or quits. A second start
-//! of the app asks the running one to show itself ([`wake_running`]).
+//! of the app asks the running one to show itself ([`wake_running`]). A
+//! notification ([`Tray::notify`]) is the icon's to show, so the icon is there
+//! for as long as one may still be answered.
 //! macOS: closing hides the app, as Cmd+H does; its Dock icon brings it back.
 //! Linux has no tray without a D-Bus client (`StatusNotifierItem`), so there
 //! closing minimises.
@@ -76,6 +79,10 @@ pub enum TrayEvent {
     Open,
     /// Quit, from the icon's menu.
     Quit,
+    /// The user clicked a notification: open what it was about.
+    Notice,
+    /// A notification left the screen without a click.
+    NoticeGone,
 }
 
 #[cfg(windows)]
@@ -113,7 +120,7 @@ mod windows {
     //! restarts, which drops every icon), and only they can take the
     //! foreground that a popup menu needs to close properly.
 
-    use std::cell::{Cell, OnceCell};
+    use std::cell::{Cell, OnceCell, RefCell};
     use std::ffi::c_void;
     use std::io;
     use std::sync::mpsc;
@@ -132,6 +139,10 @@ mod windows {
     const WM_CONTEXTMENU: u32 = 0x007B;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_RBUTTONUP: u32 = 0x0205;
+    const WM_USER: u32 = 0x0400;
+    /// What the icon says of its notification: it timed out or was closed, or it was clicked.
+    const NIN_BALLOONTIMEOUT: u32 = WM_USER + 4;
+    const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
     const WM_APP: u32 = 0x8000;
     /// What the icon sends: its mouse message in `lparam`.
     const CALLBACK: u32 = WM_APP + 1;
@@ -141,17 +152,28 @@ mod windows {
     const HIDE: u32 = WM_APP + 3;
     /// Another start of the app asks for the window.
     const WAKE: u32 = WM_APP + 4;
+    /// Notifications wait to be shown ([`WAITING`]). It carries nothing itself: what another
+    /// program posts to the window can only make it look.
+    const NOTICE: u32 = WM_APP + 5;
     const NIM_ADD: u32 = 0;
+    const NIM_MODIFY: u32 = 1;
     const NIM_DELETE: u32 = 2;
     const NIF_MESSAGE: u32 = 1;
     const NIF_ICON: u32 = 2;
     const NIF_TIP: u32 = 4;
+    const NIF_INFO: u32 = 0x10;
+    /// The notification wears the icon given with it, at its large size, and makes no sound.
+    const NIIF_USER: u32 = 0x4;
+    const NIIF_NOSOUND: u32 = 0x10;
+    const NIIF_LARGE_ICON: u32 = 0x20;
     const MF_STRING: u32 = 0;
     const MF_SEPARATOR: u32 = 0x0800;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
     const TPM_NONOTIFY: u32 = 0x0080;
     const TPM_RETURNCMD: u32 = 0x0100;
     const IMAGE_ICON: u32 = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
     const SM_CXSMICON: i32 = 49;
     const SM_CYSMICON: i32 = 50;
     /// `IDI_APPLICATION`, the stock icon when ours is not embedded.
@@ -278,6 +300,10 @@ mod windows {
         static SHOWN: Cell<bool> = const { Cell::new(false) };
         /// The icon, and whether it is ours to destroy.
         static ICON: Cell<(usize, bool)> = const { Cell::new((0, false)) };
+        /// The icon at the size a notification shows it, when it could be loaded: ours to destroy.
+        static LARGE: Cell<usize> = const { Cell::new(0) };
+        /// The notifications the app asked for and the tray has not shown yet.
+        static WAITING: RefCell<Option<mpsc::Receiver<Balloon>>> = const { RefCell::new(None) };
         /// The message Explorer sends when it restarts.
         static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     }
@@ -287,12 +313,21 @@ mod windows {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
+    /// A notification for the icon to show.
+    struct Balloon {
+        title: String,
+        text: String,
+        silent: bool,
+    }
+
     /// The tray icon's thread and hidden window. Dropping it takes the icon
     /// away and ends the thread.
     pub struct Tray {
         /// The hidden window, as a number so the handle can cross threads.
         window: usize,
         thread: Option<JoinHandle<()>>,
+        /// Where notifications go to be shown.
+        notices: mpsc::Sender<Balloon>,
     }
 
     impl Tray {
@@ -303,10 +338,12 @@ mod windows {
         /// The thread or its window could not be made.
         pub fn start(on_event: impl Fn(TrayEvent) + Send + 'static) -> io::Result<Self> {
             let (made, window) = mpsc::channel();
+            let (notices, waiting) = mpsc::channel();
             let thread = std::thread::Builder::new().name("atroxabot-tray".into()).spawn(move || {
                 SINK.with(|sink| {
                     let _ = sink.set(Box::new(on_event));
                 });
+                WAITING.set(Some(waiting));
                 // SAFETY: plain Win32 calls with valid, NUL-terminated strings.
                 let window = unsafe { create() };
                 let failed = window.is_null();
@@ -316,13 +353,22 @@ mod windows {
                     unsafe { run() };
                 }
                 let (icon, owned) = ICON.get();
-                if owned {
+                for icon in owned.then_some(icon).into_iter().chain(Some(LARGE.get())).filter(|&icon| icon != 0) {
                     // SAFETY: loaded by `create` and no longer in the tray.
                     unsafe { DestroyIcon(icon as Handle) };
                 }
             })?;
             let window = window.recv().map_err(|_| io::Error::other("the tray thread ended"))??;
-            Ok(Self { window, thread: Some(thread) })
+            Ok(Self { window, thread: Some(thread), notices })
+        }
+
+        /// Has Windows show a notification with `title` over `text`, with its sound unless
+        /// `silent`. It is the icon's to show, so the icon goes into the tray with it and
+        /// stays until [`Tray::hide`]. A click on the notification is [`TrayEvent::Notice`].
+        pub fn notify(&self, title: &str, text: &str, silent: bool) {
+            if self.notices.send(Balloon { title: title.to_owned(), text: text.to_owned(), silent }).is_ok() {
+                self.post(NOTICE);
+            }
         }
 
         /// Puts the icon in the tray.
@@ -389,6 +435,8 @@ mod windows {
             RegisterClassW(&raw const description);
             TASKBAR_CREATED.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
             // `build.rs` embeds the app icon as resource 1.
+            let (width, height) = (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+            LARGE.set(LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, width, height, 0) as usize);
             let (width, height) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
             let icon = LoadImageW(instance, std::ptr::without_provenance(1), IMAGE_ICON, width, height, 0);
             ICON.set(if icon.is_null() {
@@ -441,8 +489,22 @@ mod windows {
         });
     }
 
-    /// Adds the icon to the tray (`NIM_ADD`) or takes it out (`NIM_DELETE`).
-    unsafe fn notify(window: Handle, message: u32) {
+    /// Copies `text` into `slot` as UTF-16, cut at a whole character so that a NUL still ends it.
+    fn fill(slot: &mut [u16], text: &str) {
+        let (mut at, mut units) = (0, [0; 2]);
+        for character in text.chars().filter(|&character| character != '\0') {
+            let encoded = character.encode_utf16(&mut units);
+            if at + encoded.len() >= slot.len() {
+                break;
+            }
+            slot[at..at + encoded.len()].copy_from_slice(encoded);
+            at += encoded.len();
+        }
+        slot[at..].fill(0);
+    }
+
+    /// The icon as Windows is told of it.
+    fn icon_data(window: Handle) -> NotifyIconData {
         let mut data = NotifyIconData {
             size: size_of::<NotifyIconData>() as u32,
             window,
@@ -460,11 +522,27 @@ mod windows {
             guid: [0; 16],
             balloon_icon: std::ptr::null_mut(),
         };
-        for (slot, unit) in data.tip.iter_mut().zip("AtroxaBot".encode_utf16()) {
-            *slot = unit;
-        }
+        fill(&mut data.tip, "AtroxaBot");
+        data
+    }
+
+    /// Adds the icon to the tray (`NIM_ADD`) or takes it out (`NIM_DELETE`).
+    unsafe fn notify(window: Handle, message: u32) {
+        let data = icon_data(window);
         // SAFETY: the caller's; `data` is a whole NOTIFYICONDATAW.
         unsafe { Shell_NotifyIconW(message, &raw const data) };
+    }
+
+    /// Has the icon, which is in the tray, show a notification. Returns whether Windows took it.
+    unsafe fn balloon(window: Handle, notice: &Balloon) -> bool {
+        let mut data = icon_data(window);
+        data.flags |= NIF_INFO;
+        fill(&mut data.info_title, &notice.title);
+        fill(&mut data.info, &notice.text);
+        data.info_flags = NIIF_USER | NIIF_LARGE_ICON | if notice.silent { NIIF_NOSOUND } else { 0 };
+        data.balloon_icon = LARGE.get() as Handle;
+        // SAFETY: the caller's; `data` is a whole NOTIFYICONDATAW.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) != 0 }
     }
 
     /// The icon's menu: open or quit.
@@ -509,8 +587,23 @@ mod windows {
                 CALLBACK => match lparam as u32 {
                     WM_LBUTTONUP => emit(TrayEvent::Open),
                     WM_RBUTTONUP | WM_CONTEXTMENU => menu(window),
+                    NIN_BALLOONUSERCLICK => emit(TrayEvent::Notice),
+                    NIN_BALLOONTIMEOUT => emit(TrayEvent::NoticeGone),
                     _ => {}
                 },
+                NOTICE => {
+                    // Whatever waits is shown, the newest last: Windows keeps the others in its list.
+                    let waiting: Vec<Balloon> =
+                        WAITING.with_borrow(|waiting| waiting.iter().flat_map(mpsc::Receiver::try_iter).collect());
+                    for notice in waiting {
+                        if !SHOWN.replace(true) {
+                            notify(window, NIM_ADD);
+                        }
+                        if !balloon(window, &notice) {
+                            crate::log::error("Windows did not take a notification".to_owned());
+                        }
+                    }
+                }
                 SHOW if !SHOWN.get() => {
                     SHOWN.set(true);
                     notify(window, NIM_ADD);
@@ -548,6 +641,40 @@ mod windows {
         #[cfg(target_pointer_width = "64")]
         fn the_icon_data_is_as_large_as_windows_expects() {
             assert_eq!(size_of::<NotifyIconData>(), 976);
+        }
+
+        #[test]
+        fn text_for_windows_is_cut_at_a_whole_character_and_ended() {
+            let mut slot = [1u16; 6];
+            fill(&mut slot, "ab");
+            assert_eq!(slot, [u16::from(b'a'), u16::from(b'b'), 0, 0, 0, 0]);
+            // A character of two units that would not fit whole is left out; the NUL always fits.
+            fill(&mut slot, "abcd\u{1f600}");
+            assert_eq!(&slot[..5], &[97, 98, 99, 100, 0]);
+            fill(&mut slot, "abcdefgh");
+            assert_eq!(slot, [97, 98, 99, 100, 101, 0]);
+            fill(&mut slot, "a\0b");
+            assert_eq!(&slot[..3], &[97, 98, 0]);
+        }
+
+        #[test]
+        #[ignore = "shows a real notification on this computer"]
+        fn windows_takes_a_notification() {
+            // SAFETY: the calls the tray's thread makes, on a window of this thread's own.
+            unsafe {
+                let window = create();
+                assert!(!window.is_null());
+                notify(window, NIM_ADD);
+                let notice = Balloon {
+                    title: "AtroxaBot".to_owned(),
+                    text: "A test of the notifications: nothing needs you.".to_owned(),
+                    silent: true,
+                };
+                let taken = balloon(window, &notice);
+                notify(window, NIM_DELETE);
+                DestroyWindow(window);
+                assert!(taken, "Shell_NotifyIconW refused the notification");
+            }
         }
 
         #[test]

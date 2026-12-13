@@ -1,0 +1,20 @@
+stateDiagram-v2
+    [*] --> Disconnected
+    Disconnected --> Connecting : connect()
+    Connecting --> Connected : handshake ok
+    Connecting --> Backoff : timeout
+    Backoff --> Connecting : retry
+    Backoff --> Failed : 5 attempts
+    state Connected {
+        [*] --> Idle
+        Idle --> Sending : write
+        Sending --> Idle : flushed
+        Idle --> Receiving : data
+        Receiving --> Idle
+    }
+    Connected --> Disconnected : close()
+    Failed --> [*]
+    note left of Backoff
+        waits 2^n seconds,
+        capped at one minute
+    end note

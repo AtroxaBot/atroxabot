@@ -56,6 +56,11 @@ fn questions(input: &str) -> Vec<Question> {
     list(&input, "questions").iter().take(MOST).map(question).filter(|asked| !asked.text.trim().is_empty()).collect()
 }
 
+/// The first question a call asks, in its own words: what a notification says of it.
+pub(super) fn first(input: &str) -> String {
+    questions(input).into_iter().next().map(|asked| asked.text).unwrap_or_default()
+}
+
 /// The user's answers to the questions of one call, as far as given.
 pub(super) struct QuestionForm {
     /// The approval (the call) these answer.

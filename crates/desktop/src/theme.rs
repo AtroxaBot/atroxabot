@@ -56,6 +56,13 @@ pub struct Palette {
     pub on_scrim: Color,
     /// Syntax colours: keyword, string, number, comment, function, type.
     pub syntax: [Color; 6],
+    /// The colours that tell the parts of a diagram apart (series, slices, lanes), in the order
+    /// they are given out: blue, orange, aqua, yellow, magenta, green, violet, red. Neighbours in
+    /// this order stay apart for eyes that do not tell red from green (measured as the distance
+    /// between neighbours in `OKLab` with protanopia and deuteranopia simulated: 8 or more of 100),
+    /// and every one is seen on the theme's canvases (`chart_colours_are_seen` in `diagram.rs`).
+    /// Change one only with both measured again.
+    pub chart: [Color; 8],
 }
 
 impl Palette {
@@ -87,6 +94,7 @@ impl Palette {
             scrim: m(self.scrim, other.scrim),
             on_scrim: m(self.on_scrim, other.on_scrim),
             syntax: std::array::from_fn(|i| m(self.syntax[i], other.syntax[i])),
+            chart: std::array::from_fn(|i| m(self.chart[i], other.chart[i])),
         }
     }
 
@@ -96,6 +104,29 @@ impl Palette {
         self.bg[0] + self.bg[1] + self.bg[2] > 1.5
     }
 }
+
+/// A diagram's colours on a dark canvas: soft enough to sit among the greys, each still a hue.
+const CHART_ON_DARK: [Color; 8] = [
+    hex(0x4B8DDA),
+    hex(0xD87245),
+    hex(0x41A48A),
+    hex(0xC89241),
+    hex(0xD35F8B),
+    hex(0x41A744),
+    hex(0x988CDE),
+    hex(0xDC706E),
+];
+/// The same hues on a light canvas, deep enough to be seen on white and on paper.
+const CHART_ON_LIGHT: [Color; 8] = [
+    hex(0x1F61AC),
+    hex(0xC35F2F),
+    hex(0x1F9478),
+    hex(0xC68B25),
+    hex(0xC06A8D),
+    hex(0x066812),
+    hex(0x4F38AA),
+    hex(0xB83B3A),
+];
 
 /// Near-black, lit only by white: the default.
 pub const BLACK: Palette = Palette {
@@ -123,6 +154,7 @@ pub const BLACK: Palette = Palette {
     on_scrim: hex(0xF5F5F5),
     // GitHub Dark.
     syntax: [hex(0xFF7B72), hex(0xA5D6FF), hex(0x79C0FF), hex(0x8B949E), hex(0xD2A8FF), hex(0xFFA657)],
+    chart: CHART_ON_DARK,
 };
 
 /// Clean white with ink-black controls.
@@ -151,6 +183,7 @@ pub const WHITE: Palette = Palette {
     on_scrim: hex(0xFFFFFF),
     // GitHub Light.
     syntax: [hex(0xCF222E), hex(0x0A3069), hex(0x0550AE), hex(0x6E7781), hex(0x8250DF), hex(0x953800)],
+    chart: CHART_ON_LIGHT,
 };
 
 /// Warm cream and sepia with a copper accent: light, with little blue.
@@ -179,6 +212,7 @@ pub const AMBER: Palette = Palette {
     on_scrim: hex(0xFFF9F0),
     // Gruvbox Light.
     syntax: [hex(0x9D0006), hex(0x79740E), hex(0x8F3F71), hex(0x928374), hex(0x076678), hex(0xB57614)],
+    chart: CHART_ON_LIGHT,
 };
 
 /// The colour schemes offered in settings.

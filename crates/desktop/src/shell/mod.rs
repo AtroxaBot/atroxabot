@@ -11,6 +11,7 @@
 mod agent_form;
 mod call;
 mod change;
+mod chart;
 mod composer;
 mod find;
 mod limits;
@@ -26,7 +27,7 @@ mod settings;
 mod sidebar;
 mod skills;
 #[cfg(test)]
-mod snapshot;
+pub(crate) mod snapshot;
 mod spotlight;
 mod stats;
 mod thread;
@@ -37,7 +38,7 @@ mod widgets;
 mod worktrees;
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
 use atroxabot_core::stats::{Ledger, Record};
@@ -61,11 +62,12 @@ use self::settings::{Settings, Tab};
 use self::skills::SkillsView;
 use self::spotlight::{Spotlight, Target};
 use self::stats::StatsView;
-use self::thread::Thread;
+use self::thread::{Cut, Thread};
 use self::update::Updater;
 use self::widgets::{Scroll, line_field};
 use crate::app::Action;
 use crate::editor::Editor;
+use crate::notice::{Kind, Notice};
 use crate::orb::{self, Mood};
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::theme::{self, Scheme};
@@ -90,6 +92,8 @@ enum Modal {
     Diff(Box<DiffView>),
     /// A picture of the conversation, whole: the file it is.
     Picture(String),
+    /// A diagram of the conversation, large.
+    Diagram(Box<chart::Chart>),
 }
 
 /// The models an API connection offers, as far as the app knows.
@@ -1094,6 +1098,7 @@ impl Shell {
         let skill_note =
             skill.map(|name| format!("(The user asks for the skill `{name}`: load it with the `skill` tool first.)"));
         let model = self.model_info(&connection.id, &agent.model).cloned();
+        let thinks_with = self.thinks_with(&connection, &agent);
         let Some(thread) = self.threads.get_mut(session) else { return false };
         let going_on = self.going_on;
         // The agent is told once when a call begins and once when it is over.
@@ -1166,6 +1171,18 @@ impl Shell {
         if thread.session.provider != chosen.connection {
             thread.session.keep_choice(&chosen);
         }
+        // A line in the conversation says where the user had it think with something else. Going on after
+        // a usage limit has said so above.
+        let was_on = thread.session.sent_with.as_ref().map(|before| before.provider.clone());
+        if thread.session.sends_with_another() && !going_on {
+            let moved = was_on.is_some_and(|before| before != connection.id);
+            let text = if moved {
+                format!("{} · {thinks_with} from here", connection.name)
+            } else {
+                format!("{thinks_with} from here")
+            };
+            thread.session.entries.push(atroxabot_core::Entry::Note { text });
+        }
         thread.sent_on.clone_from(&connection.id);
         // An account's process takes another model or effort as it runs (the app asks it to); whether it
         // guesses the next message it keeps from its start, so another choice there needs a new one.
@@ -1194,6 +1211,42 @@ impl Shell {
         });
         self.touch_summary(session);
         true
+    }
+
+    /// Opens a session of its own that takes the open one's conversation up
+    /// to `cut` ([`Session::fork_at`]): the same agent's, first in its list,
+    /// while the open one stays as it is. Cut before a message of the
+    /// user's, that message is put in the message box to be written again;
+    /// before the first one, it starts a session as any first message does.
+    fn fork(&mut self, cut: Cut, actions: &mut Vec<Action>) {
+        let Some(source) = self.current.clone() else { return };
+        // Claude Code copies its own record of a conversation; any other account is told what was said.
+        let copies = self
+            .agent_of(&source)
+            .and_then(|agent| self.connection(&agent))
+            .is_some_and(|connection| connection.kind == ConnectionKind::ClaudeAgent);
+        let Some(thread) = self.threads.get(&source).filter(|thread| thread.loaded) else { return };
+        let (end, again) = match cut {
+            Cut::After(index) => (index + 1, None),
+            Cut::Before(index) => match thread.session.entries.get(index) {
+                Some(atroxabot_core::Entry::User { text, files, .. }) => (index, Some((text.clone(), files.clone()))),
+                _ => return,
+            },
+        };
+        let fork = thread.session.fork_at(end, copies);
+        if fork.entries.is_empty() {
+            self.new_session();
+        } else {
+            let id = fork.id.clone();
+            self.sessions.insert(0, fork.summary());
+            actions.push(Action::SaveSession(Box::new(fork.clone())));
+            self.threads.insert(id.clone(), Thread::new(fork));
+            self.open_session(&id, actions);
+        }
+        self.show_draft();
+        if let Some((text, files)) = again {
+            self.composer.restore(&text, files);
+        }
     }
 
     /// `/clear`: the session keeps its place, its name in the sidebar and
@@ -1364,12 +1417,14 @@ impl Shell {
             thread.begin_turn();
         }
         let (mut resend, mut give_back, mut send_waiting, mut out_of_usage) = (None, false, None, false);
+        // What the user may need telling of while they look elsewhere, in the conversation's words.
+        let mut news: Option<(Kind, String)> = None;
         let ended = matches!(event, AgentEvent::TurnEnded { .. });
         match event {
             AgentEvent::Text(text) if speaking => actions.push(Action::Say(text)),
             AgentEvent::Permission(ask) => {
+                news = Some(asked_for(&ask));
                 thread.asks.push(ask);
-                actions.push(Action::Attention);
             }
             AgentEvent::PermissionGone(id) => thread.asks.retain(|ask| ask.id != id),
             AgentEvent::Limits(limits) => {
@@ -1437,6 +1492,8 @@ impl Shell {
                 if !out {
                     thread.tries = 0;
                 }
+                let took = thread.started.map_or(Duration::ZERO, |at| at.elapsed());
+                let failed = problem.clone();
                 thread.end_turn(problem);
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
                 // A Claude account's process is asked what its context holds now (an API engine said so itself).
@@ -1454,7 +1511,16 @@ impl Shell {
                     // Claude Code answers what was sent meanwhile next, in a turn of its own.
                     thread.begin_turn();
                 } else {
-                    actions.push(Action::Attention);
+                    // A turn the user stopped is no news to them, nor is a short one where the settings say
+                    // so, nor a reply they are hearing on a call.
+                    let short = speaking || took.as_secs() < u64::from(self.config.notifications.longer_than);
+                    news = match (stopped, out, failed) {
+                        (true, ..) => None,
+                        (_, true, _) => Some((Kind::Limit, String::new())),
+                        (_, _, Some(problem)) => Some((Kind::Failed, problem)),
+                        (_, _, None) if short => None,
+                        (_, _, None) => Some((Kind::Finished, last_words(&thread.session).to_owned())),
+                    };
                     // What the turn did not take in was not read: it goes again, or back to the user.
                     for waiting in &mut thread.follow_ups {
                         waiting.sent = false;
@@ -1476,6 +1542,9 @@ impl Shell {
                 thread.live = false;
                 // Gone while a turn of its queue was to come: it never will.
                 if thread.busy {
+                    if !thread.stopping {
+                        news = Some((Kind::Failed, "The agent's process stopped unexpectedly.".to_owned()));
+                    }
                     thread.end_turn(Some("The agent's process stopped unexpectedly.".to_owned()));
                     thread.more = 0;
                     for waiting in &mut thread.follow_ups {
@@ -1510,6 +1579,24 @@ impl Shell {
         }
         // While its tools run, the agent is handed what the user sent meanwhile.
         self.hand_over(session, actions);
+        if let Some((kind, said)) = news {
+            self.tell(session, kind, &said, actions);
+        }
+    }
+
+    /// Asks for the user to be told that `kind` happened in `session`, in the words `said`:
+    /// unless the settings leave that kind out, or the session went on by itself meanwhile
+    /// (with what was sent while it worked, or on another account).
+    fn tell(&self, session: &str, kind: Kind, said: &str, actions: &mut Vec<Action>) {
+        let settings = &self.config.notifications;
+        let Some(thread) = self.threads.get(session) else { return };
+        let waits = matches!(kind, Kind::Approval | Kind::Question);
+        if !settings.says(kind.key()) || (thread.busy && !waits) {
+            return;
+        }
+        let Some(agent) = self.agents.iter().find(|agent| agent.id == thread.session.agent) else { return };
+        let notice = Notice::new(kind, (&agent.id, &agent.name), (session, &thread.session.title), said, settings);
+        actions.push(Action::Notify(notice));
     }
 
     /// Stores a changed agent; sessions of it that are idle start their
@@ -1604,8 +1691,8 @@ impl Shell {
         }
     }
 
-    /// Opens the session `session` of `agent`, as from a search result.
-    fn open_found(&mut self, agent: &str, session: &str, actions: &mut Vec<Action>) {
+    /// Opens the session `session` of `agent`, as from a search result or a notification.
+    pub fn open_found(&mut self, agent: &str, session: &str, actions: &mut Vec<Action>) {
         if self.agents.iter().any(|a| a.id == agent) {
             self.select_agent(agent, actions);
             self.open_session(session, actions);
@@ -1712,6 +1799,7 @@ impl Shell {
             Modal::Stats(stats) => !stats.draw(p, ui, view, self),
             Modal::Diff(diff) => !diff.draw(p, ui, view),
             Modal::Picture(path) => !picture::draw(p, ui, view, path),
+            Modal::Diagram(chart) => !chart.draw(p, ui, view, actions),
         };
         // Closing it puts away a list it opened; `delete_agent` may have opened another modal.
         if keep {
@@ -1754,15 +1842,27 @@ impl Shell {
             if let Some(picture) = thread.clicked_picture.take() {
                 self.modal = Some(Modal::Picture(picture));
             }
+            if let Some(source) = thread.clicked_diagram.take() {
+                self.modal = Some(Modal::Diagram(Box::new(chart::Chart::new(source))));
+            }
             // A file a turn changed that was clicked opens to what the turn did to it.
             let changed = thread.clicked_change.take().and_then(|(reply, path)| thread.run_change(reply, &path));
             if let Some(file) = changed {
                 self.modal = Some(Modal::Diff(Box::new(panel::DiffView::of_turn(&file))));
             }
+            let fork = thread.clicked_fork.take();
+            // A pull request's card misses its title or its page: GitHub is asked, from the session's folder.
+            for named in thread.wanted_pulls.drain(..) {
+                let folder = thread.session.folder().display().to_string();
+                actions.push(Action::Git { folder, job: atroxabot_core::git::Job::PullNamed(named) });
+            }
             // A link to a file that is not there would otherwise do nothing.
             if let Some(missing) = thread.missing_file.take() {
                 let folder = thread.session.folder();
                 self.notify(format!("There is no {missing} in {}", folder.display()));
+            }
+            if let Some(cut) = fork {
+                self.fork(cut, actions);
             }
         }
         p.set_clip(clip);
@@ -2004,6 +2104,12 @@ impl Shell {
                         true
                     }
                 },
+                Modal::Diagram(chart) => {
+                    if event.state.is_pressed() {
+                        chart.key(event, mods);
+                    }
+                    escape
+                }
                 Modal::Stats(_) | Modal::Diff(_) | Modal::Picture(_) => escape,
             };
             if !close {
@@ -2195,7 +2301,7 @@ impl Shell {
             Some(Modal::Agent(form)) => form.commit(text),
             Some(Modal::Settings(settings)) => settings.commit(text),
             Some(Modal::Spotlight(spotlight)) => spotlight.insert(text, actions),
-            Some(Modal::Stats(_) | Modal::Diff(_) | Modal::Picture(_)) => {}
+            Some(Modal::Stats(_) | Modal::Diff(_) | Modal::Picture(_) | Modal::Diagram(_)) => {}
             None => match &mut self.renaming {
                 Some(editor) => editor.insert(text),
                 None if answering => {
@@ -2257,6 +2363,36 @@ fn ran_on(thread: &Thread, agents: &[Agent]) -> String {
     let own = || agents.iter().find(|agent| agent.id == thread.session.agent).map(|agent| &agent.connection);
     let known = [&thread.sent_on, &thread.session.provider].into_iter().find(|provider| !provider.is_empty());
     known.or_else(own).cloned().unwrap_or_default()
+}
+
+/// What an approval or a question is about, and which of the two it is.
+fn asked_for(ask: &atroxabot_core::Ask) -> (Kind, String) {
+    if ask.tool == question::TOOL {
+        let asked = if ask.summary.is_empty() { question::first(&ask.input) } else { ask.summary.clone() };
+        return (Kind::Question, asked);
+    }
+    // A server's own words say what it asks for; a tool call is said by its name and what it is about.
+    let about = match (ask.from.is_empty(), ask.summary.is_empty()) {
+        (false, _) if !ask.reason.is_empty() => format!("{}: {}", ask.from, ask.reason),
+        (false, _) => format!("{} asks for your go-ahead.", ask.from),
+        (true, false) => format!("{}: {}", ask.tool, ask.summary),
+        (true, true) => format!("It wants to use {}.", ask.tool),
+    };
+    (Kind::Approval, about)
+}
+
+/// The last words of the newest reply: what a notification says an agent finished with.
+fn last_words(session: &Session) -> &str {
+    let Some(atroxabot_core::Entry::Reply(reply)) = session.entries.last() else { return "" };
+    reply
+        .blocks
+        .iter()
+        .rev()
+        .find_map(|block| match block {
+            atroxabot_core::Block::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// What logs `record` of what the turn of `thread` used: under the provider it runs on, with that
@@ -2796,6 +2932,66 @@ mod tests {
         assert!(!actions.iter().any(|a| matches!(a, Action::CloseLive(_))));
     }
 
+    #[test]
+    fn the_conversation_says_where_it_went_on_with_another_model_or_effort() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        let model = |value: &str, resolved: &str, description: &str| atroxabot_core::ClaudeModel {
+            value: value.into(),
+            resolved: resolved.into(),
+            description: description.into(),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            ..atroxabot_core::ClaudeModel::default()
+        };
+        for account in [Connection::CLAUDE_AGENT, "work"] {
+            let mut info = ClaudeInfo::default();
+            info.account.email = "me@example.com".into();
+            info.models = vec![
+                model("default", "claude-sonnet-5-5", "Sonnet 5.5 · Everyday"),
+                model("haiku", "claude-haiku-5-5", "Haiku 5.5 · Fast"),
+            ];
+            shell.claude_info(account, Ok(info));
+        }
+        let notes = |shell: &Shell, session: &str| -> Vec<String> {
+            let said = |entry: &Entry| match entry {
+                Entry::Note { text } => Some(text.clone()),
+                _ => None,
+            };
+            shell.threads[session].session.entries.iter().filter_map(said).collect()
+        };
+        let mut say = |shell: &mut Shell, text: &str| {
+            shell.send(text, false, Vec::new(), &mut actions);
+            let session = shell.current.clone().unwrap();
+            shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::Text("Done.".into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+            session
+        };
+        // Nothing changed: nothing is said, at the first message or the next.
+        let session = say(&mut shell, "One");
+        say(&mut shell, "Two");
+        assert!(notes(&shell, &session).is_empty());
+        let mut actions = Vec::new();
+        // Another model, then another effort: each said once, before the message that went with it.
+        shell.choose(Menu::Model, "haiku", &mut actions);
+        say(&mut shell, "Three");
+        say(&mut shell, "Four");
+        let mut agent = shell.agent_in_use().unwrap();
+        agent.effort = "low".into();
+        shell.choose_thinking(agent, &mut actions);
+        say(&mut shell, "Five");
+        assert_eq!(notes(&shell, &session), ["Haiku 5.5 · Medium from here", "Haiku 5.5 · Low from here"]);
+        let entries = &shell.threads[&session].session.entries;
+        assert!(matches!(&entries[4..6], [Entry::Note { .. }, Entry::User { text, .. }] if text == "Three"));
+        // Another account: named too.
+        shell.choose(Menu::Provider, "work", &mut actions);
+        say(&mut shell, "Six");
+        assert_eq!(notes(&shell, &session).last().map(String::as_str), Some("Work · Haiku 5.5 · Low from here"));
+        // A fork that goes on as its session did says nothing; `/clear` starts over.
+        shell.fork(Cut::After(1), &mut actions);
+        let fork = say(&mut shell, "Seven");
+        assert_eq!(notes(&shell, &fork).len(), 1, "only where it was forked from: {:?}", notes(&shell, &fork));
+    }
+
     /// What an MCP server asks rides on the approval card as the server's: a yes to its page opens the page,
     /// and a no tells it only no, leaving what the user wrote for the agent.
     #[test]
@@ -3226,6 +3422,109 @@ mod tests {
         assert_eq!(shell.thread().expect("open").sub_progress(), Some(1.0), "at its end, not its start");
     }
 
+    /// What `actions` ask the system to tell the user: each notice's title and what it says.
+    fn told(actions: &[Action]) -> Vec<(String, String)> {
+        let said = |action: &Action| match action {
+            Action::Notify(notice) => Some((notice.title.clone(), notice.body())),
+            _ => None,
+        };
+        actions.iter().filter_map(said).collect()
+    }
+
+    #[test]
+    fn the_user_is_told_what_happened_in_the_conversations_own_words() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let title = shell.threads[&session].session.title.clone();
+        assert!(!title.is_empty());
+        let line = |text: &str| format!("{title}\n{text}");
+        actions.clear();
+        // What waits for the user: a yes or no, and an answer.
+        let approval = atroxabot_core::Ask {
+            id: "a1".into(),
+            tool: "Bash".into(),
+            summary: "cargo test".into(),
+            ..Default::default()
+        };
+        let asked = serde_json::json!({ "questions": [{ "question": "Which format?", "options": [] }] });
+        let question = atroxabot_core::Ask {
+            id: "q1".into(),
+            tool: question::TOOL.into(),
+            input: asked.to_string(),
+            ..Default::default()
+        };
+        shell.agent_event(&session, AgentEvent::Permission(approval), &mut actions);
+        shell.agent_event(&session, AgentEvent::Permission(question), &mut actions);
+        assert_eq!(
+            told(&actions),
+            [
+                ("Scout asks for approval".to_owned(), line("Bash: cargo test")),
+                ("Scout has a question".to_owned(), line("Which format?")),
+            ]
+        );
+        // The end of a turn, in the reply's last words; a failed one, in the problem's.
+        actions.clear();
+        shell.agent_event(&session, AgentEvent::Text("All **green** now.".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert_eq!(told(&actions), [("Scout is done".to_owned(), line("All green now."))]);
+        actions.clear();
+        shell.send("Again", false, Vec::new(), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: Some("The API refused.".into()) }, &mut actions);
+        assert_eq!(told(&actions), [("Scout ran into a problem".to_owned(), line("The API refused."))]);
+        // A turn the user stopped is no news to them.
+        actions.clear();
+        shell.send("Once more", false, Vec::new(), &mut actions);
+        shell.threads.get_mut(&session).unwrap().stopping = true;
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert!(told(&actions).is_empty());
+    }
+
+    #[test]
+    fn the_settings_say_which_news_is_told_and_how_much_of_it() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let turn = |shell: &mut Shell, problem: Option<&str>| {
+            let mut actions = Vec::new();
+            if !shell.threads[&session].busy {
+                shell.send("Again", false, Vec::new(), &mut actions);
+            }
+            shell.agent_event(&session, AgentEvent::Text("Done.".into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::TurnEnded { problem: problem.map(str::to_owned) }, &mut actions);
+            told(&actions)
+        };
+        // A turn shorter than the settings ask for ends without a word; a failure is told all the same.
+        shell.config.notifications.longer_than = 3600;
+        assert!(turn(&mut shell, None).is_empty());
+        assert_eq!(turn(&mut shell, Some("It broke.")).len(), 1);
+        // A kind that is off is not told.
+        shell.config.notifications.longer_than = 0;
+        shell.config.notifications.say("failed", false);
+        assert!(turn(&mut shell, Some("It broke.")).is_empty());
+        assert_eq!(turn(&mut shell, None).len(), 1);
+        // Without what was said, a notice names the agent and the kind of news only.
+        shell.config.notifications.hide_text = true;
+        assert_eq!(turn(&mut shell, None), [("Scout is done".to_owned(), "Its reply is ready.".to_owned())]);
+    }
+
+    #[test]
+    fn a_session_that_goes_on_with_what_was_sent_meanwhile_is_not_said_to_be_done() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        shell.send("And the docs too", false, Vec::new(), &mut actions);
+        actions.clear();
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert!(shell.threads[&session].busy, "what was sent meanwhile is the next turn");
+        assert!(told(&actions).is_empty());
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert_eq!(told(&actions).len(), 1, "the turn after which nothing waits is the one told");
+    }
+
     /// Has the agent of `shell` (on a Claude account) answer "Fix the bug": the session's id.
     fn working(shell: &mut Shell, actions: &mut Vec<Action>) -> String {
         signed_in(shell);
@@ -3418,6 +3717,155 @@ mod tests {
         actions.clear();
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         assert_eq!(sent_texts(&actions), ["Quick"], "a Claude account is not told: Claude Code marks it");
+    }
+
+    #[test]
+    fn what_a_call_did_to_a_pull_request_shows_as_a_card() {
+        use atroxabot_core::git::{Job, PullRequest, PullState, Report};
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        shell.set_folder("/work", &mut actions);
+        let session = working(&mut shell, &mut actions);
+        let ran = |shell: &mut Shell, id: &str, command: &str, printed: &str| {
+            let mut actions = Vec::new();
+            let input = serde_json::json!({ "command": command }).to_string();
+            let call = atroxabot_core::ToolUse { id: id.into(), name: "Bash".into(), input, ..Default::default() };
+            shell.agent_event(&session, AgentEvent::ToolCall(call), &mut actions);
+            let result = AgentEvent::ToolResult { id: id.into(), output: printed.into(), is_error: false };
+            shell.agent_event(&session, result, &mut actions);
+        };
+        ran(&mut shell, "a", "cargo test", "ok");
+        ran(&mut shell, "b", "gh pr create --title 'Add forks'", "https://github.com/acme/rocket/pull/128\n");
+        ran(&mut shell, "c", "gh pr merge --squash --delete-branch", "");
+        ran(&mut shell, "d", "gh pr close 90", "");
+        ran(&mut shell, "e", "gh pr merge --squash", "");
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+
+        // Drawn, each call that did something to a pull request has a card; what a frame asks for is kept.
+        let draw = |shell: &mut Shell| {
+            let fonts = crate::text::Fonts::load();
+            let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+            let (view, mut asked, mut ui) = (Rect::new(0.0, 0.0, 1440.0, 900.0), Vec::new(), Ui::default());
+            for _ in 0..4 {
+                let mut instances = Vec::new();
+                ui.begin(0.016, 1.0);
+                let mut p =
+                    Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+                shell.draw(&mut p, &mut ui, view, Scheme::Black, &mut asked);
+                ui.end();
+            }
+            asked
+        };
+        let asked = draw(&mut shell);
+        let cards = shell.threads[&session].pull_cards();
+        let shown: Vec<_> = cards.iter().map(|card| (card.state, card.number, card.title.as_str())).collect();
+        let expected = [
+            (PullState::Open, 128, "Add forks"),
+            (PullState::Merged, 128, "Add forks"),
+            (PullState::Closed, 90, ""),
+            (PullState::Merged, 0, ""),
+        ];
+        assert_eq!(shown, expected, "a merge that named none is of the one the conversation opened, if any is open");
+        assert_eq!(cards[1].url, "https://github.com/acme/rocket/pull/128");
+        // GitHub is asked once about the one the conversation does not know, from the session's folder.
+        let lookups = |asked: &[Action]| -> Vec<(String, String)> {
+            let named = |action: &Action| match action {
+                Action::Git { folder, job: Job::PullNamed(named) } => Some((folder.clone(), named.clone())),
+                _ => None,
+            };
+            asked.iter().filter_map(named).collect()
+        };
+        assert_eq!(lookups(&asked), [("/work".to_owned(), "90".to_owned())]);
+        assert!(lookups(&draw(&mut shell)).is_empty(), "not again at every frame");
+        let found = PullRequest {
+            branch: "90".into(),
+            number: 90,
+            state: PullState::Closed,
+            title: "Older work".into(),
+            url: "https://github.com/acme/rocket/pull/90".into(),
+        };
+        shell.git_report("/work", Report::Named { named: "90".into(), pull: Some(found) });
+        let closed = &shell.threads[&session].pull_cards()[2];
+        assert_eq!((closed.title.as_str(), closed.repo.as_str(), closed.wants()), ("Older work", "acme/rocket", false));
+        // The cards are read again (the entries moved): what GitHub said is kept, and not asked for again.
+        shell.threads.get_mut(&session).unwrap().invalidate();
+        assert!(lookups(&draw(&mut shell)).is_empty());
+        let again = shell.threads[&session].pull_cards();
+        assert_eq!(again.len(), 4);
+        assert_eq!(
+            (again[2].title.as_str(), again[2].url.as_str()),
+            ("Older work", "https://github.com/acme/rocket/pull/90")
+        );
+        // Another repository's: its number is not asked about here, where it would be another pull request.
+        ran(&mut shell, "f", "cd ../other && gh pr close 7", "");
+        ran(&mut shell, "g", "gh pr close https://git.example.com/acme/rocket/pull/3", "");
+        assert!(lookups(&draw(&mut shell)).is_empty(), "only this repository's, and only GitHub's own hosts");
+        assert_eq!(shell.threads[&session].pull_cards().len(), 6);
+    }
+
+    #[test]
+    fn a_fork_is_a_session_of_its_own_that_goes_on_from_a_message() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        let mut turn = |shell: &mut Shell, said: &str, answer: &str, mark: &str| {
+            shell.send(said, false, Vec::new(), &mut actions);
+            let session = shell.current.clone().unwrap();
+            shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::Text(answer.into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::Mark(mark.into()), &mut actions);
+            shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+            session
+        };
+        let source = turn(&mut shell, "Hello", "Hi there.", "0a");
+        turn(&mut shell, "Second", "Two.", "0b");
+        let mut actions = Vec::new();
+
+        // From the first reply: its own session, first in the list, saved, and the one it came from is left be.
+        shell.fork(Cut::After(1), &mut actions);
+        let fork = shell.current.clone().unwrap();
+        assert!(fork != source && shell.sessions[0].id == fork && shell.sessions.len() == 2);
+        assert!(actions.iter().any(|a| matches!(a, Action::SaveSession(saved) if saved.id == fork)));
+        let kept = &shell.threads[&fork].session.entries;
+        assert!(matches!(kept.as_slice(), [Entry::User { .. }, Entry::Reply(_), Entry::Note { .. }]), "{kept:?}");
+        assert_eq!(shell.threads[&source].session.entries.len(), 4);
+        // Claude Code is asked to copy its own conversation, cut after that reply: nothing is told again.
+        actions.clear();
+        shell.send("Another way", false, Vec::new(), &mut actions);
+        let asked = actions.iter().find_map(|a| match a {
+            Action::Send { text, session, .. } => Some((text.clone(), session.remote.clone(), session.fork.clone())),
+            _ => None,
+        });
+        let cut = Some(atroxabot_core::Fork { at: "0a".into() });
+        assert_eq!(asked, Some(("Another way".into(), "r1".into(), cut)));
+        // The copy is the fork's own from then on.
+        shell.agent_event(&fork, AgentEvent::Remote("r2".into()), &mut actions);
+        shell.agent_event(&fork, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        let (forked, came_from) = (&shell.threads[&fork].session, &shell.threads[&source].session);
+        assert_eq!((forked.remote.as_str(), &forked.fork, came_from.remote.as_str()), ("r2", &None, "r1"));
+
+        // Before a message of the user's: that message is theirs to write again.
+        shell.open_session(&source, &mut actions);
+        shell.fork(Cut::Before(2), &mut actions);
+        let again = shell.current.clone().unwrap();
+        assert!(again != source && again != fork && shell.sessions.len() == 3);
+        assert_eq!(shell.composer.editor.text(), "Second");
+        assert_eq!(shell.threads[&again].session.entries.len(), 3);
+        // Before the first one there is nothing to take along: it starts a session as any message does.
+        shell.composer.editor.take();
+        shell.open_session(&source, &mut actions);
+        shell.fork(Cut::Before(0), &mut actions);
+        assert!(shell.current.is_none() && shell.sessions.len() == 3);
+        assert_eq!(shell.composer.editor.text(), "Hello");
+
+        // An account that was never in the conversation is told what was said.
+        shell.composer.editor.take();
+        shell.open_session(&source, &mut actions);
+        shell.choose(Menu::Provider, "work", &mut actions);
+        shell.fork(Cut::After(1), &mut actions);
+        actions.clear();
+        shell.send("And you?", false, Vec::new(), &mut actions);
+        let told = sent_to(&actions);
+        assert_eq!(told, [("work".to_owned(), String::new(), true)]);
     }
 
     #[test]

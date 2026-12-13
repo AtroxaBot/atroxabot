@@ -1,0 +1,32 @@
+classDiagram
+    class Repository~T~ {
+        <<interface>>
+        +find(id: Id) Option~T~
+        +save(item: T) Result~T, Error~
+        +all() List~T~
+    }
+    class Cache~K, V~ {
+        -Map~K, V~ entries
+        -int capacity
+        +get(key: K) Option~V~
+        +put(key: K, value: V)
+    }
+    class UserRepository {
+        -Pool pool
+        +find(id: Id) Option~User~
+        +save(item: User) Result~User, Error~
+        +all() List~User~
+    }
+    class CachedRepository~T~ {
+        -Repository~T~ inner
+        -Cache~Id, T~ cache
+    }
+    class Service {
+        <<service>>
+        +handle(request: Request) Response
+    }
+    Repository~T~ <|.. UserRepository
+    Repository~T~ <|.. CachedRepository~T~
+    CachedRepository o-- Cache
+    CachedRepository --> Repository : wraps
+    Service --> Repository : reads through

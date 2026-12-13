@@ -1,0 +1,33 @@
+gantt
+    title Platform migration, Q3
+    dateFormat YYYY-MM-DD
+    section Discovery
+    Inventory services        :done, d1, 2025-07-01, 5d
+    Map data flows            :done, d2, after d1, 4d
+    Cost model                :done, d3, after d1, 6d
+    Risk register             :done, d4, after d2, 3d
+    section Foundations
+    Terraform modules         :crit, done, f1, after d4, 8d
+    Network and VPC           :done, f2, after d4, 5d
+    Secrets in the vault      :active, f3, after f2, 4d
+    CI pipelines              :active, f4, after f1, 6d
+    Observability stack       :f5, after f2, 7d
+    section Services
+    Auth                      :crit, s1, after f4, 6d
+    Users                     :s2, after s1, 5d
+    Billing                   :crit, s3, after s1, 8d
+    Search                    :s4, after f5, 7d
+    Notifications             :s5, after s2, 4d
+    Reporting                 :s6, after s4, 6d
+    Media uploads             :s7, after f5, 5d
+    section Data
+    Schema freeze             :milestone, m1, after s3, 0d
+    Backfill users            :crit, b1, after m1, 4d
+    Backfill orders           :crit, b2, after b1, 5d
+    Verify checksums          :b3, after b2, 2d
+    section Cutover
+    Dry run                   :c1, after b3, 2d
+    Load test                 :c2, after c1, 3d
+    Switch DNS                :crit, c3, after c2, 1d
+    Decommission old cluster  :c4, after c3, 10d
+    Migration complete        :milestone, m2, after c3, 0d

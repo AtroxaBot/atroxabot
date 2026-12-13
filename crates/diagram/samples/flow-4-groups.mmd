@@ -1,0 +1,15 @@
+flowchart TB
+    user([User]) --> web
+    subgraph front [Front end]
+        web[Web app] --> api[API gateway]
+    end
+    subgraph back [Back end]
+        direction LR
+        auth[Auth] --> users[(Users)]
+        orders[Orders] --> db[(Orders)]
+        orders --> queue[[Queue]]
+    end
+    api --> auth
+    api --> orders
+    queue -.-> mail[Mailer]
+    mail --> user

@@ -1,0 +1,36 @@
+classDiagram
+    class User {
+        +UUID id
+        +String email
+        +String displayName
+        +login(password) bool
+        +logout()
+    }
+    class Order {
+        +UUID id
+        +Date placedAt
+        +OrderStatus status
+        +total() Money
+        +cancel()
+    }
+    class LineItem {
+        +int quantity
+        +Money unitPrice
+        +subtotal() Money
+    }
+    class Product {
+        +String sku
+        +String name
+        +Money price
+    }
+    class OrderStatus {
+        <<enumeration>>
+        PENDING
+        PAID
+        SHIPPED
+        CANCELLED
+    }
+    User "1" --> "*" Order : places
+    Order "1" *-- "1..*" LineItem
+    LineItem "*" --> "1" Product
+    Order ..> OrderStatus

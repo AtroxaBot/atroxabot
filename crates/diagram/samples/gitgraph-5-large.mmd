@@ -1,0 +1,94 @@
+gitGraph
+    commit
+    commit
+    commit
+    branch develop
+    commit
+    commit
+    branch feature/auth
+    commit
+    commit
+    checkout develop
+    commit
+    branch feature/billing
+    commit
+    checkout feature/auth
+    commit
+    commit
+    checkout develop
+    merge feature/auth
+    commit
+    checkout feature/billing
+    commit
+    commit
+    checkout main
+    commit
+    checkout develop
+    branch feature/search
+    commit
+    commit
+    checkout feature/billing
+    commit
+    checkout develop
+    merge feature/billing
+    checkout feature/search
+    commit
+    commit
+    checkout develop
+    commit
+    merge feature/search
+    commit
+    branch release/2.0
+    commit
+    commit tag: "v2.0-rc1"
+    checkout develop
+    commit
+    commit
+    checkout release/2.0
+    commit
+    checkout main
+    merge release/2.0 tag: "v2.0"
+    checkout develop
+    merge release/2.0
+    commit
+    commit
+    checkout feature/auth
+    merge develop
+    commit
+    commit
+    checkout develop
+    merge feature/auth
+    commit
+    commit
+    checkout main
+    commit
+    checkout develop
+    commit
+    commit
+    commit
+    checkout main
+    merge develop tag: "v2.1"
+    commit
+    branch hotfix
+    commit
+    commit
+    checkout main
+    merge hotfix tag: "v2.1.1"
+    checkout develop
+    commit
+    merge hotfix
+    branch feature/export
+    commit
+    commit
+    checkout develop
+    commit
+    checkout feature/export
+    commit
+    commit
+    checkout develop
+    merge feature/export
+    commit
+    checkout main
+    merge develop tag: "v2.2"
+    commit
+    commit

@@ -508,6 +508,9 @@ fn options(agent: &Agent, connection: &Connection, session: &Session, prompt: &s
         model: some(&agent.model),
         effort: some(&agent.effort),
         permission_mode: Some(permission_mode),
+        // A session forked from another has that one's conversation copied, up to where it was forked.
+        fork_session: resume.is_some() && session.fork.is_some(),
+        resume_at: resume.as_ref().and(session.fork.as_ref()).map(|fork| fork.at.clone()).filter(|at| !at.is_empty()),
         resume,
         add_dirs: agent.memory_dir().into_iter().collect(),
         // The skills every agent has, for this session only: nothing is put in the account's folder.
@@ -976,7 +979,7 @@ impl Mapper {
                 self.streamed = true;
                 out.push(AgentEvent::Thinking(text));
             }
-            sdk::Event::Assistant { id, blocks, model, parent_tool_use_id: None, usage, error } => {
+            sdk::Event::Assistant { id, uuid, blocks, model, parent_tool_use_id: None, usage, error } => {
                 self.begin(&mut out);
                 self.context = usage;
                 self.meter(None, Some(&id), &model, usage, &mut out);
@@ -1004,6 +1007,10 @@ impl Mapper {
                     }
                 }
                 self.streamed = false;
+                // Where the conversation stands in Claude Code's own record of it: a fork is cut there.
+                if !uuid.is_empty() {
+                    out.push(AgentEvent::Mark(uuid));
+                }
                 // Claude Code's own message on a refused request: "You've hit your limit · resets 7pm".
                 match error {
                     Some(error) if error == "rate_limit" => out.push(AgentEvent::LimitReached),
@@ -1492,6 +1499,7 @@ mod tests {
     fn said(parent: Option<&str>, blocks: Vec<sdk::Block>) -> sdk::Event {
         sdk::Event::Assistant {
             id: String::new(),
+            uuid: String::new(),
             blocks,
             model: "m".into(),
             parent_tool_use_id: parent.map(str::to_owned),
@@ -2123,6 +2131,7 @@ mod tests {
         };
         sdk::Event::Assistant {
             id: String::new(),
+            uuid: String::new(),
             blocks,
             model: "claude-x".into(),
             parent_tool_use_id: None,
@@ -2136,6 +2145,7 @@ mod tests {
         let mut mapper = Mapper::default();
         let reply = |read: u64, cache_ttl: u64, parent: Option<&str>| sdk::Event::Assistant {
             id: String::new(),
+            uuid: String::new(),
             blocks: Vec::new(),
             model: "claude-x".into(),
             parent_tool_use_id: parent.map(str::to_owned),
@@ -2227,6 +2237,7 @@ mod tests {
         };
         let piece = |id: &str, model: &str, parent: Option<&str>, usage| sdk::Event::Assistant {
             id: id.into(),
+            uuid: String::new(),
             blocks: vec![sdk::Block::Text("…".into())],
             model: model.into(),
             parent_tool_use_id: parent.map(str::to_owned),
@@ -2298,6 +2309,7 @@ mod tests {
         // Claude Code's own line on a refused request says the limit stopped the turn; other errors pass by.
         let refused = |error: &str| sdk::Event::Assistant {
             id: String::new(),
+            uuid: String::new(),
             blocks: vec![sdk::Block::Text("You've hit your limit · resets 7pm".into())],
             model: "<synthetic>".into(),
             parent_tool_use_id: None,
@@ -2411,6 +2423,63 @@ mod tests {
             (other.resume, other.permission_mode, other.ask_permissions),
             (None, Some(sdk::PermissionMode::Auto), true)
         );
+    }
+
+    #[test]
+    fn a_forked_session_has_its_conversation_copied_and_cut() {
+        let agent = Agent::new("Scout");
+        let own = Connection::claude_agent();
+        let at = "0b5e3a52-1c0e-4b7e-9a57-6f1f0e9f5c11";
+        let fork = |at: &str| Session {
+            remote: "abc".into(),
+            account: own.id.clone(),
+            fork: Some(crate::Fork { at: at.into() }),
+            ..Session::new(&agent.id)
+        };
+        let cut = options(&agent, &own, &fork(at), "");
+        assert_eq!((cut.resume.as_deref(), cut.fork_session, cut.resume_at.as_deref()), (Some("abc"), true, Some(at)));
+        // All of it: copied, and cut nowhere.
+        let whole = options(&agent, &own, &fork(""), "");
+        assert_eq!((whole.fork_session, whole.resume_at), (true, None));
+        // Another account never had that conversation: there is nothing of it to copy.
+        let work = Connection { id: "w".into(), config_dir: "/accounts/w".into(), ..Connection::claude_agent() };
+        let other = options(&agent, &work, &fork(at), "");
+        assert_eq!((other.resume, other.fork_session, other.resume_at), (None, false, None));
+        // A session that was not forked resumes its own.
+        let plain = Session { fork: None, ..fork(at) };
+        let resumed = options(&agent, &own, &plain, "");
+        assert_eq!((resumed.resume.as_deref(), resumed.fork_session, resumed.resume_at), (Some("abc"), false, None));
+    }
+
+    #[test]
+    fn a_message_says_where_the_conversation_stands_for_a_fork() {
+        let mut mapper = Mapper::default();
+        let piece = |uuid: &str, parent: Option<&str>| sdk::Event::Assistant {
+            id: "msg".into(),
+            uuid: uuid.into(),
+            blocks: vec![sdk::Block::Text("Done.".into())],
+            model: "m".into(),
+            parent_tool_use_id: parent.map(str::to_owned),
+            usage: sdk::Usage::default(),
+            error: None,
+        };
+        let marks = |events: Vec<AgentEvent>| -> Vec<String> {
+            events
+                .into_iter()
+                .filter_map(|event| if let AgentEvent::Mark(mark) = event { Some(mark) } else { None })
+                .collect()
+        };
+        assert_eq!(marks(mapper.map(piece("u-1", None))), ["u-1"]);
+        // A subagent's messages are in a record of its own; a message without an id marks nothing.
+        assert!(marks(mapper.map(piece("u-2", Some("toolu_1")))).is_empty());
+        assert!(marks(mapper.map(piece("", None))).is_empty());
+        // The reply keeps the latest: where a fork made after it is cut.
+        let mut session = Session::new("a");
+        session.prompt("hi", "");
+        for event in [AgentEvent::Text("Do".into()), AgentEvent::Mark("u-1".into()), AgentEvent::Mark("u-3".into())] {
+            session.apply(&event);
+        }
+        assert!(matches!(session.entries.last(), Some(crate::Entry::Reply(reply)) if reply.mark == "u-3"));
     }
 
     #[test]

@@ -1,0 +1,69 @@
+classDiagram
+    class Document {
+        +String title
+        +List~Block~ blocks
+        +render() Html
+    }
+    class Block {
+        <<abstract>>
+        +String id
+        +render()* Html
+    }
+    class Paragraph {
+        +List~Span~ spans
+    }
+    class Heading {
+        +int level
+    }
+    class CodeBlock {
+        +String language
+        +String source
+    }
+    class Image {
+        +Url src
+        +String alt
+    }
+    class Table {
+        +List~Row~ rows
+    }
+    class Row
+    class Cell {
+        +String text
+        +int span
+    }
+    class Span {
+        +String text
+        +Style style
+    }
+    class Style {
+        <<enumeration>>
+        PLAIN
+        BOLD
+        ITALIC
+        CODE
+    }
+    class Renderer {
+        <<interface>>
+        +render(Document) Html
+    }
+    class HtmlRenderer
+    class PdfRenderer
+    class Theme {
+        +Font body
+        +Font mono
+    }
+    Document "1" *-- "*" Block
+    Block <|-- Paragraph
+    Block <|-- Heading
+    Block <|-- CodeBlock
+    Block <|-- Image
+    Block <|-- Table
+    Paragraph "1" *-- "*" Span
+    Table "1" *-- "*" Row
+    Row "1" *-- "*" Cell
+    Span --> Style
+    Renderer <|.. HtmlRenderer
+    Renderer <|.. PdfRenderer
+    Renderer ..> Document : reads
+    HtmlRenderer --> Theme
+    PdfRenderer --> Theme

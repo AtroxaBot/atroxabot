@@ -1,0 +1,22 @@
+sequenceDiagram
+    participant Client
+    participant Gateway as API gateway
+    participant Orders as Orders service
+    participant Queue as Retry queue
+
+    Client->>Gateway: POST /orders
+    Gateway->>Orders: Create order
+    loop Up to 3 times, backing off 1s, 2s, 4s
+        Orders->>Orders: Reserve stock
+        alt Stock reserved
+            Orders-->>Gateway: 201 Created
+        else Inventory timed out
+            Orders--xGateway: 503 Unavailable
+            Gateway->>Orders: Retry with the same idempotency key
+        end
+    end
+    opt Every attempt failed
+        Gateway-)Queue: Enqueue order for later
+        Note right of Queue: Picked up by the<br/>nightly reconciler
+    end
+    Gateway-->>Client: Order status, with the reason it failed when every retry ran out

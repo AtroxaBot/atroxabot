@@ -214,6 +214,9 @@ pub enum AgentEvent {
     },
     /// The Claude Agent's own session id, to resume it later.
     Remote(String),
+    /// The engine's own id of the message it just wrote, in its record of the conversation
+    /// ([`crate::session::Reply::mark`]): where a fork made after the reply cuts that record.
+    Mark(String),
     /// The turn took in a message the user sent while it ran: the model
     /// reads it here, after its latest tool results, and carries on.
     FollowUp {
@@ -471,7 +474,22 @@ impl Session {
                     }
                 }
             }
-            AgentEvent::Remote(id) => self.remote.clone_from(id),
+            AgentEvent::Remote(id) => {
+                // Another conversation of the engine's: the marks of what was said before are not its own.
+                if self.remote != *id {
+                    self.marks_from = self.entries.len();
+                }
+                self.remote.clone_from(id);
+                // The engine has a conversation of its own now: what it was copied from is not asked for again.
+                self.fork = None;
+            }
+            // Not a change to the conversation: where the reply being written stands is only noted.
+            AgentEvent::Mark(mark) => {
+                if let Some(Entry::Reply(reply)) = self.entries.last_mut() {
+                    Arc::make_mut(reply).mark.clone_from(mark);
+                }
+                return;
+            }
             AgentEvent::Denied(id) => {
                 let Some(call) = self.find_tool(id) else { return };
                 call.denied = true;

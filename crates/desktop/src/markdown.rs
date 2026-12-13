@@ -94,6 +94,8 @@ pub enum Block {
         lang: String,
         /// The code, without the fences.
         code: String,
+        /// Its closing fence was read: while a reply is still being written, it has not.
+        closed: bool,
     },
     /// `>` quotation.
     Quote(Vec<Block>),
@@ -287,18 +289,20 @@ fn parse_lines(lines: &[&str], depth: usize) -> Vec<Block> {
             flush(&mut paragraph, &mut blocks);
             let indent = indent_of(line);
             let mut code = Vec::new();
+            let mut closed = false;
             i += 1;
             while i < lines.len() {
                 let t = lines[i].trim();
                 if t.len() >= len && t.chars().all(|x| x == c) {
                     i += 1;
+                    closed = true;
                     break;
                 }
                 code.push(dedent(lines[i], indent));
                 i += 1;
             }
             let lang = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-            blocks.push(Block::Code { lang, code: code.join("\n") });
+            blocks.push(Block::Code { lang, code: code.join("\n"), closed });
             continue;
         }
         if let Some((level, text)) = heading(trimmed) {
@@ -711,12 +715,15 @@ mod tests {
         assert!(matches!(&doc[1], Block::Paragraph(p) if p.text == "Para one\nline two"));
         assert_eq!(doc[2], Block::Rule);
         assert!(matches!(&doc[3], Block::Quote(inner) if inner.len() == 1));
-        assert_eq!(doc[4], Block::Code { lang: "rust".into(), code: "fn main() {}\n".into() });
+        assert_eq!(doc[4], Block::Code { lang: "rust".into(), code: "fn main() {}\n".into(), closed: true });
     }
 
     #[test]
     fn unterminated_fence_runs_to_the_end() {
-        assert_eq!(parse("```py\nprint(1)"), [Block::Code { lang: "py".into(), code: "print(1)".into() }]);
+        assert_eq!(
+            parse("```py\nprint(1)"),
+            [Block::Code { lang: "py".into(), code: "print(1)".into(), closed: false }]
+        );
     }
 
     #[test]

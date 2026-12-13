@@ -1,0 +1,38 @@
+erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    ORDER ||--|{ LINE-ITEM : contains
+    PRODUCT ||--o{ LINE-ITEM : "appears in"
+    CUSTOMER ||--o{ ADDRESS : "ships to"
+    ORDER }o..|| ADDRESS : "delivered at"
+    CUSTOMER {
+        uuid id PK
+        string email UK "Used to sign in"
+        string name
+        timestamp created_at
+    }
+    ORDER {
+        uuid id PK
+        uuid customer_id FK
+        uuid address_id FK
+        string status "pending, paid, shipped"
+        decimal total
+    }
+    LINE-ITEM {
+        uuid order_id PK, FK
+        uuid product_id PK, FK
+        int quantity
+        decimal unit_price "Price when ordered"
+    }
+    PRODUCT {
+        uuid id PK
+        string sku UK
+        string title
+        decimal price
+    }
+    ADDRESS {
+        uuid id PK
+        uuid customer_id FK
+        string line1
+        string city
+        string country "ISO 3166 code"
+    }

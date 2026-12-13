@@ -118,7 +118,7 @@ impl Tally {
             blocks.iter().map(within).sum()
         }
         let (mut tally, mut prompts) = (Self::default(), 0);
-        for entry in &session.entries {
+        for entry in session.own() {
             match entry {
                 Entry::User { .. } => prompts += 1,
                 Entry::Summary { .. } | Entry::Note { .. } => {}
@@ -186,7 +186,7 @@ impl Calls {
             }
         }
         let (mut tools, mut delegated) = (BTreeMap::new(), 0);
-        for entry in &session.entries {
+        for entry in session.own() {
             if let Entry::Reply(reply) = entry {
                 count(&reply.blocks, false, &mut tools, &mut delegated);
             }
@@ -299,8 +299,9 @@ impl Ledger {
     pub fn collect(sessions: &[Session]) -> Self {
         let mut records = Vec::new();
         for session in sessions {
+            // What a fork took from the session it came from was used there, and is counted there.
             let mut prompts = 0;
-            for entry in &session.entries {
+            for entry in session.own() {
                 match entry {
                     Entry::User { .. } => prompts += 1,
                     Entry::Summary { .. } | Entry::Note { .. } => {}
@@ -610,6 +611,35 @@ mod tests {
         assert_eq!((calls.total(), calls.failed(), calls.delegated), (6, 1, 2));
         assert_eq!(calls.total(), Tally::of(&session).tools, "the same calls the session's total counts");
         assert_eq!(Calls::of(&Session::new("a")), Calls::default());
+    }
+
+    #[test]
+    fn what_a_fork_took_from_its_session_is_counted_once() {
+        let mut source = Session::new("scout");
+        source.entries = vec![
+            user(),
+            reply(10 * DAY, "opus", usage(100, 10, 0), 0.5, &[("Read", false)]),
+            user(),
+            reply(10 * DAY + 1, "opus", usage(200, 20, 0), 0.25, &[]),
+        ];
+        let mut fork = source.fork_at(usize::MAX, true);
+        assert_eq!(fork.copied, 2);
+        assert_eq!(Tally::of(&fork), Tally::default(), "nothing of its own yet");
+        assert_eq!(Calls::of(&fork), Calls::default());
+        fork.entries.extend([user(), reply(11 * DAY, "opus", usage(50, 5, 0), 0.125, &[("Bash", false)])]);
+        let own = Ledger::collect(std::slice::from_ref(&fork));
+        assert_eq!(own.records.len(), 1, "only what was said in the fork is the fork's");
+        // What the side panel shows of the fork, and what that opens into, come to the same.
+        assert_eq!(Tally::of(&fork), own.summary(0).total);
+        assert_eq!((Calls::of(&fork).total(), Tally::of(&fork).tools), (1, 1));
+        // A fork of that fork took all three replies; one that lost count of them counts nothing.
+        assert_eq!(fork.fork_at(usize::MAX, true).own().len(), 1, "the line that says where it came from");
+        let lost = Session { copied: 9, ..fork.clone() };
+        assert!(lost.own().is_empty() && Ledger::collect(&[lost]).records.is_empty());
+        assert_eq!((own.records[0].prompts, own.records[0].cost), (1, 0.125));
+        let both = Ledger::collect(&[source, fork]).summary(0).total;
+        assert_eq!((both.replies, both.prompts, both.tools), (3, 3, 2));
+        assert!((both.cost - 0.875).abs() < 1e-9);
     }
 
     #[test]

@@ -1,0 +1,30 @@
+sequenceDiagram
+    title Checkout payment
+    participant Shop
+    participant Pay as Payment service
+    participant Bank
+    participant Ledger
+    participant Mail as Email
+
+    Shop->>+Pay: Charge 42.00 EUR
+    critical Hold the funds
+        Pay->>+Bank: Authorize card
+        Bank-->>-Pay: Authorized
+    option Bank does not answer
+        Pay-->>Shop: Payment pending
+    end
+    par Record it
+        Pay->>Ledger: Write the transaction
+    and Tell the customer
+        Pay-)Mail: Send the receipt
+    and Tell the shop
+        Pay-->>Shop: Paid
+    end
+    rect rgba(80, 140, 255, 0.12)
+        Note over Shop,Bank: Settlement happens the next working day
+        Bank->>Ledger: Settle the batch
+    end
+    break The card was reported stolen
+        Bank-xPay: Chargeback
+        Pay-->>-Shop: Refund issued
+    end

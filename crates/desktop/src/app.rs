@@ -35,6 +35,7 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 use crate::gpu::{Frame, GpuError, Instance, Renderer};
 use crate::image::{self, ImageAtlas, ImageKey};
 use crate::log;
+use crate::notice::{Leads, Notice, Standing, When};
 use crate::paint::{Painter, Rect};
 use crate::platform;
 use crate::shell::{Cli, Shell};
@@ -78,6 +79,10 @@ const COVERED_FRAME: Duration = Duration::from_secs(1);
 /// How long it is believed what was seen of the window, and how soon a covered one is looked at again:
 /// nothing says when it is uncovered.
 const LOOK: Duration = Duration::from_millis(250);
+
+/// How soon after a notification Windows' word that one left the screen is about the one
+/// before it, which the new one pushed out: a notification stays for seconds.
+const NOTICE_SETTLES: Duration = Duration::from_secs(2);
 
 /// Results delivered from other threads.
 pub enum WorkerEvent {
@@ -390,8 +395,11 @@ pub enum Action {
     InstallUpdate(update::Staged),
     /// Put text on the clipboard.
     Copy(String),
-    /// A turn finished or needs an answer: flash the window if it is in the background.
-    Attention,
+    /// Something happened that the user may need telling of while they look elsewhere: a
+    /// notification from the system and a flash of the window, as the settings say.
+    Notify(Notice),
+    /// Show a notification now, whatever the window does: the settings' test.
+    TestNotice,
 }
 
 /// Failure to start the app.
@@ -507,6 +515,12 @@ pub struct App {
     tray: Option<Tray>,
     /// The window is hidden, its icon in the tray.
     hidden: bool,
+    /// What a click on a notification that is still out opens.
+    notice_for: Leads,
+    /// When the newest notification was handed to the system.
+    notice_at: Option<Instant>,
+    /// What keeps the computer from sleeping while agents work, if the settings ask for it.
+    awake: platform::Awake,
     /// The platform says the window cannot be seen (minimised, hidden or covered), where it says.
     occluded: bool,
     /// When the title bar strip was last pressed, to maximize on a second press.
@@ -648,6 +662,9 @@ impl App {
             closing: false,
             tray,
             hidden: false,
+            notice_for: Leads::default(),
+            notice_at: None,
+            awake: platform::Awake::default(),
             occluded: false,
             title_press: None,
             restart: None,
@@ -754,6 +771,8 @@ impl App {
                     self.shell.focused(&mut actions);
                     // The system's motion setting may have changed meanwhile.
                     self.spawn(|| WorkerEvent::Motion(platform::reduce_motion()));
+                    // Whatever a notification said is on screen now.
+                    self.end_notice();
                 }
                 self.ui.focused = focused;
                 // What was seen of it without the keyboard says nothing of now.
@@ -883,15 +902,79 @@ impl App {
     fn restore(&mut self) {
         if std::mem::take(&mut self.hidden) {
             self.window.set_visible(true);
-            if let Some(tray) = &self.tray {
-                tray.hide();
-            }
         }
+        self.end_notice();
         if self.window.is_minimized() == Some(true) {
             self.window.set_minimized(false);
         }
         self.window.focus_window();
         self.window.request_redraw();
+    }
+
+    /// The tray icon leaves unless the window is hidden behind it: a notification it was kept
+    /// for is answered, or the user is back at the window. Windows takes the notification out
+    /// of its list along with the icon.
+    fn end_notice(&mut self) {
+        (self.notice_for, self.notice_at) = (Leads::Nowhere, None);
+        if let Some(tray) = self.tray.as_ref().filter(|_| !self.hidden) {
+            tray.hide();
+        }
+    }
+
+    /// Tells the user what `notice` says, as far as the settings ask: the window's button
+    /// flashes while another app has the keyboard, and the system shows a notification while
+    /// the window stands as [`When`] says.
+    fn tell(&mut self, notice: Notice) {
+        let settings = &self.shell.config.notifications;
+        let (off, silent, flash) = (settings.off, settings.silent, !settings.no_flash);
+        let when = When::from_key(settings.when.as_deref());
+        if flash && !self.ui.focused {
+            self.window.request_user_attention(Some(UserAttentionType::Informational));
+        }
+        let standing = Standing {
+            focused: self.ui.focused,
+            hidden: self.put_away(),
+            shows: notice.session.as_ref().is_some_and(|(_, session)| self.shell.shows(session)),
+        };
+        if !off && when.tells(standing) {
+            self.deliver(notice, silent, false);
+        }
+    }
+
+    /// Hands `notice` to the system. A `test` says so in the window when it could not be shown;
+    /// any other only in the log.
+    fn deliver(&mut self, notice: Notice, silent: bool, test: bool) {
+        #[cfg(windows)]
+        match &self.tray {
+            Some(tray) => {
+                tray.notify(&notice.title, &notice.body(), silent);
+                self.notice_for.add(notice.session);
+                self.notice_at = Some(Instant::now());
+            }
+            None if test => self.shell.notify("Notifications need the tray icon, which could not be started.".into()),
+            None => {}
+        }
+        #[cfg(not(windows))]
+        {
+            let proxy = self.proxy.clone();
+            let shown = std::thread::Builder::new().name("atroxabot-notice".into()).spawn(move || {
+                if let Err(e) = platform::notify(&notice.title, &notice.about, &notice.text, silent) {
+                    log::error(format!("cannot show a notification: {e}"));
+                    if test {
+                        let _ = proxy.send_event(WorkerEvent::Problem(format!("Could not show a notification: {e}")));
+                    }
+                }
+            });
+            if let Err(e) = shown {
+                log::error(format!("cannot spawn the notification's thread: {e}"));
+            }
+        }
+    }
+
+    /// What follows from how things stand now, looked at before the event loop sleeps: the
+    /// computer is kept awake while the settings ask for it and an agent works.
+    pub fn settle(&mut self) {
+        self.awake.set(self.shell.config.keep_awake && self.shell.is_busy());
     }
 
     /// The new version to start now that the app closes, if an update was moved in.
@@ -906,6 +989,23 @@ impl App {
         let mut pace = None;
         match event {
             WorkerEvent::Tray(TrayEvent::Open) => self.restore(),
+            // A click on a notification leads to what it was about.
+            WorkerEvent::Tray(TrayEvent::Notice) => {
+                // Taken first: bringing the window back ends what is out.
+                let about = self.notice_for.take();
+                self.restore();
+                if let Some((agent, session)) = about {
+                    self.shell.open_found(&agent, &session, &mut actions);
+                }
+            }
+            // It left the screen for Windows' list: kept there, with its icon, until the user is back.
+            // One that goes as another comes was pushed out by it: the icon it needs stays.
+            WorkerEvent::Tray(TrayEvent::NoticeGone) => {
+                let replaced = self.notice_at.is_some_and(|at| at.elapsed() < NOTICE_SETTLES);
+                if self.ui.focused && !replaced {
+                    self.end_notice();
+                }
+            }
             WorkerEvent::Tray(TrayEvent::Quit) | WorkerEvent::Quit => event_loop.exit(),
             WorkerEvent::Update(report) => self.shell.update_report(report),
             WorkerEvent::Thumbnail(key, pixels) => self.images.insert(key, pixels),
@@ -1342,10 +1442,11 @@ impl App {
                 Err(why) => self.shell.update_failed(why),
             },
             Action::Copy(text) => copy(&mut self.clipboard, &text),
-            Action::Attention if !self.ui.focused => {
-                self.window.request_user_attention(Some(UserAttentionType::Informational));
+            Action::Notify(notice) => self.tell(notice),
+            Action::TestNotice => {
+                let silent = self.shell.config.notifications.silent;
+                self.deliver(Notice::test(), silent, true);
             }
-            Action::Attention => {}
         }
     }
 
@@ -1821,6 +1922,14 @@ impl App {
             }
             Sight::Covered | Sight::Open | Sight::Pointed => false,
         }
+    }
+
+    /// Whether the user put the window away: in the tray or minimised, not merely behind another.
+    fn put_away(&self) -> bool {
+        let minimised =
+            self.window.is_minimized() == Some(true) || self.renderer.as_ref().is_some_and(Renderer::is_hidden);
+        // An app macOS hides keeps its windows as they are: that they cannot be seen is all it says.
+        self.hidden || minimised || (cfg!(target_os = "macos") && self.occluded)
     }
 
     /// Whether the window cannot be seen: minimised, in the tray, or (where the platform says) covered.

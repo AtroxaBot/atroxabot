@@ -13,6 +13,14 @@
 //       is no colour here but the angle it starts at and the angle it
 //       spans (`xy`, radians, clockwise from the top); `params.y` is cut
 //       off each of its ends, so that neighbours part by a straight gap
+//   5 = line with round ends, `params.x` half its width: `color2` is no
+//       colour here but where it starts and where it ends (`xy`, `zw`,
+//       logical pixels); the quad only has to cover it
+//   6 = slice of a convex shape, a triangle: `color2` holds the two ends
+//       of the one edge that is the shape's own, `params.xy` the point
+//       inside the shape that all its slices meet in. Only the shape's
+//       edge is smoothed; the slices overlap a little along the others,
+//       so the colour must be opaque
 //
 // Geometry arrives in logical pixels and is scaled to physical pixels here.
 // Colours are straight-alpha sRGB; output is premultiplied.
@@ -86,6 +94,14 @@ fn vs_main(@builtin(vertex_index) vertex: u32, inst: Instance) -> VertexOut {
     return out;
 }
 
+// How far `p` is outside the line through `a` and `b`, on the side that `inner` is not.
+fn outside(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, inner: vec2<f32>) -> f32 {
+    let along = b - a;
+    let across = vec2<f32>(along.y, -along.x) / max(length(along), 1e-4);
+    let d = dot(p - a, across);
+    return select(d, -d, dot(inner - a, across) > 0.0);
+}
+
 // Signed distance from `p` to a rounded box centred on the origin.
 fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let r = min(radius, min(half_size.x, half_size.y));
@@ -136,6 +152,34 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             cover = cover * clamp(0.5 - past, 0.0, 1.0);
         }
         color = vec4<f32>(in.color.rgb, in.color.a * cover);
+    } else if kind == 5.0 {
+        var a = in.color2.xy * globals.scale;
+        var b = in.color2.zw * globals.scale;
+        let half = in.params.x;
+        // A level or an upright line lies on whole pixels, so that it stays sharp: as many as
+        // it is wide, with what is left of its width shared by the rows on either side.
+        let core = max(floor(2.0 * half + 0.25), 1.0) * 0.5;
+        if abs(a.y - b.y) < 0.01 {
+            a.y = floor(a.y - core + 0.5) + core;
+            b.y = a.y;
+        }
+        if abs(a.x - b.x) < 0.01 {
+            a.x = floor(a.x - core + 0.5) + core;
+            b.x = a.x;
+        }
+        let along = b - a;
+        let to = pos - a;
+        let t = clamp(dot(to, along) / max(dot(along, along), 1e-6), 0.0, 1.0);
+        let d = length(to - along * t) - half;
+        color = vec4<f32>(in.color.rgb, in.color.a * clamp(0.5 - d, 0.0, 1.0));
+    } else if kind == 6.0 {
+        let a = in.color2.xy * globals.scale;
+        let b = in.color2.zw * globals.scale;
+        let apex = in.params.xy;
+        let edge = clamp(0.5 - outside(pos, a, b, apex), 0.0, 1.0);
+        // A quarter of a pixel past its two inner edges, where the next slice covers it too.
+        let inner = max(outside(pos, apex, a, b), outside(pos, apex, b, a));
+        color = vec4<f32>(in.color.rgb, in.color.a * edge * step(inner, 0.25));
     } else {
         let d = rounded_box(in.local, in.half_size, in.params.x);
         let blur = in.params.z;

@@ -1,0 +1,11 @@
+[package]
+name = "atroxabot-diagram"
+description = "Diagrams from text: reads Mermaid's syntax and lays a diagram out as shapes, lines and words for any renderer to draw. No dependencies, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

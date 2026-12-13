@@ -1,0 +1,9 @@
+flowchart TD
+    root[Compiler] --> lex[Lexer] & parse[Parser] & check[Type checker] & gen[Code generator]
+    lex --> tokens[Tokens]
+    parse --> ast[Syntax tree]
+    check --> typed[Typed tree]
+    gen --> ir[IR] --> opt[Optimiser] --> asm[Assembly]
+    tokens --> parse
+    ast --> check
+    typed --> gen

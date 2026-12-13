@@ -28,7 +28,40 @@ pub struct GitStatus {
     pub files: Vec<GitFile>,
     /// The local branches.
     pub branches: Vec<String>,
+    /// The commits not pushed yet, the newest first: at most [`UNPUSHED_LIMIT`] of the
+    /// [`GitStatus::ahead`] there are.
+    pub unpushed: Vec<Commit>,
 }
+
+/// A commit, as a list of them shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Commit {
+    /// Its name in full: hexadecimal digits only.
+    pub hash: String,
+    /// The first line of its message.
+    pub subject: String,
+    /// Who wrote it.
+    pub author: String,
+    /// When it was committed, in Unix seconds.
+    pub at: u64,
+    /// How many files it changed (0 for a merge, which git lists none for).
+    pub files: u32,
+    /// Lines added (a binary file counts none).
+    pub added: u32,
+    /// Lines removed.
+    pub removed: u32,
+}
+
+impl Commit {
+    /// The first digits of its name, as git users know it.
+    #[must_use]
+    pub fn short(&self) -> &str {
+        self.hash.get(..7).unwrap_or(&self.hash)
+    }
+}
+
+/// How many commits that wait to be pushed are read: the rest are only counted.
+pub const UNPUSHED_LIMIT: usize = 50;
 
 /// One changed file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,7 +158,87 @@ pub fn status(folder: &Path) -> Option<GitStatus> {
     if status.branches.is_empty() && !status.branch.is_empty() {
         status.branches.push(status.branch.clone());
     }
+    unpushed(folder, &mut status);
     Some(status)
+}
+
+/// Reads into `status` the commits of what is checked out that wait to be pushed: those its
+/// upstream lacks or, for a branch that tracks none, those no remote has (which are counted
+/// here, as git counts none without an upstream). A repository without a remote has nowhere to
+/// push to: none wait.
+fn unpushed(folder: &Path, status: &mut GitStatus) {
+    let tracked = !status.upstream.is_empty();
+    let range: &[&str] = if tracked { &["@{upstream}..HEAD"] } else { &["HEAD", "--not", "--remotes"] };
+    if !tracked {
+        let remote = out(folder, &["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"]);
+        if remote.is_none_or(|remote| remote.is_empty()) {
+            return;
+        }
+        let count = out(folder, &[&["rev-list", "--count"], range].concat());
+        status.ahead = count.and_then(|count| count.parse().ok()).unwrap_or(0);
+    }
+    if status.ahead == 0 {
+        return;
+    }
+    let limit = format!("--max-count={UNPUSHED_LIMIT}");
+    // A record per commit, behind a byte no message and no path can hold; then a line per file.
+    let list: [&str; 6] =
+        ["log", "--no-show-signature", "--no-color", "--numstat", &limit, "--format=%x00%H%x1f%an%x1f%ct%x1f%s"];
+    if let Ok(listing) = git(folder, &[&list, range].concat()) {
+        status.unpushed = parse_commits(&String::from_utf8_lossy(&listing));
+    }
+}
+
+/// Reads `git log --numstat --format=%x00%H%x1f%an%x1f%ct%x1f%s`. What is no commit is skipped:
+/// the words are whoever wrote the commits'.
+fn parse_commits(listing: &str) -> Vec<Commit> {
+    let commit = |record: &str| {
+        let mut lines = record.lines();
+        let mut fields = lines.next()?.splitn(4, '\x1f');
+        let hash = fields.next().filter(|hash| is_hash(hash))?.to_owned();
+        let author = fields.next()?.to_owned();
+        let at = fields.next()?.parse().ok()?;
+        let subject = fields.next()?.trim().to_owned();
+        let mut commit = Commit { hash, subject, author, at, ..Commit::default() };
+        for line in lines {
+            let mut counts = line.splitn(3, '\t');
+            let (Some(added), Some(removed), Some(_)) = (counts.next(), counts.next(), counts.next()) else { continue };
+            commit.files = commit.files.saturating_add(1);
+            // A binary file's counts are "-".
+            commit.added = commit.added.saturating_add(added.parse().unwrap_or(0));
+            commit.removed = commit.removed.saturating_add(removed.parse().unwrap_or(0));
+        }
+        Some(commit)
+    };
+    listing.split('\0').skip(1).filter_map(commit).take(UNPUSHED_LIMIT).collect()
+}
+
+/// Whether `text` is a commit's name in full: nothing git could read as an option or a range.
+fn is_hash(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// What the commit `hash` changed, as a unified diff of all its files.
+///
+/// # Errors
+/// What git complained about, or that `hash` names no commit.
+pub fn show(folder: &Path, hash: &str) -> Result<String, String> {
+    if !is_hash(hash) {
+        return Err(format!("\"{hash}\" is not a commit"));
+    }
+    // A merge is shown against its first parent: what it brought to the branch.
+    let args = ["show", "--no-show-signature", "--no-color", "--format=", "--patch", "--first-parent", hash, "--"];
+    git(folder, &args).map(|bytes| clipped(&bytes))
+}
+
+/// A diff git printed, cut where it gets too long to show.
+fn clipped(bytes: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    if text.len() > DIFF_LIMIT {
+        text.truncate(text.floor_char_boundary(DIFF_LIMIT));
+        text.push_str("\n… the rest of this diff is too long to show");
+    }
+    text
 }
 
 /// Reads `git status --porcelain=v2 --branch -z`.
@@ -212,12 +325,7 @@ pub fn diff(folder: &Path, file: &GitFile) -> Result<String, String> {
     } else {
         tracked
     };
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if text.len() > DIFF_LIMIT {
-        text.truncate(text.floor_char_boundary(DIFF_LIMIT));
-        text.push_str("\n… the rest of this diff is too long to show");
-    }
-    Ok(text)
+    Ok(clipped(&bytes))
 }
 
 /// Checks out the local branch `branch`.
@@ -336,9 +444,35 @@ pub fn pull_request(folder: &Path) -> (String, Option<PullRequest>) {
     if branch.is_empty() || branch.starts_with('-') || remotes.iter().all(u8::is_ascii_whitespace) {
         return (branch, None);
     }
+    let pull = gh_view(folder, &branch);
+    (branch, pull)
+}
+
+/// The pull request the user's own `gh` finds by `named` from `folder`: a
+/// branch, a number, or a pull request's page. Only reads, as
+/// [`pull_request`] does. `None` for anything that is not one of these
+/// (`named` may come from a command an agent ran: it is never handed on as
+/// a flag, and a page is asked about on GitHub's own hosts only: `gh` goes
+/// wherever an address points), without `gh`, or when GitHub has none.
+#[must_use]
+pub fn pull_named(folder: &Path, named: &str) -> Option<PullRequest> {
+    if asks(named) { gh_view(folder, named) } else { None }
+}
+
+/// Whether `gh` may be asked about `named`: a page on one of GitHub's hosts, a number or a branch.
+fn asks(named: &str) -> bool {
+    let page = named.strip_prefix("https://").is_some_and(|rest| {
+        rest.split('/').next().is_some_and(crate::pull::is_github)
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b))
+    });
+    page || crate::pull::is_branch(named)
+}
+
+/// Asks the user's `gh` for the pull request `named` (never something that starts with a dash).
+fn gh_view(folder: &Path, named: &str) -> Option<PullRequest> {
     let mut command = Command::new("gh");
     command
-        .args(["pr", "view", &branch, "--json", "number,state,isDraft,title,url"])
+        .args(["pr", "view", named, "--json", "number,state,isDraft,title,url"])
         .current_dir(folder)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -348,12 +482,11 @@ pub fn pull_request(folder: &Path) -> (String, Option<PullRequest>) {
         .env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    let pull = command
+    command
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .and_then(|output| parse_pull(&String::from_utf8_lossy(&output.stdout), &branch));
-    (branch, pull)
+        .and_then(|output| parse_pull(&String::from_utf8_lossy(&output.stdout), named))
 }
 
 /// Reads what `gh pr view --json number,state,isDraft,title,url` printed.
@@ -384,10 +517,15 @@ pub enum Job {
     Refresh,
     /// Read one file's diff.
     Diff(GitFile),
+    /// Read what the commit of this name changed.
+    Show(String),
     /// Check out this branch.
     Switch(String),
     /// Ask GitHub which pull request the branch checked out is on.
     Pull,
+    /// Ask GitHub about the pull request a card of the conversation names
+    /// ([`crate::pull::PullEvent::named`]): a branch, a number or its page.
+    PullNamed(String),
 }
 
 /// What came of a [`Job`].
@@ -400,9 +538,9 @@ pub enum Report {
         /// What git complained about, if the job failed.
         problem: Option<String>,
     },
-    /// A file's diff.
+    /// A file's diff, or a commit's.
     Diff {
-        /// The file's path.
+        /// The file's path, or the commit's name.
         path: String,
         /// The diff, or what git complained about.
         text: Result<String, String>,
@@ -414,6 +552,13 @@ pub enum Report {
         /// `None` when it is on none, or GitHub could not be asked.
         pull: Option<PullRequest>,
     },
+    /// The pull request a card of the conversation names.
+    Named {
+        /// What it was asked by.
+        named: String,
+        /// `None` when GitHub has none by that, or could not be asked.
+        pull: Option<PullRequest>,
+    },
 }
 
 /// Does `job` in `folder` and reads the status again.
@@ -421,10 +566,12 @@ pub enum Report {
 pub fn run(folder: &Path, job: Job) -> Report {
     let result = match job {
         Job::Diff(file) => return Report::Diff { text: diff(folder, &file), path: file.path },
+        Job::Show(hash) => return Report::Diff { text: show(folder, &hash), path: hash },
         Job::Pull => {
             let (branch, pull) = pull_request(folder);
             return Report::Pull { branch, pull };
         }
+        Job::PullNamed(named) => return Report::Named { pull: pull_named(folder, &named), named },
         Job::Refresh => Ok(()),
         Job::Switch(branch) => switch(folder, &branch),
     };
@@ -466,6 +613,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_is_never_asked_for_by_a_flag() {
+        // What names one may come from a command an agent ran: `gh` is not started for these.
+        // Nor for a page anywhere but on GitHub: `gh` would go there with what it is signed in with.
+        let refused = [
+            "",
+            "--repo=x/y",
+            "-R",
+            "https://-x/a/b/pull/1",
+            "https://github.com/a b",
+            "a;b",
+            "http://github.com/a/b/pull/1",
+            "https://git.example.com/a/b/pull/1",
+            "https://github.com.example.com/a/b/pull/1",
+            "https://github.com@example.com/a/b/pull/1",
+            "https://example.com/github.com/a/b/pull/1",
+        ];
+        for named in refused {
+            assert!(!asks(named), "{named}");
+            assert_eq!(pull_named(Path::new("/nowhere/at/all"), named), None, "{named}");
+        }
+        for named in
+            ["128", "feature/forks", "https://github.com/acme/rocket/pull/128", "https://acme.ghe.com/a/b/pull/1"]
+        {
+            assert!(asks(named), "{named}");
+        }
+    }
+
+    #[test]
     fn a_pull_request_is_read() {
         let pull = |json: &str| parse_pull(json, "side").map(|pull| (pull.number, pull.state));
         let json = r#"{"number":12,"state":"OPEN","isDraft":true,"title":" Faster parser ","url":"https://github.com/o/r/pull/12"}"#;
@@ -497,6 +672,104 @@ mod tests {
                 ("last.rs".to_owned(), 7, 7)
             ]
         );
+    }
+
+    #[test]
+    fn a_list_of_commits_is_read() {
+        let (first, second) = ("a".repeat(40), "0123456789abcdef".repeat(4));
+        let listing = format!(
+            "\0{first}\x1fAda L\x1f1700000000\x1fAdd forks \x1f and \x01 more\n\n3\t1\tsrc/a.rs\n-\t-\tpic.png\n\
+             12\t0\tsrc/{{old => new}}/b.rs\n\n\0{second}\x1fBo\x1f1700000100\x1f\n\
+             \0--output=x\x1fEve\x1f1\x1fnot a commit\n1\t1\ta\n\0{first}\x1fno time\x1fsoon\x1fx\n\0"
+        );
+        let commits = parse_commits(&listing);
+        let adds = Commit {
+            hash: first.clone(),
+            subject: "Add forks \x1f and \x01 more".into(),
+            author: "Ada L".into(),
+            at: 1_700_000_000,
+            files: 3,
+            added: 15,
+            removed: 1,
+        };
+        // A merge lists no files, and a message may be empty; what is no commit is left out.
+        let merge = Commit { hash: second, author: "Bo".into(), at: 1_700_000_100, ..Commit::default() };
+        assert_eq!(commits, [adds, merge]);
+        assert_eq!((commits[0].short(), Commit::default().short()), ("aaaaaaa", ""));
+        assert!(parse_commits("").is_empty() && parse_commits("junk\0\0\x1f\x1f").is_empty());
+        let many = format!("\0{first}\x1fA\x1f1\x1fs\n").repeat(UNPUSHED_LIMIT + 5);
+        assert_eq!(parse_commits(&many).len(), UNPUSHED_LIMIT);
+    }
+
+    /// Against real repositories in a temporary folder; needs `git`.
+    #[test]
+    fn the_commits_that_wait_to_be_pushed_are_listed() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-push-{}", crate::new_id()));
+        let (origin, work) = (dir.join("origin.git"), dir.join("work"));
+        std::fs::create_dir_all(&work).expect("temp dir");
+        if git(&dir, &["init", "--bare", "--initial-branch=main", "origin.git"]).is_err() {
+            // No git on this machine: nothing to check.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        git(&work, &["init", "--initial-branch=main"]).expect("init");
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+            git(&work, &["config", key, value]).expect("config");
+        }
+        let commit = |file: &str, text: &str, message: &str| {
+            std::fs::write(work.join(file), text).expect("write");
+            git(&work, &["add", "--all"]).and_then(|_| git(&work, &["commit", "--message", message])).expect("commit");
+        };
+        commit("a.txt", "one\n", "first");
+        // Nowhere to push to: nothing waits, however many commits there are.
+        let alone = status(&work).expect("status");
+        assert_eq!((alone.ahead, alone.unpushed.len()), (0, 0));
+
+        git(&work, &["remote", "add", "origin", &origin.display().to_string()]).expect("remote");
+        git(&work, &["push", "--set-upstream", "origin", "main"]).expect("push");
+        assert!(status(&work).expect("status").unpushed.is_empty(), "all of it is pushed");
+
+        commit("a.txt", "one\ntwo\nthree\n", "Add two lines");
+        commit("b.txt", "new\n", "Add b\n\nWith more to say about it.");
+        std::fs::write(work.join("a.txt"), "changed\n").expect("write");
+        let ahead = status(&work).expect("status");
+        let listed: Vec<_> = ahead.unpushed.iter().map(|c| (c.subject.as_str(), c.files, c.added, c.removed)).collect();
+        assert_eq!(
+            listed,
+            [("Add b", 1, 1, 0), ("Add two lines", 1, 2, 0)],
+            "the newest first, without what is uncommitted"
+        );
+        assert_eq!((ahead.ahead, ahead.unpushed[0].author.as_str()), (2, "Test"));
+        assert!(ahead.unpushed.iter().all(|commit| is_hash(&commit.hash) && commit.at > 1_600_000_000));
+
+        // What a commit changed, and only a commit's name is asked about.
+        let shown = show(&work, &ahead.unpushed[1].hash).expect("show");
+        assert!(
+            shown.starts_with("diff --git") && shown.contains("+two") && !shown.contains("Add two lines"),
+            "{shown}"
+        );
+        let report = run(&work, Job::Show(ahead.unpushed[0].hash.clone()));
+        assert!(
+            matches!(&report, Report::Diff { path, text: Ok(text) } if *path == ahead.unpushed[0].hash && text.contains("+new"))
+        );
+        for name in ["", "HEAD", "--output=x", "main..side", &"g".repeat(40), &"a".repeat(39)] {
+            assert!(show(&work, name).is_err(), "{name}");
+        }
+        assert!(show(&work, &"a".repeat(40)).is_err(), "git has none by that name");
+
+        // A branch that tracks nothing: what no remote has waits, and is counted.
+        git(&work, &["checkout", "--quiet", "-b", "side"]).expect("branch");
+        git(&work, &["stash", "--include-untracked"]).expect("stash");
+        commit("c.txt", "c\n", "On the side");
+        let side = status(&work).expect("status");
+        assert_eq!((side.upstream.as_str(), side.ahead), ("", 3));
+        let subjects: Vec<_> = side.unpushed.iter().map(|commit| commit.subject.as_str()).collect();
+        assert_eq!(subjects, ["On the side", "Add b", "Add two lines"]);
+
+        git(&work, &["push", "--quiet", "origin", "side"]).expect("push");
+        let pushed = status(&work).expect("status");
+        assert_eq!((pushed.ahead, pushed.unpushed.len()), (0, 0), "a remote has them now");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

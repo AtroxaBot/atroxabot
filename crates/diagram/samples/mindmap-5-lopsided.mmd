@@ -1,0 +1,14 @@
+mindmap
+  Incident 4127
+    Symptom
+      Checkout requests time out
+        Only for carts with more than 50 items
+          The price service is called once per item
+            Each call opens a new connection
+              The connection pool is never used
+                A config flag was renamed in the last release
+                  Rename the flag back and add a test
+    Owner
+      Payments team
+    Status
+      Mitigated
