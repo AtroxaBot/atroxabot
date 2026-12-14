@@ -259,11 +259,17 @@ impl Shell {
     }
 
     /// What the delete button of `session` says once armed: with a worktree
-    /// that holds uncommitted changes, that they go with it.
+    /// that holds uncommitted changes, that they go with it, and for the
+    /// last session of an agent that keeps notes in a project, that its
+    /// notes on the project do.
     pub(super) fn delete_warning(&self, session: &str) -> String {
-        match self.worktrees.get(session).map_or(0, |state| state.changes) {
-            0 => "Click again to delete".to_owned(),
-            changes => format!("Delete with {}", counted(changes, "uncommitted change")),
+        let notes = self.alone_in_project(session).is_some();
+        match (self.worktrees.get(session).map_or(0, |state| state.changes), notes) {
+            (0, false) => "Click again to delete".to_owned(),
+            // The row is narrow: what does not fit in some 24 letters is cut off before it is read.
+            (0, true) => "Delete with its notes".to_owned(),
+            (changes, false) => format!("Delete with {}", counted(changes, "change")),
+            (changes, true) => format!("Delete {}, notes", counted(changes, "change")),
         }
     }
 
@@ -545,7 +551,10 @@ mod tests {
         assert!(jobs(&actions).is_empty(), "not again within the minute");
 
         // Deleting the session: the button says what goes with it, and then it does.
-        assert_eq!(shell.delete_warning(&id), "Delete with 2 uncommitted changes");
+        // It is its agent's only session in the project, so the agent's notes on it go too.
+        assert_eq!(shell.delete_warning(&id), "Delete 2 changes, notes");
+        shell.agents[0].memory = false;
+        assert_eq!(shell.delete_warning(&id), "Delete with 2 changes");
         assert_eq!(shell.delete_warning("other"), "Click again to delete");
         actions.clear();
         shell.delete_session(&id, true, &mut actions);

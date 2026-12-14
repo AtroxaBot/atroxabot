@@ -20,6 +20,56 @@ pub struct Editor {
     max_chars: Option<usize>,
     /// Only chars passing this filter are inserted.
     filter: Option<fn(char) -> bool>,
+    /// What it held before each change, for undo and redo.
+    past: Past,
+}
+
+/// How many changes can be taken back.
+const STEPS: usize = 200;
+/// How much text the changes that can be taken back may hold together, in bytes: a very long
+/// draft keeps fewer of them.
+const KEPT: usize = 2_000_000;
+
+/// The text with its caret and selection, as it was before a change.
+#[derive(Debug, Clone)]
+struct Before {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+/// A change that goes on: the next one of its kind is taken back with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// Letters typed one at a time; `true` while they are blanks.
+    Typing(bool),
+    /// Letters deleted one at a time.
+    Erasing,
+}
+
+/// What an editor held before its changes.
+#[derive(Debug, Clone, Default)]
+struct Past {
+    /// Before each change that can be taken back, the latest last.
+    undo: Vec<Before>,
+    /// Before each change that was taken back, the latest last: what redo returns to.
+    redo: Vec<Before>,
+    /// The change that goes on, if the latest one does.
+    run: Option<Run>,
+}
+
+impl Past {
+    /// Keeps `before` as a step to go back to, letting go of the oldest beyond what is kept.
+    fn keep(&mut self, before: Before) {
+        self.undo.push(before);
+        let mut held: usize = self.undo.iter().map(|step| step.text.len()).sum();
+        let mut gone = 0;
+        while self.undo.len() - gone > 1 && (self.undo.len() - gone > STEPS || held > KEPT) {
+            held -= self.undo[gone].text.len();
+            gone += 1;
+        }
+        self.undo.drain(..gone);
+    }
 }
 
 /// What a secret (an API key, an answer nobody should read over a shoulder) shows as instead of `text`:
@@ -65,15 +115,90 @@ impl Editor {
         &self.text[self.selection()]
     }
 
-    /// Empties the editor and returns what it held.
+    /// Empties the editor and returns what it held. What it held is gone for good (it was sent, or
+    /// put away): undo does not bring it back.
     pub fn take(&mut self) -> String {
         self.cursor = 0;
         self.anchor = 0;
+        self.past = Past::default();
         std::mem::take(&mut self.text)
+    }
+
+    /// Holds `text` from now on, the caret at its end, as if nothing had been written before: what
+    /// was there is not a step to go back to.
+    pub fn set(&mut self, text: &str) {
+        self.take();
+        self.insert(text);
+        self.past = Past::default();
+    }
+
+    /// Takes back the latest change, with the caret and selection as they were before it. Letters
+    /// typed or deleted one after another go together, a word at a time.
+    pub fn undo(&mut self) {
+        if let Some(before) = self.past.undo.pop() {
+            let now = self.swap(before);
+            self.past.redo.push(now);
+        }
+        self.past.run = None;
+    }
+
+    /// Makes the change that [`Editor::undo`] took back again. Nothing to do once something else
+    /// was changed since.
+    pub fn redo(&mut self) {
+        if let Some(after) = self.past.redo.pop() {
+            let now = self.swap(after);
+            self.past.undo.push(now);
+        }
+        self.past.run = None;
+    }
+
+    /// Holds what `other` says, and returns what it held.
+    fn swap(&mut self, other: Before) -> Before {
+        let now = Before {
+            text: std::mem::replace(&mut self.text, other.text),
+            cursor: std::mem::replace(&mut self.cursor, other.cursor),
+            anchor: std::mem::replace(&mut self.anchor, other.anchor),
+        };
+        // What is put back may be longer than the field takes now, or its caret off a letter: never trusted.
+        self.cursor = self.text.floor_char_boundary(self.cursor.min(self.text.len()));
+        self.anchor = self.text.floor_char_boundary(self.anchor.min(self.text.len()));
+        now
+    }
+
+    /// Makes a change with `edit`, and keeps what was there before it as a step to go back to,
+    /// unless nothing changed or it goes on with the change before it (`run`).
+    fn change(&mut self, run: Option<Run>, edit: impl FnOnce(&mut Self)) {
+        let before = Before { text: self.text.clone(), cursor: self.cursor, anchor: self.anchor };
+        let joins = match (self.past.run, run) {
+            // A blank after letters begins the next word: one step back takes a word.
+            (Some(Run::Typing(blank)), Some(Run::Typing(now))) => blank || !now,
+            (Some(Run::Erasing), Some(Run::Erasing)) => true,
+            _ => false,
+        };
+        edit(self);
+        if self.text == before.text {
+            return;
+        }
+        if !joins {
+            self.past.keep(before);
+        }
+        self.past.redo.clear();
+        self.past.run = run;
     }
 
     /// Replaces the selection with `input`, honouring the filter and limit.
     pub fn insert(&mut self, input: &str) {
+        // One letter over nothing selected is typing, which goes on; anything else is a step of its own.
+        let mut letters = input.chars();
+        let run = match (letters.next(), letters.next()) {
+            (Some(letter), None) if self.selection().is_empty() => Some(Run::Typing(letter.is_whitespace())),
+            _ => None,
+        };
+        self.change(run, |editor| editor.put(input));
+    }
+
+    /// [`Editor::insert`], as the change it makes.
+    fn put(&mut self, input: &str) {
         self.delete_selection();
         let budget = self.max_chars.map_or(usize::MAX, |max| max.saturating_sub(self.text.chars().count()));
         let filtered: String = input
@@ -90,18 +215,24 @@ impl Editor {
 
     /// Deletes the selection, or the char/word before the caret.
     pub fn backspace(&mut self, word: bool) {
-        if self.selection().is_empty() {
-            self.anchor = if word { self.word_left(self.cursor) } else { self.prev(self.cursor) };
-        }
-        self.delete_selection();
+        let run = (!word && self.selection().is_empty()).then_some(Run::Erasing);
+        self.change(run, |editor| {
+            if editor.selection().is_empty() {
+                editor.anchor = if word { editor.word_left(editor.cursor) } else { editor.prev(editor.cursor) };
+            }
+            editor.delete_selection();
+        });
     }
 
     /// Deletes the selection, or the char/word after the caret.
     pub fn delete(&mut self, word: bool) {
-        if self.selection().is_empty() {
-            self.anchor = if word { self.word_right(self.cursor) } else { self.next(self.cursor) };
-        }
-        self.delete_selection();
+        let run = (!word && self.selection().is_empty()).then_some(Run::Erasing);
+        self.change(run, |editor| {
+            if editor.selection().is_empty() {
+                editor.anchor = if word { editor.word_right(editor.cursor) } else { editor.next(editor.cursor) };
+            }
+            editor.delete_selection();
+        });
     }
 
     /// Moves left by a char or word; collapses an unextended selection to its start.
@@ -144,14 +275,20 @@ impl Editor {
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.cursor = self.text.len();
+        self.past.run = None;
     }
 
     /// Places the caret at `byte` (snapped to a char boundary), extending the
     /// selection when `select` is set.
     pub fn set_cursor(&mut self, byte: usize, select: bool) {
+        let was = (self.cursor, self.anchor);
         self.cursor = self.text.floor_char_boundary(byte);
         if !select {
             self.anchor = self.cursor;
+        }
+        // The caret was moved: what is typed next is a change of its own.
+        if was != (self.cursor, self.anchor) {
+            self.past.run = None;
         }
     }
 
@@ -159,7 +296,15 @@ impl Editor {
     /// what a field that hides its text draws.
     #[must_use]
     pub fn masked(&self) -> Self {
-        Self { text: stars(&self.text), ..self.clone() }
+        // Drawn every frame: without what the field held before, which is not shown.
+        Self {
+            text: stars(&self.text),
+            cursor: self.cursor,
+            anchor: self.anchor,
+            max_chars: self.max_chars,
+            filter: self.filter,
+            past: Past::default(),
+        }
     }
 
     /// Takes the caret and the selection of `shown`, the [`Editor::masked`] copy the mouse was let at.
@@ -186,6 +331,7 @@ impl Editor {
         let (start, end) = if start == end { (at, self.next(at)) } else { (start, end) };
         self.anchor = start;
         self.cursor = end;
+        self.past.run = None;
     }
 
     /// Start of the character cluster before `i`.
@@ -255,7 +401,7 @@ fn cluster_end(text: &str, i: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::Editor;
+    use super::{Editor, KEPT, STEPS};
 
     #[test]
     fn moves_over_whole_clusters() {
@@ -275,6 +421,134 @@ mod tests {
         e.left(false, false);
         e.select_word();
         assert_eq!(e.selected_text(), "e\u{301}");
+    }
+
+    /// Types `text` a letter at a time, as keys do.
+    fn typed(editor: &mut Editor, text: &str) {
+        for letter in text.chars() {
+            editor.insert(letter.encode_utf8(&mut [0; 4]));
+        }
+    }
+
+    #[test]
+    fn undo_takes_back_a_word_at_a_time_and_redo_makes_it_again() {
+        let mut e = Editor::default();
+        e.undo();
+        e.redo();
+        assert_eq!(e.text(), "", "nothing to take back yet");
+        typed(&mut e, "fix the  parser");
+        e.undo();
+        assert_eq!((e.text(), e.cursor()), ("fix the", 7), "the blanks go with the word after them");
+        e.undo();
+        assert_eq!(e.text(), "fix");
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "");
+        e.redo();
+        e.redo();
+        assert_eq!((e.text(), e.cursor()), ("fix the", 7));
+        // A change made after going back forgets what lay ahead.
+        typed(&mut e, "m");
+        e.redo();
+        assert_eq!(e.text(), "fix them");
+        e.undo();
+        assert_eq!(e.text(), "fix the");
+    }
+
+    #[test]
+    fn every_kind_of_change_is_a_step_with_its_selection() {
+        let mut e = Editor::default();
+        e.insert("one two three");
+        // Letters deleted one after another go together; a word deleted is a step of its own.
+        e.backspace(false);
+        e.backspace(false);
+        e.backspace(true);
+        assert_eq!(e.text(), "one two ");
+        e.undo();
+        assert_eq!(e.text(), "one two thr");
+        e.undo();
+        assert_eq!((e.text(), e.cursor()), ("one two three", 13));
+        // Typing over a selection: what was selected comes back selected.
+        e.set_cursor(4, false);
+        e.set_cursor(7, true);
+        typed(&mut e, "2");
+        typed(&mut e, "0");
+        assert_eq!(e.text(), "one 20 three");
+        e.undo();
+        assert_eq!(e.text(), "one 2 three", "the letter typed over it, then those after it");
+        e.undo();
+        assert_eq!((e.text(), e.selected_text()), ("one two three", "two"));
+        // Moving the caret ends a run of typing: what is typed elsewhere is taken back alone.
+        e.set_cursor(0, false);
+        typed(&mut e, "a");
+        e.end(false);
+        typed(&mut e, "b");
+        e.undo();
+        assert_eq!(e.text(), "aone two three");
+        // A paste is one step, and so is deleting forwards.
+        e.insert(" pasted text");
+        e.set_cursor(0, false);
+        e.delete(false);
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "aone two three");
+        e.redo();
+        assert_eq!(e.text(), "aone two three pasted text");
+        // A key that changes nothing is no step.
+        e.end(false);
+        e.delete(false);
+        e.undo();
+        assert_eq!(e.text(), "aone two three");
+    }
+
+    #[test]
+    fn what_was_sent_or_put_back_is_not_a_step() {
+        let mut e = Editor::default();
+        typed(&mut e, "send this");
+        assert_eq!(e.take(), "send this");
+        e.undo();
+        assert_eq!(e.text(), "", "a sent message does not come back");
+        e.set("put back");
+        e.undo();
+        assert_eq!((e.text(), e.cursor()), ("put back", 8), "nor does one that was put back go");
+        typed(&mut e, "!");
+        e.undo();
+        assert_eq!(e.text(), "put back");
+        // A field that takes only so much still does after going back and forth.
+        let mut digits = Editor::restricted(3, |c| c.is_ascii_digit());
+        digits.insert("12");
+        digits.insert("345");
+        digits.undo();
+        digits.redo();
+        assert_eq!(digits.text(), "123");
+        // The copy a secret field draws has nothing to go back to, and keeps the field's limits.
+        let mut shown = digits.masked();
+        shown.undo();
+        shown.insert("9x");
+        assert_eq!(shown.text(), "***");
+    }
+
+    #[test]
+    fn only_so_much_is_kept_to_go_back_to() {
+        let mut e = Editor::default();
+        for step in 0..STEPS + 50 {
+            e.insert(&format!("{step} more"));
+        }
+        let whole = e.text().len();
+        for _ in 0..STEPS + 50 {
+            e.undo();
+        }
+        assert!(!e.text().is_empty() && e.text().len() < whole, "the oldest steps were let go of");
+        assert_eq!(e.past.redo.len(), STEPS);
+        // A very long text keeps fewer steps, and always the latest.
+        let mut long = Editor::default();
+        long.insert(&"x".repeat(KEPT / 2));
+        for _ in 0..5 {
+            long.insert("pasted");
+        }
+        assert!(long.past.undo.len() <= 2, "{}", long.past.undo.len());
+        long.undo();
+        assert_eq!(long.text().len(), KEPT / 2 + 24);
     }
 
     #[test]

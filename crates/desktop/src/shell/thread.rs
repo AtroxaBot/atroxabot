@@ -649,6 +649,22 @@ impl Thread {
     }
 
     /// A turn starts: the view follows it.
+    /// Page Up and Page Down: moves what is shown (the conversation, or the subagent open in its
+    /// place) by a page, or with `whole` to its start or its end. Going up lets go of the newest
+    /// message, as the wheel does, and arriving at the end follows it again.
+    pub fn page(&mut self, down: bool, whole: bool) {
+        let (scroll, follow) = match self.sub {
+            Some(_) => (&mut self.sub_scroll, &mut self.sub_follow),
+            None => (&mut self.scroll, &mut self.follow),
+        };
+        if whole {
+            scroll.head_for(down);
+        } else {
+            scroll.page(if down { 1.0 } else { -1.0 });
+        }
+        *follow = down && scroll.at_end();
+    }
+
     pub fn begin_turn(&mut self) {
         self.busy = true;
         // A guess at what comes after the last turn is no use once another runs.
@@ -1223,6 +1239,11 @@ impl Thread {
                 self.find_first = false;
             }
         }
+    }
+
+    /// Whether the conversation holds the subagent started by the call `id`, to open in its place.
+    pub fn has_agent(&self, id: &str) -> bool {
+        turn_agents(&self.session.entries, Some(id)).iter().any(|call| call.id == id)
     }
 
     /// Shows the subagent started by the call `id` in the conversation's place; `None` goes back to it.
@@ -2205,6 +2226,25 @@ fn other_scheme(link: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_keys_move_what_is_shown_and_let_go_of_its_end() {
+        let mut thread = Thread::new(Session::new("scout"));
+        assert!(thread.follow, "a conversation follows its newest message");
+        thread.page(false, false);
+        assert!(!thread.follow, "going up lets go of it, as the wheel does");
+        // Nothing to scroll: down is the end already, and it follows again.
+        thread.page(true, false);
+        assert!(thread.follow);
+        thread.page(false, true);
+        assert!(!thread.follow);
+        thread.page(true, true);
+        assert!(thread.follow, "the end follows the newest message");
+        // A subagent open in its place is what the keys move.
+        thread.sub = Some("call-1".into());
+        thread.page(false, false);
+        assert!(thread.follow && !thread.sub_follow);
+    }
 
     #[test]
     fn schemes_are_told_from_paths() {

@@ -1,7 +1,7 @@
 //! Agents: who the user talks to. An agent is a name, a face, instructions,
 //! a connection and model to think with, a folder to work in and a voice.
 //! Each is one `<id>.json` file in `~/.atroxabot/agents/`, with its notes
-//! in `~/.atroxabot/memory/<id>/notes.md`.
+//! in `~/.atroxabot/memory/<id>/` (see [`crate::notes`]).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -14,11 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Connection, write_private};
 use crate::error::{Error, Result};
+use crate::notes;
 use crate::session::valid_id;
 
-/// Most of an agent's notes that ride along with every conversation, in
-/// bytes: the newest part of a longer file, and the agent is told so.
-const MEMORY_BUDGET: usize = 12_000;
 /// Most of a project's instruction files an API agent is given, in bytes.
 const PROJECT_BUDGET: usize = 24_000;
 /// Largest instruction file read at all, in bytes.
@@ -185,25 +183,17 @@ impl Agent {
     /// letting it write there shows it no other agent's notes.
     #[must_use]
     pub fn memory_dir(&self) -> Option<PathBuf> {
-        if !self.memory || !valid_id(&self.id) {
-            return None;
-        }
-        Config::dir().ok().map(|dir| dir.join("memory").join(&self.id))
-    }
-
-    /// The file its notes are kept in, when it keeps any.
-    #[must_use]
-    pub fn memory_path(&self) -> Option<PathBuf> {
-        self.memory_dir().map(|dir| dir.join("notes.md"))
+        if self.memory { notes::dir_of(&self.id) } else { None }
     }
 
     /// The system prompt of a session working in `folder`: the agent's
-    /// instructions, where it works, and the notes it kept. The same for
-    /// every request of a session, so the provider's prompt cache keeps
-    /// serving it.
+    /// instructions, where it works, and the notes it kept, its own and
+    /// those on that folder's project. The same for every request of a
+    /// session, so the provider's prompt cache keeps serving it.
     #[must_use]
     pub fn system_prompt(&self, folder: &Path) -> String {
-        self.system_prompt_seeing(folder, &self.memory_section().unwrap_or_default())
+        let memory = self.memory_section(&folder.display().to_string()).unwrap_or_default();
+        self.system_prompt_seeing(folder, &memory)
     }
 
     /// The same with `memory` for what it is told of its notes: [`Agent::memory_section`] as a session kept
@@ -213,12 +203,12 @@ impl Agent {
         self.system_prompt_with(folder, "", memory)
     }
 
-    /// What an agent that keeps notes is told of them, as they are now: where they are, how to keep them,
-    /// and the newest [`MEMORY_BUDGET`] of them. `None` for one that keeps none.
+    /// What an agent that keeps notes is told of them, as they are now, in a session of the project in
+    /// the folder `project` (empty for one without a folder): where they are, how to keep them, and the
+    /// newest of what they hold ([`notes::told`]). `None` for one that keeps none.
     #[must_use]
-    pub fn memory_section(&self) -> Option<String> {
-        let path = self.memory_path()?;
-        Some(memory_section(&path, &fs::read_to_string(&path).unwrap_or_default()))
+    pub fn memory_section(&self, project: &str) -> Option<String> {
+        self.memory_dir().map(|dir| notes::told(&dir, project))
     }
 
     /// The system prompt of an API session working in `folder`, at its
@@ -226,11 +216,12 @@ impl Agent {
     /// [`crate::Session::system`]): the agent's own, then `worktree` (what
     /// it is told about a worktree it works in), the engine's tools, and
     /// the project's instruction files, which Claude Code and Codex read by
-    /// themselves; the agent's notes last.
+    /// themselves; the agent's notes last, with those on `project`, the
+    /// folder the user chose ([`crate::Session::origin`]).
     #[must_use]
-    pub fn api_system_prompt(&self, folder: &Path, worktree: &str) -> String {
+    pub fn api_system_prompt(&self, folder: &Path, project: &str, worktree: &str) -> String {
         let extra = format!("{worktree}{API_TOOLS}{}", project_instructions(folder));
-        self.system_prompt_with(folder, &extra, &self.memory_section().unwrap_or_default())
+        self.system_prompt_with(folder, &extra, &self.memory_section(project).unwrap_or_default())
     }
 
     /// The system prompt with `extra` after where the agent works and
@@ -249,40 +240,12 @@ impl Agent {
             let _ = write!(prompt, "\n\nYou work in the folder `{}`.", folder.display());
         }
         prompt.push_str(extra);
-        if self.memory_path().is_some() {
+        if self.memory_dir().is_some() {
             prompt.push_str(memory);
         }
         prompt
     }
 }
-
-/// What an agent is told of the notes it keeps in the file at `path`, which holds `notes`.
-fn memory_section(path: &Path, notes: &str) -> String {
-    let mut section = format!(
-        "\n\nYou keep notes across sessions in `{}`. Keep them short and current, under {} KB: add what will \
-         matter next time (the user's preferences, decisions, where things are), and correct or remove what is no \
-         longer true.",
-        path.display(),
-        MEMORY_BUDGET / 1000
-    );
-    let notes = notes.trim();
-    let shown = tail(notes, MEMORY_BUDGET);
-    if shown.len() < notes.len() {
-        let _ = write!(
-            section,
-            " Your notes have grown to {} KB, so only their newest part is below: read the file when the older \
-             part matters, and condense it to fit (merge, shorten, drop what no longer holds).",
-            notes.len().div_ceil(1000)
-        );
-    }
-    if !shown.is_empty() {
-        let _ = write!(section, "{NOTES_HEADING}{shown}");
-    }
-    section
-}
-
-/// What comes before an agent's notes at the end of its system prompt.
-pub const NOTES_HEADING: &str = "\n\nYour notes so far:\n\n";
 
 /// What comes before the project's instruction files in an API agent's
 /// system prompt.
@@ -391,17 +354,6 @@ pub const FOLLOW_UP: &str = "(The user sent this while you were working. Take it
 /// What goes before a message the user stopped an agent on an API to send.
 pub const INTERRUPTING: &str = "(The user stopped you to send this. What you did so far is above: take this into \
     account, then carry on from where you were unless it says otherwise.)";
-
-/// The last `max` bytes of `text`, cut at a line where possible and never
-/// inside a character.
-fn tail(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let start = text.ceil_char_boundary(text.len() - max);
-    let rest = &text[start..];
-    rest.find('\n').map_or(rest, |line| &rest[line + 1..])
-}
 
 /// A folder of records of one kind, one `<id>.json` file each.
 #[derive(Debug, Clone)]
@@ -542,7 +494,7 @@ mod tests {
         fs::write(dir.join("AGENTS.md"), "Top rules.").unwrap();
         fs::write(deep.join("AGENTS.md"), "Core rules.").unwrap();
         let agent = Agent { memory: false, ..Agent::new("Scout") };
-        let prompt = agent.api_system_prompt(&deep, "\n\nA worktree.");
+        let prompt = agent.api_system_prompt(&deep, "", "\n\nA worktree.");
         let at = |text: &str| prompt.find(text).unwrap_or_else(|| panic!("{text} is missing"));
         assert!(at("A worktree.") < at("# Your tools") && at("# Your tools") < at(PROJECT_HEADING.trim()));
         assert!(at("Top rules.") < at("Core rules."), "the nearest folder's come last");
@@ -557,32 +509,9 @@ mod tests {
     }
 
     #[test]
-    fn the_notes_part_says_where_they_are_and_shows_the_newest() {
-        let path = Path::new("/home/notes.md");
-        let none = memory_section(path, "  \n");
-        assert!(none.contains("`/home/notes.md`") && !none.contains(NOTES_HEADING.trim()));
-        let some = memory_section(path, "\nLikes tabs.\n");
-        assert!(some.ends_with(&format!("{NOTES_HEADING}Likes tabs.")), "{some}");
-        assert!(!some.contains("have grown"));
-        let long = format!("old line\n{}", "x".repeat(MEMORY_BUDGET));
-        let grown = memory_section(path, &long);
-        assert!(
-            grown.contains("have grown to 13 KB") && !grown.contains("old line"),
-            "only the newest part rides along"
-        );
-    }
-
-    #[test]
     fn head_cuts_at_lines_and_characters() {
         assert_eq!(head("short", 10), "short");
         assert_eq!(head("first\nsecond\nthird", 9), "first");
         assert_eq!(head("ééééé", 3), "é", "never inside a character");
-    }
-
-    #[test]
-    fn tail_cuts_at_lines_and_characters() {
-        assert_eq!(tail("short", 10), "short");
-        assert_eq!(tail("first line\nsecond\nthird", 12), "third");
-        assert_eq!(tail("ééééé", 3), "é", "never inside a character");
     }
 }

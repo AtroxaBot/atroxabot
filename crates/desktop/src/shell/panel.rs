@@ -403,6 +403,15 @@ pub(super) fn counts(p: &mut Painter, (added, removed): (u32, u32), right: f32, 
 }
 
 impl DiffView {
+    /// Page Up and Page Down: moves the diff by a page, or with `whole` to its start or its end.
+    pub fn page(&mut self, down: bool, whole: bool) {
+        if whole {
+            self.scroll.head_for(down);
+        } else {
+            self.scroll.page(if down { 1.0 } else { -1.0 });
+        }
+    }
+
     /// The diff of `file`, still to be read.
     pub fn new(file: GitFile) -> Self {
         Self { of: Shown::File(file), text: None, own: false, scroll: Scroll::default(), across: Scroll::default() }

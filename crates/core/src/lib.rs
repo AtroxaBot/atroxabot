@@ -12,6 +12,7 @@
 //!   with the tools in [`tools`]. All report a turn as [`AgentEvent`]s.
 //!
 //! * [`skills`]: the skills every agent has, and the repositories they come from.
+//! * [`notes`]: what an agent keeps between its sessions, its own and each project's.
 //! * [`worktree`]: a git worktree of its own for a session, and the cleaning up after it.
 //! * [`update`]: the newest release, looked for and installed when the user asks.
 //!
@@ -33,6 +34,7 @@ pub mod git;
 mod grok;
 mod mcp;
 mod messages;
+pub mod notes;
 mod openai;
 mod pattern;
 pub mod picture;

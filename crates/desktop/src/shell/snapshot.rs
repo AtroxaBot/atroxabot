@@ -871,6 +871,17 @@ fn snapshots() {
         codex_models.open_menu(Menu::Model, Rect::new(474.0, 836.0, 150.0, 30.0));
         let mut editor = shell();
         editor.modal = Some(Modal::Agent(Box::new(AgentForm::new(editor.selected_agent()))));
+        // Delete clicked once: the button says what goes with the agent.
+        let mut leaving = shell();
+        let mut form = AgentForm::new(leaving.selected_agent());
+        form.confirm = true;
+        leaving.modal = Some(Modal::Agent(Box::new(form)));
+        // A session's delete button, armed, at the most it ever has to say: uncommitted changes in its
+        // worktree go with it, and its agent's notes on the project, where it is the agent's last session.
+        let mut armed = shell();
+        armed.confirm_delete = armed.current.clone();
+        let dirty = atroxabot_core::worktree::State { exists: true, changes: 12, ..Default::default() };
+        armed.worktrees.insert(armed.current.clone().unwrap_or_default(), dirty);
         let mut call = shell();
         call.call = Some(CallView {
             session: call.current.clone().unwrap_or_default(),
@@ -1117,6 +1128,8 @@ fn snapshots() {
             ("add-voice", adding(Tab::Voice, Adding::Voice(1))),
             ("add-mcp", adding(Tab::Integrations, Adding::Mcp(false))),
             ("agent", editor),
+            ("agent-delete", leaving),
+            ("session-delete", armed),
             ("call", call),
             ("edits", edits(true)),
             ("edits-cache-cold", edits(false)),

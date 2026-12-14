@@ -808,8 +808,9 @@ impl ApiEngine {
             }))
             .collect();
         // How much of each kind the request holds, in characters: what tells its tokens apart.
-        let memory = [crate::agent::PROJECT_HEADING, crate::agent::NOTES_HEADING]
+        let memory = [crate::agent::PROJECT_HEADING]
             .iter()
+            .chain(&crate::notes::HEADINGS)
             .filter_map(|heading| self.system.find(heading))
             .min()
             .unwrap_or(self.system.len());

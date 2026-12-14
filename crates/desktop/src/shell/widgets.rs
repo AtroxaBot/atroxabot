@@ -31,6 +31,9 @@ pub(super) struct Scroll {
     grab: Option<f32>,
 }
 
+/// How much of a view stays in sight when it moves by a page: about two lines.
+const PAGE_KEPT: f32 = 48.0;
+
 /// How wide the strip along a view's edge is that takes hold of its scroll bar.
 const ZONE: f32 = 12.0;
 
@@ -133,6 +136,19 @@ impl Scroll {
     /// Moves where the view is headed by `by`, never past its ends.
     pub fn nudge(&mut self, by: f32) {
         self.target = (self.target + by).clamp(0.0, self.max);
+    }
+
+    /// Moves where the view is headed by `pages` of what it shows (up when below zero), a little
+    /// less than a whole one so the last lines read stay in sight. Nothing before it was drawn.
+    pub fn page(&mut self, pages: f32) {
+        let Some((area, _, across)) = self.bar else { return };
+        let view = if across { area.w } else { area.h };
+        self.nudge(pages * (view - PAGE_KEPT).max(view * 0.5));
+    }
+
+    /// Heads for its end (`end`) or its start.
+    pub fn head_for(&mut self, end: bool) {
+        self.target = if end { self.max } else { 0.0 };
     }
 
     /// Moves the view and where it is headed by `by` at once: what lies above it grew by that
@@ -469,6 +485,36 @@ mod tests {
         (ui.mouse, ui.pressed, ui.down) = ((100.0, 100.0), true, true);
         scroll.update(&mut ui, true);
         assert!(!scroll.dragging() && !ui.held);
+    }
+
+    #[test]
+    fn a_page_is_what_the_view_shows_less_two_lines() {
+        let mut ui = Ui::default();
+        let mut scroll = Scroll::default();
+        ui.begin(0.016, 0.0);
+        scroll.finish(&mut ui, 2000.0, 400.0);
+        scroll.page(1.0);
+        assert!(scroll.target.abs() < f32::EPSILON, "not before it was drawn: how much it shows is not known");
+        scroll.bar = Some((Rect::new(0.0, 0.0, 300.0, 400.0), 2000.0, false));
+        scroll.page(1.0);
+        assert!((scroll.target - 352.0).abs() < f32::EPSILON, "{}", scroll.target);
+        scroll.page(-0.5);
+        assert!((scroll.target - 176.0).abs() < f32::EPSILON);
+        // Never past an end, and all the way with one key.
+        for _ in 0..9 {
+            scroll.page(1.0);
+        }
+        assert!(scroll.at_end() && (scroll.target - 1600.0).abs() < f32::EPSILON);
+        scroll.page(-99.0);
+        assert!(scroll.target.abs() < f32::EPSILON);
+        scroll.head_for(true);
+        assert!(scroll.at_end());
+        scroll.head_for(false);
+        assert!(scroll.target.abs() < f32::EPSILON);
+        // A very low view still moves by half of itself.
+        scroll.bar = Some((Rect::new(0.0, 0.0, 300.0, 60.0), 2000.0, false));
+        scroll.page(1.0);
+        assert!((scroll.target - 30.0).abs() < f32::EPSILON);
     }
 
     #[test]

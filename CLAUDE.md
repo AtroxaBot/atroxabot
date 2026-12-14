@@ -110,6 +110,11 @@ cargo fmt --all --check
   removes its worktree, and nothing is removed while a `worktree::Lease` is held or while it has
   uncommitted changes the user was not told of. A new way to make or drop a worktree gets a test against
   real git there.
+- **Notes go with what they belong to** (`core/src/notes.rs`, whose module comment is the rule book). An
+  agent keeps its own notes and one file per project (the folder a session was given). A session is told
+  of its own project's only, at most 12 KB of notes ride along, and nothing is removed by itself: an
+  agent's notes go with the agent, a project's with the agent's last session in that folder
+  (`Shell::alone_in_project`, from `SessionSummary::folder`), and the armed delete button says so.
 - **Updates only when asked** (`core/src/update.rs`, whose module comment is the rule book). The app never
   looks for a release by itself: not at start, not on a timer, not in the background. Looking, downloading
   and restarting are each the user's click in Settings, General. A release is taken only when its manifest
@@ -221,4 +226,7 @@ which platform a provider is. Never use one as the app's own branding.
   theme (Black default, White, Amber) keeps working.
 - Icons come from the Lucide font (`ui::icon`): add a glyph by its codepoint from `lucide-static`'s
   `font/lucide.css`; the icon test checks every one resolves.
+- Back and forward (the mouse's side buttons, Alt with an arrow) go through the sessions looked at
+  (`shell/history.rs`). The shell says where the user is every frame (`Shell::mark_place`), so a new way
+  of opening a session needs nothing; a menu or a modal is never a place, back only puts it away.
 - An agent's face animates only while it is busy or on a call, so an idle app draws nothing.

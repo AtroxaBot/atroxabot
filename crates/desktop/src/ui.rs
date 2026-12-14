@@ -491,6 +491,15 @@ pub fn edit_key(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, cb:
         Key::Named(NamedKey::ArrowRight) => editor.right(word, shift),
         Key::Named(NamedKey::Home) => editor.home(shift),
         Key::Named(NamedKey::End) => editor.end(shift),
+        Key::Character(c) if primary && c.eq_ignore_ascii_case("z") => {
+            if shift {
+                editor.redo();
+            } else {
+                editor.undo();
+            }
+        }
+        // Where Ctrl is the key, Ctrl+Y is the other way to say it.
+        Key::Character(c) if primary && !mac && c.eq_ignore_ascii_case("y") => editor.redo(),
         Key::Character(c) if primary && c.eq_ignore_ascii_case("a") => editor.select_all(),
         Key::Character(c) if primary && c.eq_ignore_ascii_case("c") => copy(cb, editor.selected_text()),
         Key::Character(c) if primary && c.eq_ignore_ascii_case("x") => {
