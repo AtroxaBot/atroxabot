@@ -637,6 +637,77 @@ fn srgb_to_linear(c: f64) -> f64 {
 mod tests {
     use wgpu::naga;
 
+    /// The renderer on a real window, as the app starts it: the surface is made and set up, a frame is
+    /// drawn and presented, the window takes another size and is drawn again, and the GPU objected to
+    /// none of it. The snapshots draw offscreen and never touch a surface, so this is what says the app
+    /// still opens after wgpu or winit changed. The window is never shown. (Windows only: a test runs
+    /// off the main thread, where macOS makes no window.)
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a display and a GPU: makes a window that is never shown"]
+    fn a_window_that_is_never_shown_is_drawn_to() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use winit::application::ApplicationHandler;
+        use winit::dpi::PhysicalSize;
+        use winit::event::WindowEvent;
+        use winit::event_loop::{ActiveEventLoop, EventLoop};
+        use winit::platform::pump_events::EventLoopExtPumpEvents as _;
+        use winit::platform::windows::EventLoopBuilderExtWindows as _;
+        use winit::window::{Window, WindowId};
+
+        use super::{Frame, Renderer};
+        use crate::app::block_on;
+
+        /// What became of the frames drawn, once the window was there.
+        struct Probe(Option<Vec<Frame>>);
+        impl ApplicationHandler for Probe {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                if self.0.is_some() {
+                    return;
+                }
+                let attributes =
+                    Window::default_attributes().with_visible(false).with_inner_size(PhysicalSize::new(640, 400));
+                let window = Arc::new(event_loop.create_window(attributes).expect("a window"));
+                let display = event_loop.owned_display_handle();
+                let mut renderer = block_on(Renderer::new(Arc::clone(&window), display)).expect("a renderer");
+                let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let mut frames = Vec::new();
+                let mut draw = |renderer: &mut Renderer| loop {
+                    let frame = renderer.render(&[], &mut Vec::new(), &mut Vec::new(), 1.0, [0.1, 0.1, 0.1, 1.0]);
+                    frames.push(frame);
+                    if frame != Frame::Retry {
+                        break;
+                    }
+                };
+                draw(&mut renderer);
+                let size =
+                    window.request_inner_size(PhysicalSize::new(900, 560)).unwrap_or_else(|| window.inner_size());
+                renderer.resize(size.width, size.height);
+                draw(&mut renderer);
+                let objected = block_on(scope.pop());
+                assert!(objected.is_none(), "the GPU objected: {objected:?}");
+                assert!(!renderer.is_lost(), "the device was lost");
+                self.0 = Some(frames);
+            }
+
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+
+        let mut event_loop = EventLoop::builder().with_any_thread(true).build().expect("an event loop");
+        let mut probe = Probe(None);
+        for _ in 0..50 {
+            let _ = event_loop.pump_app_events(Some(Duration::from_millis(20)), &mut probe);
+            if probe.0.is_some() {
+                break;
+            }
+        }
+        let frames = probe.0.expect("the window was made");
+        assert_eq!(frames.first(), Some(&Frame::Drawn), "the first frame: {frames:?}");
+        assert_eq!(frames.last(), Some(&Frame::Drawn), "the frame after the resize: {frames:?}");
+    }
+
     #[test]
     fn shader_compiles() {
         let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl"))
