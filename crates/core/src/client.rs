@@ -305,8 +305,20 @@ pub(crate) fn parse_error_body(text: &str) -> (Option<String>, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Model, parse_error_body, parse_retry_after};
+    use super::{Client, Model, parse_error_body, parse_retry_after};
     use crate::Usage;
+
+    /// What is sent to a provider today can be kept and read once its key exchange is broken, so the
+    /// connection agrees on a key a quantum computer does not break (X25519 with ML-KEM-768) wherever
+    /// the server can. Cloudflare's servers can, and say what a connection agreed on.
+    #[test]
+    #[ignore = "goes online: asks Cloudflare which key exchange the connection agreed on"]
+    fn a_connection_agrees_on_a_post_quantum_key() {
+        let client = Client::new("https://www.cloudflare.com", None);
+        let mut answer = client.agent.get("https://www.cloudflare.com/cdn-cgi/trace").call().expect("answered");
+        let said = answer.body_mut().read_to_string().expect("text");
+        assert!(said.lines().any(|line| line == "kex=X25519MLKEM768"), "{said}");
+    }
 
     #[test]
     fn model_pricing() {

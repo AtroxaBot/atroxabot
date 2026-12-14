@@ -783,6 +783,10 @@ back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
   (up to most of the screen), so the layout fits as it does unzoomed. Scrolling eases and never
   overshoots. Resizing lays out again what is in view at once and the rest of a long conversation over
   the next frames, so it stays smooth.
+- **Connections.** What the app sends itself over HTTPS (to a provider's API, an MCP server, a voice
+  service, GitHub for skills and updates) agrees on its key with X25519 and ML-KEM-768 together wherever
+  the server can, so what is recorded today is not read by a quantum computer later. What an account's
+  own tool sends (Claude Code, Codex, Antigravity, Grok Build) is that tool's.
 - **Closing the window** keeps the app running by default, so agents and calls go on (Settings, General,
   *When you close the window*; the other choices are to minimise or to quit). On Windows the window goes
   to the tray: a click on the icon by the clock opens it again, and its menu opens it or quits; starting
