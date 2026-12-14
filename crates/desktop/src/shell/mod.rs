@@ -1897,11 +1897,16 @@ impl Shell {
             self.toggle_panel(actions);
         }
         right = panel.x - 2.0;
-        let phone = Rect::new(right - 30.0, mid - 15.0, 30.0, 30.0);
-        if icon_button(p, ui, phone, icon::PHONE, true) {
-            self.start_call(actions);
+        // Only an agent that can be called has a phone: without a voice provider's key it would
+        // be a button that only says what is missing.
+        if self.can_call() {
+            let phone = Rect::new(right - 30.0, mid - 15.0, 30.0, 30.0);
+            if icon_button(p, ui, phone, icon::PHONE, true) {
+                self.start_call(actions);
+            }
+            right = phone.x;
         }
-        right = phone.x - 6.0;
+        right -= 6.0;
 
         // Where the session works: a click picks another folder. One in a
         // worktree shows the folder that stands for, on a branch of its own.

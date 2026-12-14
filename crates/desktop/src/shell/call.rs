@@ -2,7 +2,7 @@
 //! with whoever speaks, over what was just heard and said. The conversation
 //! is the same session as when typing, so a call can be read back later.
 
-use atroxabot_core::{Block, Entry};
+use atroxabot_core::{AgentVoice, Block, Entry, VoiceSettings};
 use atroxabot_voice::{CallOptions, CallState, Provider, VoiceConfig};
 use winit::window::CursorIcon;
 
@@ -33,18 +33,29 @@ pub(super) struct CallView {
     pub muted: bool,
 }
 
+/// The voice provider a call with an agent goes through (the agent's own, or the one in the
+/// settings), and its key if one was added: without one there is no calling that agent.
+fn speaks_through(settings: &VoiceSettings, agent: &AgentVoice) -> (Provider, Option<String>) {
+    let chosen = if agent.provider.is_empty() { settings.provider.as_str() } else { agent.provider.as_str() };
+    let provider = Provider::from_key(chosen).unwrap_or_default();
+    let key = match provider {
+        Provider::Fish => settings.fish_key.clone(),
+        Provider::ElevenLabs => settings.elevenlabs_key.clone(),
+    };
+    (provider, key)
+}
+
 impl Shell {
+    /// Whether the selected agent can be called: the phone in the top bar shows only then.
+    pub(super) fn can_call(&self) -> bool {
+        self.selected_agent().is_some_and(|agent| speaks_through(&self.config.voice, &agent.voice).1.is_some())
+    }
+
     /// Starts a call with the selected agent, if a voice provider is set up.
     pub(super) fn start_call(&mut self, actions: &mut Vec<Action>) {
         let Some(agent) = self.selected_agent() else { return };
         let voice = &self.config.voice;
-        let chosen =
-            if agent.voice.provider.is_empty() { voice.provider.as_str() } else { agent.voice.provider.as_str() };
-        let provider = Provider::from_key(chosen).unwrap_or_default();
-        let key = match provider {
-            Provider::Fish => voice.fish_key.clone(),
-            Provider::ElevenLabs => voice.elevenlabs_key.clone(),
-        };
+        let (provider, key) = speaks_through(voice, &agent.voice);
         let Some(api_key) = key else {
             self.notify(format!("Add your {} API key in Settings to call {}.", provider.label(), agent.name));
             return;
@@ -229,7 +240,23 @@ fn caption(said: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::caption;
+    use atroxabot_core::{AgentVoice, VoiceSettings};
+    use atroxabot_voice::Provider;
+
+    use super::{caption, speaks_through};
+
+    #[test]
+    fn an_agent_is_called_only_through_a_provider_that_has_a_key() {
+        let own = |provider: &str| AgentVoice { provider: provider.into(), ..AgentVoice::default() };
+        let none = VoiceSettings::default();
+        assert_eq!(speaks_through(&none, &own("")).1, None, "no key, no call");
+        let fish = VoiceSettings { provider: "fish".into(), fish_key: Some("f".into()), ..VoiceSettings::default() };
+        assert_eq!(speaks_through(&fish, &own("")), (Provider::Fish, Some("f".to_owned())));
+        // An agent that names the other provider needs that one's key, not the settings'.
+        assert_eq!(speaks_through(&fish, &own("elevenlabs")), (Provider::ElevenLabs, None));
+        let both = VoiceSettings { elevenlabs_key: Some("e".into()), ..fish };
+        assert_eq!(speaks_through(&both, &own("elevenlabs")), (Provider::ElevenLabs, Some("e".to_owned())));
+    }
 
     #[test]
     fn captions_drop_code_and_marks_and_keep_the_tail() {

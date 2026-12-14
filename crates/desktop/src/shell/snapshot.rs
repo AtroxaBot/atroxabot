@@ -1021,6 +1021,12 @@ fn snapshots() {
         let screens = vec![
             ("first-run", Shell::new(Config::default(), Vec::new(), Vec::new())),
             ("session", shell()),
+            ("session-no-voice", {
+                // Without a voice provider's key there is no phone in the top bar.
+                let mut mute = shell();
+                mute.config.voice = VoiceSettings::default();
+                mute
+            }),
             ("welcome", welcome),
             ("find", {
                 // The bar that finds text in the conversation, at its second match.

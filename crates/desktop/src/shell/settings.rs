@@ -1034,7 +1034,8 @@ impl Settings {
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let about = "Call an agent with the phone in its top bar. A voice provider hears you and speaks for it.";
+        let about =
+            "With a voice provider an agent has a phone in its top bar. The provider hears you and speaks for it.";
         let mut y = Self::title(p, (x, y, w), "Voice", about);
         let mut changed = false;
         let has_key = |shell: &Shell, index: usize| match index {

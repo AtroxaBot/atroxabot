@@ -758,7 +758,8 @@ server-side compaction on its own API, by a request of the app's elsewhere.
 
 ### Voice calls
 
-The phone in the top bar calls the agent. It listens until you pause, transcribes, answers, and speaks
+The phone in the top bar calls the agent; it is there once the voice provider that agent speaks through
+has a key. It listens until you pause, transcribes, answers, and speaks
 sentence by sentence; talk over it and it stops. Speech comes from **Fish Audio** or **ElevenLabs** (add
 one in Settings, Voice, and pick a voice per agent). A call is part of the session, so it can be read
 back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
