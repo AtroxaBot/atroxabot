@@ -184,7 +184,7 @@ impl Renderer {
             .formats
             .iter()
             .copied()
-            .find(|f| !f.is_srgb())
+            .find(|f| !f.has_srgb_suffix())
             .or_else(|| caps.formats.first().copied())
             .ok_or(GpuError::NoSurfaceFormat)?;
         let config = wgpu::SurfaceConfiguration {
@@ -316,6 +316,7 @@ impl Draw {
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let atlas = texture("glyph atlas", wgpu::TextureFormat::R8Unorm);
@@ -421,7 +422,7 @@ impl Draw {
         });
 
         let instances = Self::instance_buffer(device, 1024);
-        Self { pipeline, bind_group, globals, atlas, images, instances, linear_output: format.is_srgb() }
+        Self { pipeline, bind_group, globals, atlas, images, instances, linear_output: format.has_srgb_suffix() }
     }
 
     fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -559,6 +560,7 @@ impl Offscreen {
             format: Self::FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let draw = self.draw.encode(&self.device, &self.queue, (&view, (width, height)), instances, scale, clear);
@@ -607,6 +609,7 @@ impl Offscreen {
             format: Self::FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         for _ in 0..20 {
