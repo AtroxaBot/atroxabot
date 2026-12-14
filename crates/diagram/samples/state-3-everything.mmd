@@ -1,0 +1,40 @@
+---
+title: Deploying a release
+---
+stateDiagram-v2
+    classDef bad fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    state "Build artefacts" as Build
+    state check <<choice>>
+    state fan <<fork>>
+    state gather <<join>>
+
+    [*] --> Build
+    Build --> check
+    check --> fan : tests pass
+    check --> Broken : tests fail
+    fan --> Staging
+    fan --> Canary
+    Staging --> gather
+    Canary --> gather
+    gather --> Live
+
+    state Live {
+        direction LR
+        [*] --> Serving
+        Serving --> Draining : new release
+        Draining --> [*]
+        --
+        [*] --> Watching
+        Watching --> Alerting : error rate > 1%
+        Alerting --> Watching : resolved
+    }
+
+    Live --> RolledBack : rollback
+    Broken:::bad --> [*]
+    RolledBack --> [*]
+    Build : compiles and signs
+    note right of Canary : 5% of traffic
+    note left of Broken
+        the author is told
+        on the pull request
+    end note

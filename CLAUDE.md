@@ -5,7 +5,8 @@ AtroxaBot is a native desktop app for agents the user chats with and calls. It i
 `crates/claude-agent` (the Rust port of the Claude Agent SDK's transport), `crates/codex` (the transport
 for the installed Codex CLI's app server), `crates/acp` (the Agent Client Protocol, in the dialect of each
 agent that speaks it), `crates/antigravity` (the installed Antigravity CLI's `agy acp`, on `crates/acp`),
-`crates/grok` (the installed Grok Build CLI's `grok agent stdio`, on `crates/acp`), `crates/mcp` (a small MCP client), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (Fish
+`crates/grok` (the installed Grok Build CLI's `grok agent stdio`, on `crates/acp`), `crates/mcp` (a small MCP client), `crates/diagram` (diagrams from Mermaid's text: one module per kind, laid out
+into a `Scene`; std only, no GUI), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (Fish
 Audio and ElevenLabs, the call loop, audio devices) and `crates/desktop` (the app; package and binary
 `atroxabot`). `README.md` describes every feature, the crate layout and the storage format: read it before
 changing behaviour, and keep it current when you do.
@@ -130,8 +131,10 @@ cargo fmt --all --check
 
 Modern, quiet and uncluttered. The only colour on screen is an agent's own (`theme::agent_color`), on its
 face (`orb.rs`) and, faintly, washed down the top of its canvas; everything else is the theme's greys.
-The exceptions are what a diff adds and removes (`Palette::positive`, `Palette::danger`), how a branch's
-pull request stands in the side panel (open green, merged `Palette::merged`, closed red) and a provider's
+The exceptions are what a diff adds and removes (`Palette::positive`, `Palette::danger`), the parts
+of a diagram (`Palette::chart`), how a pull
+request stands (open green, merged `Palette::merged`, closed red: `panel::pull_mark`), in the side panel
+for the branch's and on the card of one the conversation opened, merged or closed, and a provider's
 mark: its platform's logo (`logo.rs`, drawn from an outline through the glyph atlas with `Painter::logo`,
 in `theme::provider_color` where the platform has a colour; or, for a mark one colour cannot say, its
 owner's own picture, `logo::Picture`, drawn with `Painter::mark`), or a picture the user put in
@@ -154,16 +157,43 @@ which platform a provider is. Never use one as the app's own branding.
   what a provider is with rows and buttons: one short note under the accounts is all the page explains.
 - Whether a session works in a worktree of its own is a switch in the folder menu of the top bar, the
   session's until its worktree is made; what is on disk is listed in the settings (`shell/worktrees.rs`).
+- A ```` ```mermaid ```` block is drawn as a diagram once its closing fence was read (`Doc`'s `Deco::Diagram`,
+  `diagram.rs`); it opens large as a modal (`shell/chart.rs`). A kind is a module of `crates/diagram` that reads
+  leniently (`Source::problem` for a line it leaves out, never a panic, caps on everything it reads) and paints
+  by `Role`, which the app maps to the theme: greys for what a diagram is built of, and the theme's eight
+  colours (`Palette::chart`, measured: change one only with `chart_colours_are_seen` and the colour-blind
+  distances kept) for the parts of a whole (`Role::Part`, its faint `Role::Soft`, a group's ground
+  `Role::Tint`), in the order they are told, never cycled: a ninth is a grey. A kind never has a colour of its
+  own, colour always says which part something is and is named beside it, and words stay in the text's inks.
+  A colour the diagram's own text asks for is kept (`Paint::Rgb`, or faint as a ground: `Paint::Wash`). It
+  is laid out and made ready once (`Picture::new`), never per frame, and drawn with the pipeline's line and
+  convex quads (`Painter::line`, `Painter::convex`: opaque colours only). Look at a kind with the `gallery`
+  test before calling it done, and give it samples (`crates/diagram/samples`), which the tests read. The kinds
+  an agent is told of are one line of `HOW_YOU_WORK` (`core/src/agent.rs`): a test keeps them to what is
+  drawn and another keeps the line short. Every session pays for it: add nothing an agent already knows.
 - A tool call that changes a file shows as the lines of a diff (`shell/change.rs`), and a turn that
   changed files lists them under its last reply. Text is found in the conversation with a bar that floats
   at its top (`shell/find.rs`); what is marked or found is washed under the text by the document itself
   (`Doc::mark`, `Doc::mark_selection`), so it shows in a code block too.
 - What a number of the side panel is made of shows when the mouse rests on it, as a card (`tip.rs`:
   `Tip::card` with a `Figure` and rows), built in the closure `Ui::tip` takes, so only when it shows. Its
-  parts are told apart by how strong their grey is (`panel.rs`'s `SHADES`), never by colour. The skills a
+  parts are told apart by how strong their grey is (`panel.rs`'s `SHADES`), never by colour. A figure is
+  a bar or a ring, as everywhere in the app: no grids of cells. The skills a
   conversation holds are read from it (`core/src/skills/loaded.rs`, kept by `Thread::skills`).
 - An account that ran out of usage is said in the conversation and in the tray over the message box,
   never as a notice over the session. Notices (`Shell::notify`) are for problems nothing else shows.
+- What happens while the user looks elsewhere is the system's to tell (`notice.rs`): the shell says what
+  happened (`Action::Notify`, only for the kinds the settings leave on, never for a turn the user stopped
+  or a session that goes straight on), and the app decides whether the user needs telling
+  (`When::tells`). A notice is made of the few words it is given, never of a session read for it. On
+  Windows the tray icon shows it, so the icon is in the tray while the window is hidden **or** a notice
+  may still be answered (`App::end_notice`); never take it out from under a hidden window.
+- What a tool call did to a pull request is a card in the conversation (`core/src/pull.rs`, read from the
+  call once: `Thread::pull`), and what a card lacks is asked from `gh` once (`git::pull_named`, which
+  takes a name only when it cannot be a flag). The text it reads is the agent's: it never panics on it
+  and never shows a card for a call that failed or did nothing yet.
+- A fork (`Session::fork_at`, `Shell::fork`) is a session of the same agent, never a view of another: it
+  shares the replies (`Arc`), has files of its own, and leaves the session it came from untouched.
 - An agent has no model or effort in its editor: both are chosen under the message box. There is no
   "auto" effort; `Shell::effort_in_use` gives every model a level of its own.
 - The provider, model and effort are the session's (`Session::provider`, read through

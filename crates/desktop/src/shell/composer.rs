@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use arboard::Clipboard;
 use atroxabot_core::attach::media_type;
 use atroxabot_core::skills::short_name;
-use atroxabot_core::{Agent, Ask, ConnectionKind, Verdict};
+use atroxabot_core::{Agent, Ask, Connection, ConnectionKind, Verdict};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -216,6 +216,14 @@ fn draw_suggestion(p: &mut Painter, ui: &mut Ui, guess: &str, (x, y, width): (f3
 }
 
 impl Shell {
+    /// What `agent` thinks with on `connection`, as the message box says it: its model, and how
+    /// hard it thinks for a model that takes an effort.
+    pub(super) fn thinks_with(&self, connection: &Connection, agent: &Agent) -> String {
+        let model = self.model_in_use(connection, &agent.model);
+        let effort = Self::effort_in_use(connection.kind, &model, &agent.effort);
+        if effort.is_empty() { model.label } else { format!("{} · {}", model.label, effort_label(&effort)) }
+    }
+
     /// Whether Claude accounts guess the user's next message after a turn.
     pub fn suggesting(&self) -> bool {
         !self.config.hide_suggestions
@@ -391,11 +399,7 @@ impl Shell {
         let send = Rect::new(card.right() - 10.0 - 30.0, item_y, 30.0, 30.0);
         let mut room = send.x - 8.0;
         if let Some(connection) = self.connection(agent) {
-            let model = self.model_in_use(&connection, &agent.model);
-            // How hard it thinks rides on the model's chip, for models that take an effort.
-            let effort = Self::effort_in_use(connection.kind, &model, &agent.effort);
-            let label =
-                if effort.is_empty() { model.label } else { format!("{} · {}", model.label, effort_label(&effort)) };
+            let label = self.thinks_with(&connection, agent);
             let width = 58.0 + p.layout(&label, theme::SMALL, None).width().min(220.0);
             // The model wears its provider's mark.
             let model = self.toolbar_button(p, ui, (send.x - 6.0 - width, item_y), (None, &label, 220.0), Menu::Model);

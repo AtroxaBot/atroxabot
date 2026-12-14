@@ -1,8 +1,8 @@
 //! Tooltips: what resting the mouse on something shows, over everything.
 //! Most are a line of words ([`Tip::text`]). A number that sums something
-//! up opens into a card of what it is made of: a title, a figure (a grid
-//! of cells, a bar in parts, a ring) and rows that name the figure's
-//! parts, each with the mark that stands for it there.
+//! up opens into a card of what it is made of: a title, a figure (a bar in
+//! parts, or a ring) and rows that name the figure's parts, each with the
+//! mark that stands for it there.
 
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
@@ -20,8 +20,6 @@ const ROW_H: f32 = 22.0;
 const INNER_H: f32 = 18.0;
 /// How far a row's name is set in behind its mark.
 const INDENT: f32 = 16.0;
-/// Cells in a line of a grid.
-const ACROSS: usize = 20;
 /// A ring's size and how thick it is drawn.
 const RING: f32 = 80.0;
 const RING_THICK: f32 = 10.0;
@@ -103,12 +101,12 @@ pub enum Figure {
     /// Nothing.
     #[default]
     None,
-    /// A grid of cells, each an equal share of a whole, filled in order: what a context holds.
-    Cells(Vec<Mark>),
     /// One bar in parts, each a share (`0..=1`) of the whole.
     Bar(Vec<(f32, Mark)>),
     /// A ring in parts, each a share (`0..=1`) of the whole, with what they come to in its
-    /// middle and rows of a name and a value beside it.
+    /// middle and rows of a name and a value beside it. A part that is [`Mark::Free`] leaves
+    /// the ring's track bare, and one that is [`Mark::Reserved`] is drawn hollow, as its mark is:
+    /// so a ring can stand for room that is filled in part, as a context is.
     Ring {
         /// The parts, clockwise from the top.
         parts: Vec<(f32, Mark)>,
@@ -120,11 +118,10 @@ pub enum Figure {
 }
 
 impl Figure {
-    /// How much room it takes, the gap under it included, drawn `inner` wide.
-    fn height(&self, inner: f32) -> f32 {
+    /// How much room it takes, the gap under it included.
+    fn height(&self) -> f32 {
         match self {
             Self::None => 0.0,
-            Self::Cells(cells) => cells.len().div_ceil(ACROSS) as f32 * (inner / ACROSS as f32) + 8.0,
             Self::Bar(_) => 20.0,
             Self::Ring { .. } => RING + 12.0,
         }
@@ -173,26 +170,6 @@ fn draw_figure(p: &mut Painter, figure: &Figure, (x, y, w): (f32, f32, f32), (sh
     let t = p.theme;
     match figure {
         Figure::None => {}
-        Figure::Cells(cells) => {
-            let pitch = w / ACROSS as f32;
-            let size = pitch - 3.0;
-            for (index, mark) in cells.iter().enumerate() {
-                let at = Rect::new(
-                    x + (index % ACROSS) as f32 * pitch + 1.5,
-                    y + (index / ACROSS) as f32 * pitch,
-                    size,
-                    size,
-                );
-                // It fills from the first cell on: one not reached yet is still free.
-                let reached = (grown * cells.len() as f32 - index as f32).clamp(0.0, 1.0);
-                if reached < 1.0 || *mark == Mark::Free {
-                    swatch(p, at, Mark::Free, shown);
-                }
-                if *mark != Mark::Free {
-                    swatch(p, at, *mark, shown * reached);
-                }
-            }
-        }
         Figure::Bar(parts) => {
             let bar = Rect::new(x, y, w, 8.0);
             p.rect(bar, fade(t.hover, shown), 4.0);
@@ -214,7 +191,17 @@ fn draw_figure(p: &mut Painter, figure: &Figure, (x, y, w): (f32, f32, f32), (sh
                 let sweep = share.clamp(0.0, 1.0) * grown;
                 // A lone part closes the ring: it has no neighbour to part from.
                 let gap = if parts.len() > 1 { 1.0 } else { 0.0 };
-                p.arc(center, ring, (start, sweep), gap, ink(&t, *mark, shown));
+                match mark {
+                    // The track shows through.
+                    Mark::Free => {}
+                    Mark::Reserved => {
+                        // Hollow: an outline of the part, the tooltip's own fill within.
+                        p.arc(center, ring, (start, sweep), gap, ink(&t, *mark, shown));
+                        let within = (ring.0 - 1.0, ring.1 - 2.0);
+                        p.arc(center, within, (start, sweep), gap + 1.0, fade(t.surface, shown));
+                    }
+                    Mark::Held(_) | Mark::Icon(_) => p.arc(center, ring, (start, sweep), gap, ink(&t, *mark, shown)),
+                }
                 start += sweep;
             }
             let middle = p.layout(middle, theme::HEADING, None);
@@ -246,7 +233,7 @@ pub fn draw(p: &mut Painter, ui: &mut Ui, view: Rect) {
     let text_h = text.as_ref().map_or(0.0, TextLayout::height);
     let more = tip.figure != Figure::None || !tip.rows.is_empty() || !tip.note.is_empty();
     let gap = if text.is_some() && more { 8.0 } else { 0.0 };
-    let figure_h = tip.figure.height(inner);
+    let figure_h = tip.figure.height();
     // What a row says under its name, laid out beside its mark.
     let details: Vec<Option<TextLayout>> = tip
         .rows
@@ -332,15 +319,4 @@ pub fn draw(p: &mut Painter, ui: &mut Ui, view: Rect) {
         p.text(note, left, top + 6.0, fade(t.text_faint, shown));
     }
     p.set_clip(clip);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_grid_takes_a_line_of_cells_for_every_twenty() {
-        let cells = |count: usize| Figure::Cells(vec![Mark::Free; count]).height(200.0);
-        assert!((cells(100) - 58.0).abs() < 1e-3 && (cells(101) - 68.0).abs() < 1e-3);
-    }
 }

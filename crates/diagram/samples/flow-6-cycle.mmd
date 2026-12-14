@@ -1,0 +1,9 @@
+flowchart TD
+    idle --> running
+    running --> paused
+    paused --> running
+    running --> done
+    running --> failed
+    failed --> idle
+    running --> running
+    done --> idle

@@ -990,6 +990,45 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_gets_a_worktree_of_its_own_from_what_its_session_committed() {
+        let Some((repo, root)) = repository_with_a_commit("fork") else { return };
+        let mut session = asking(&repo.join("src"), "Fix the parser");
+        let lease = made(&root, &mut session);
+        let first = session.worktree.clone().expect("a worktree");
+        // The session commits something, and leaves something else uncommitted.
+        fs::write(Path::new(&session.workdir).join("lib.rs"), "fn main() { fixed() }\n").expect("write");
+        commit(Path::new(&first.path), "fix");
+        fs::write(Path::new(&first.path).join("a.txt"), "not committed\n").expect("write");
+
+        // Its fork asks for a worktree, standing where the session works until it is made.
+        let mut fork = session.fork_at(0, false);
+        assert_eq!(
+            (fork.worktree.as_ref(), fork.workdir.as_str()),
+            (Some(&Worktree::default()), session.workdir.as_str())
+        );
+        let held = made(&root, &mut fork);
+        let second = fork.worktree.clone().expect("a worktree");
+        assert_ne!((&second.path, &second.branch), (&first.path, &first.branch), "one each");
+        assert_eq!(second.repo, first.repo, "of the same repository, asked at its main checkout");
+        assert_eq!(second.base, first.branch, "it came from the session's branch");
+        // The same folder of it, with what was committed and without what was not.
+        assert_eq!(Path::new(&fork.workdir), Path::new(&second.path).join("src"));
+        // Git may check a file out with the platform's line ends: its words are what is compared.
+        let read = |path: PathBuf| fs::read_to_string(path).expect("a file").trim_end().to_owned();
+        assert_eq!(read(Path::new(&fork.workdir).join("lib.rs")), "fn main() { fixed() }");
+        assert_eq!(read(Path::new(&second.path).join("a.txt")), "one");
+        assert_eq!(read(Path::new(&first.path).join("a.txt")), "not committed", "the session's own is untouched");
+
+        // Each goes with its own session: the fork's is removed, the session's stays.
+        drop(held);
+        assert_eq!(remove(&second, true), Ok(false), "with nothing of its own on it, its branch goes too");
+        assert!(!Path::new(&second.path).exists() && Path::new(&first.path).is_dir());
+        assert_eq!(state(&first).changes, 1);
+        drop(lease);
+        done(&root);
+    }
+
+    #[test]
     fn a_worktree_gets_the_ignored_files_its_repository_names() {
         let Some((repo, root)) = repository_with_a_commit("carry") else { return };
         fs::write(repo.join(".gitignore"), "target/\n.env\nsecrets/\n*.local\n").expect("write");

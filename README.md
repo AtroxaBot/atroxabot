@@ -194,7 +194,8 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
 
 - **Git**, for worktrees, the side panel's view of your repository, and skills from repositories outside
   GitHub.
-- **GitHub CLI** (`gh`), signed in, for the side panel to show the pull request a branch is on.
+- **GitHub CLI** (`gh`), signed in, for the side panel to show the pull request a branch is on, and for a
+  pull request's card in the conversation to show its title.
 - **Git for Windows**, on Windows: API agents run their commands in its Git Bash (never WSL's). Without it
   they use PowerShell.
 - A **Fish Audio** or **ElevenLabs** key, for voice calls (Settings, Voice).
@@ -241,6 +242,51 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
   changed files, a line lists them with their counts (a subagent's included); a click on one shows all
   the turn did to that file. This is read from the agent's own edits: what a command it ran changed is in
   the side panel's git view.
+- **Pull requests in the conversation.** When the agent opens, merges or closes a pull request, a card
+  says so where it happened: its title, *Opened*, *Opened as a draft*, *Merged* or *Closed* in the colour
+  the side panel uses for that state (merged is purple), and the repository with its number. A click
+  opens it on GitHub. It is read from the call itself, and only from one that succeeded: `gh pr create`,
+  `gh pr merge` and `gh pr close` in a command (also in a chain of commands, behind `cd`, or handed to a
+  shell as Codex does with `bash -lc`), and the GitHub MCP server's `create_pull_request` and
+  `merge_pull_request`. `gh pr merge --auto`, `--web` and a dry run show nothing, since nothing happened
+  yet; nor does a merge whose failure the rest of the command could have hidden (`gh pr merge 5 | tee
+  log`, `gh pr merge 5; true`), unless what it printed says it went through. A merge that named no pull
+  request takes the one the conversation opened, when it opened only one in that repository; what the
+  call did not say (the title of a pull request merged by its number) is asked from `gh pr view` once.
+  That is asked only for a command that ran in the session's folder, where a number means that pull
+  request, and for a page on GitHub itself (github.com, or a company's `*.ghe.com`): a command that went
+  to another folder or named another repository keeps the card the call made. Without `gh` the card
+  shows what the call said.
+- **Diagrams.** A ```` ```mermaid ```` block in a reply is drawn as a diagram, by the app's own renderer
+  in the theme's look: no browser, no web view, nothing downloaded. Thirteen kinds are read, in
+  Mermaid's own syntax, which every model writes: flowcharts (`flowchart`, `graph`: every shape, line
+  kind, subgraph, `classDef` and `style`), sequence diagrams, state diagrams, class diagrams,
+  entity-relationship diagrams, Gantt charts, timelines, user journeys, mind maps, pie charts (drawn as
+  rings), XY charts (bars and lines), quadrant charts and git graphs. Every agent is told so in one
+  line of its system prompt (some fifty tokens: the kinds, and to keep a diagram small), so asking
+  "draw it" is enough.
+  - Colour is the app's, and says something: the parts of a whole each have one (the slices of a ring,
+    the series of a chart, the branches of a git graph and of a mind map, the actors of a journey, the
+    sections of a timeline), a Gantt chart tells what is being worked on from what is planned, done or
+    critical, and each group of a flowchart, a class, a state or an entity diagram stands on a breath
+    of its own. Each theme has eight, chosen so that neighbours stay apart for eyes that do not tell
+    red from green; a ninth part is a grey, never a made-up colour, and what is coloured is always
+    named beside it. An agent writes no colours for this.
+  - The card says the kind, and *Copy* gives the diagram's text. A diagram wider than the conversation
+    is made smaller as far as it stays readable, then scrolls sideways.
+  - A click on it, or on the arrows in its corner, opens it large: the wheel zooms around the mouse,
+    dragging moves it, a double click or `0` fits it again, `+` and `-` zoom, Esc closes.
+  - A line the app does not understand is left out and the rest is drawn: the card says how many
+    lines were left out, and resting the mouse on that says which and why. Mermaid's own renderer
+    shows an error in place of the whole diagram.
+  - While the agent is still writing a diagram, it shows as the text it is; it is drawn once the block
+    is closed. A block that names a kind the app does not draw stays a code block.
+  - Colours a diagram asks for itself (`style`, `classDef`) are kept, and a sequence diagram's
+    `rect rgb(...)` is laid faintly behind its messages. Words on such a
+    fill take the colour asked for them, or light or dark, whichever is read best; a colour for words
+    alone is not taken, since on the theme's own ground it might not show. `click` lines do nothing: a
+    diagram starts nothing.
+  - A git graph shows the ids its text gives; a commit without one is a dot, not a made-up number.
 - **Find in a session** (Ctrl/Cmd+F). A bar at the top of the conversation finds what you type in
   everything the conversation shows, whatever its case: every place is washed, the one in hand more
   strongly, with how many there are. Enter or the down arrow goes to the next, Shift+Enter or the up arrow
@@ -253,6 +299,25 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
   right, and back to the caret as soon as you type or move it.
 - **Sidebar order.** A session stays where it is, however busy it gets: a new one starts on top, and you
   drag one up or down to put it where you want it. That order is remembered.
+- **Fork a session.** Under a reply, beside its copy button, the fork icon opens a session of its own that
+  holds the conversation up to that reply; beside a message of yours it opens one that ends just before
+  it, with the message back in the message box to be written again. The fork is a session of the same
+  agent, first in its list and marked with the fork icon, in the same folder, with the same provider,
+  model and effort; the session it came from stays as it is, and a line in the fork says where it came
+  from. What was used before the fork stays counted in that session: the fork's tokens and cost are its
+  own. What the agent knows there depends on its provider:
+  - A Claude account copies its own record of the conversation up to that point (Claude Code's
+    `--fork-session` with `--resume-session-at`), reasoning included, at the fork's first message.
+  - An API provider reads the same entries again, under the system prompt the session began with, so
+    what the provider cached of them serves both sessions.
+  - Codex, Antigravity and Grok Build are told what was said along with your first message, as an
+    account is that takes a session over: they know the conversation, not their own reasoning in it.
+  - A session in a worktree forks into a worktree of its own, made at the fork's first message from
+    what the first has **committed**: its uncommitted changes stay where they are.
+- **Where the model changed.** When a message goes with another model, effort or provider than the one
+  before it in the session, a line in the conversation says so (*Sonnet 5.5 · High from here*), so a long
+  session shows which part was thought with what. The first message says nothing; neither does a
+  session that goes on by itself after a usage limit.
 - **A folder per session.** Click the folder chip for the folders used lately, or to choose another. A new
   session starts in the folder the agent's last one worked in.
 - **Drafts.** A message typed and not sent stays with its session until the app quits, attached files
@@ -496,7 +561,10 @@ Each session has its own provider, model and effort.
   while you use another, and a limit reset on claude.ai shows. It asks only about limits on screen, and
   seldom: when the panel shows them while the window is in front and they were last asked about ten
   minutes ago or more, when you come back to the window, when the statistics open, and when you click the
-  refresh icon by them. Nothing is asked on a timer. A limit that turns out to have lifted lets the
+  refresh icon by them. Nothing is asked on a timer. A small mark on each bar stands where the time is:
+  how far its window (five hours, a week) has run. Usage left of the mark will last until the window
+  starts over, usage past it will not at this pace; rest the mouse on a bar for both in numbers. The
+  statistics show the same mark. A limit that turns out to have lifted lets the
   sessions waiting for it go on. Numbers ten minutes old or more say since when. Anthropic calls that
   request experimental: should Claude Code stop answering it as the app expects, the panel says *Not
   checked: Claude Code's /usage has changed* (its answer on the line's tooltip, and in the log), the
@@ -633,9 +701,10 @@ server-side compaction on its own API, by a request of the app's elsewhere.
     each part of its request and gives the conversation the rest of the tokens the provider counted. The
     session keeps the latest breakdown.
   - Each number opens into a card when the mouse rests on it, drawn in greys by size. *Context*: a
-    hundred cells, one per hundredth of the window, and each part with what it is made of (the memory
-    files by name, the tools by MCP server, the skills listed, the messages as tool calls, tool results,
-    replies and yours); what is held back for compacting is drawn hollow. *Tokens* and *From cache*: new
+    ring of the whole window with how full it is in its middle, what is in use and what room is left
+    beside it, and each part with what it is made of (the memory files by name, the tools by MCP
+    server, the skills listed, the messages as tool calls, tool results, replies and yours); what is
+    held back for compacting is drawn hollow, at the ring's end. *Tokens* and *From cache*: new
     input, what was written to and read from the cache, and the output. *Tool calls*: a ring by tool,
     with how many failed and how many were a subagent's. *Cost*: by model. The cards are worked out when
     they are looked at, not while the agent works.
@@ -654,7 +723,13 @@ server-side compaction on its own API, by a request of the app's elsewhere.
     which task or subagent was stopped with it, and that subagent's card says it was. What a subagent runs in the background is the subagent's: it shows in
     the subagent, not as lines in your conversation. Nothing of it outlives the app.
   - The git repository of the session's folder: the branch (a click switches it), how far it is from what
-    it tracks, and the changed files with their added and removed lines (a click opens the diff).
+    it tracks, and the changed files with their added and removed lines (a click opens the diff). What
+    was committed is no change any more, so under the changes (*Everything is committed*, once nothing
+    is left) the commits that wait to be pushed are listed, the newest first: each with the first line of
+    its message and the lines it added and removed, the newest five until *Show all* is clicked. Resting
+    the mouse on one shows its message in full, who wrote it, when, and how many files it changed; a click
+    opens all it changed as a diff. For a branch that tracks nothing these are the commits no remote has.
+    It works with any remote: GitHub, Azure DevOps, or your own server.
     Committing and pushing are the agent's: the panel only shows. It uses your installed `git` and reads
     the repository again when a turn ends and when you come back to the window. A branch on a GitHub pull
     request shows it in its icon (green while open, a draft's dashed, purple once merged, red once closed) and in a
@@ -683,7 +758,8 @@ server-side compaction on its own API, by a request of the app's elsewhere.
 
 ### Voice calls
 
-The phone in the top bar calls the agent. It listens until you pause, transcribes, answers, and speaks
+The phone in the top bar calls the agent; it is there once the voice provider that agent speaks through
+has a key. It listens until you pause, transcribes, answers, and speaks
 sentence by sentence; talk over it and it stops. Speech comes from **Fish Audio** or **ElevenLabs** (add
 one in Settings, Voice, and pick a voice per agent). A call is part of the session, so it can be read
 back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
@@ -702,6 +778,26 @@ back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
   to the tray: a click on the icon by the clock opens it again, and its menu opens it or quits; starting
   AtroxaBot again also brings the window back. On macOS the app hides as with Cmd+H, and its Dock icon
   brings it back. Linux has no tray here, so the window is minimised. Ctrl+Q quits (Cmd+Q on macOS).
+- **Notifications** (Settings, Notifications). While you look elsewhere, the system tells you when a reply
+  is finished, when an agent asks for approval or asks a question, when a turn fails, and when a usage
+  limit stops a session: each kind has its own switch. A notification names the agent and what happened,
+  with the session's title and a line of the conversation (the reply's last words, the command that
+  waits, the question); *Show what was said* off keeps both out, for a shared screen. *Show them* says
+  when: while you are in another app (the default), only while the window is hidden or minimised, or
+  always, which leaves out only the session on screen. *Leave out short turns* keeps quick answers
+  quiet; a turn you stopped yourself, and one that goes straight on with what you sent meanwhile, is
+  never told. *Play a sound* and *Send a test* are there too, and so is whether the taskbar button
+  flashes (the Dock icon bounces) for the same news.
+  - Windows shows them through the tray icon, so the icon is by the clock while one may still be
+    answered: a click on the notification opens the session it is about, and coming back to the window
+    takes both away.
+  - macOS shows them through `osascript`, so they appear as Script Editor's, and a click cannot lead
+    back to the session. Linux uses `notify-send` (libnotify), where a click does nothing either.
+- **Keeping the computer awake** (Settings, General, *Power*; off unless you turn it on). While an agent
+  works or a call runs, the computer does not go to sleep by itself; the screen may still turn off, and
+  you can still put it to sleep yourself. It ends with the last turn, and with the app however it
+  ends. Windows is asked directly (`SetThreadExecutionState`); macOS runs `caffeinate`, Linux
+  `gnome-session-inhibit` on GNOME and `systemd-inhibit` elsewhere.
 - **Hiding email addresses** (Settings, General, *Privacy*). For streaming or sharing your screen: no
   account's address shows anywhere in the app (the settings, the top bar's provider menu, the agent
   editor, the statistics); an account shows its plan only, "Signed in · Claude Max". Signing in still
@@ -720,7 +816,8 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | ↑ / ↓ in an empty message box | Earlier messages you sent |
 | Enter | Send (while the agent works: put in line for its next step) |
 | Ctrl+Enter | *Send now*: stop the step in progress and send what waits |
-| Esc | Stop the turn; close a menu, list, card or picture |
+| Esc | Stop the turn; close a menu, list, card, picture or diagram |
+| + / - / 0 on a diagram opened large | Zoom in / out / fit |
 | Tab | Take the suggested next message |
 | `@` / `/` | List the folder's files / the commands and skills |
 | Ctrl+V | Paste a picture or copied files |
@@ -1111,6 +1208,13 @@ the Visual C++ Redistributable.
 To look at the design without opening the app, draw every screen offscreen in every theme:
 `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`.
 
+To look at diagrams without opening the app, draw a folder of `.mmd` files as sheets in every theme
+(the crate's own are in `crates/diagram/samples`):
+`ATROXABOT_DIAGRAMS=<folder> ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot gallery -- --ignored --nocapture`.
+A new kind of diagram is a module in `crates/diagram/src` with a `parse` that `lib.rs` calls, and
+samples beside the others; what it costs to lay out is said by
+`cargo test --release -p atroxabot-diagram costs -- --ignored --nocapture`.
+
 To measure what a frame costs (the time to build it, what it allocates, how many times over it covers the
 window, what the GPU needs for it) in a short session, a day's and one of tens of megabytes:
 `cargo test --release -p atroxabot costs -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`). What a
@@ -1129,6 +1233,7 @@ save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn
 | `crates/grok` (`atroxabot-grok`) | Drives the installed Grok Build CLI through `grok agent stdio`, on `crates/acp`: finding `grok`, its command line, its account folders (`GROK_HOME`) and what `grok models` says. |
 | `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
 | `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers, `loaded.rs` which skills a conversation holds). No GUI. |
+| `crates/diagram` (`atroxabot-diagram`) | Diagrams from Mermaid's text, without a GUI and without dependencies: `lib.rs` finds the kind and hands the lines to its reader; one module per kind (`flowchart.rs`, `sequence.rs`, `state.rs`, `class.rs`, `entity.rs`, `gantt.rs`, `timeline.rs`, `journey.rs`, `mindmap.rs`, `pie.rs`, `xychart.rs`, `quadrant.rs`, `gitgraph.rs`) reads its syntax leniently and lays itself out into a `Scene` (`scene.rs`: boxes, convex shapes, lines, slices of a ring and words, painted by role, never by colour); `graph.rs` lays out boxes joined by lines in layers (cycles, groups, ports, routes); `look.rs` is the look they share, `note.rs` the notes that stand beside a state or a class, `rows.rs` the rows a timeline and a journey go on over; `text.rs` is what their syntaxes share. `samples/` holds a corpus of diagrams, which the tests read whole and cut off anywhere. |
 | `crates/voice` (`atroxabot-voice`) | Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
 | `crates/desktop` | The app (`atroxabot`): winit window, wgpu renderer, text engine, immediate-mode UI. |
 
@@ -1140,11 +1245,17 @@ session and an API session the same way.
 
 - `gpu.rs` + `shader.wgsl`: one instanced pipeline, one draw call per frame.
 - `text.rs`, `font.rs`, `raster.rs`: text. `markdown.rs` → `doc.rs`: laid-out Markdown.
+- `diagram.rs`: a diagram's `Scene` made ready for the painter once (`Picture`) and drawn in the
+  theme's greys and its eight colours for parts (`Palette::chart`), as lines with round ends and convex
+  shapes: two quad kinds of the one pipeline. Lines are never thinner than at the diagram's own size,
+  however small it is shown.
 - `paint.rs`, `ui.rs`: drawing and widgets. `tip.rs`: what shows when the mouse rests on something, a
-  line or a card with a figure (cells, a bar, a ring). `orb.rs`: the agents' faces.
+  line or a card with a figure (a bar or a ring). `orb.rs`: the agents' faces.
 - `logo.rs`: the app's own mark (three bodies in a line) and the platforms' marks, from the outlines in
   `assets/logos/`.
-- `tray.rs`: what closing the window does, and the Windows tray icon, through Win32 directly.
+- `tray.rs`: what closing the window does, and the Windows tray icon, through Win32 directly: it is
+  also what Windows shows a notification through. `notice.rs`: what a notification says and when one
+  is worth showing; `platform.rs` hands it to macOS and Linux, and keeps the computer awake.
 - `shell/`: the screen. `sidebar.rs`, `thread.rs`, `change.rs` (an edit call as the lines of a diff),
   `find.rs` (finding text in the conversation), `composer.rs`, `queue.rs`, `limits.rs` (what a session
   does when its account runs out), `plan.rs` (when an account is asked where its limits stand), `warm.rs`
@@ -1189,10 +1300,10 @@ Everything lives in `~/.atroxabot/`:
 
 | Path | Holds |
 |---|---|
-| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether email addresses are hidden, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out. |
+| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether email addresses are hidden, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work. |
 | `agents/<id>.json` | One file per agent. |
 | `memory/<id>/notes.md` | An agent's notes. |
-| `sessions/<id>.json` | A session: its folder (and worktree, if any), the provider, model and effort it keeps, for an API session the system prompt it began with, what its account's engine has counted for it by model, and what was said and done in its latest turn (its replies as they arrived and the pictures its tools showed), with a count of the entries before those. |
+| `sessions/<id>.json` | A session: its folder (and worktree, if any), the provider, model and effort it keeps, for an API session the system prompt it began with, what its account's engine has counted for it by model, whether it is a fork (and, until its first message, where Claude Code is to copy the conversation up to), the provider, model and effort its last message went with, and what was said and done in its latest turn (its replies as they arrived and the pictures its tools showed), with a count of the entries before those. |
 | `sessions/<id>.log` | The session's earlier entries, a line of JSON each, as many as its `.json` counts. A session with only one turn has none. |
 | `sessions/.index.json` | What the sidebar and an opening session need: titles, and each session's provider, model and effort. |
 | `usage.jsonl` | What every reply used (when, which agent and session, the provider its turn ran on with its name and mark then, the model, its tokens, cost and tool calls), a line each; where the requests of a turn were counted by model, a line for each model. The statistics are counted from it; it is started once from the saved sessions and only added to after that. |
@@ -1324,7 +1435,10 @@ Deliberate, for now.
   shows as a placeholder.
 - **Git**: the side panel shows the repository and switches branches; it does not commit, push, pull or
   create a branch (ask the agent). A diff's long lines scroll sideways (a sideways wheel, or Shift and the
-  wheel) by columns of one width, so a long line of wide characters drifts.
+  wheel) by columns of one width, so a long line of wide characters drifts. Of the commits that wait to
+  be pushed the newest 50 are read; more are only counted. A commit opens as one diff of all its files
+  (a merge against its first parent), cut after the first megabyte. The commits to pull are counted, not
+  listed.
 - **Statistics** count by UTC day, and a reply saved before replies were dated counts on the day its
   session was last changed. What a session used before the usage log existed is only counted if the
   session was still there when the log was started; for those replies the provider is only known for
@@ -1355,9 +1469,40 @@ Deliberate, for now.
   (so does an answer Codex asks for as a secret);
   the headers and variables of an MCP server are shown as typed.
 - **An agent's picture** is used from where it is on disk; move the file and the drawn face comes back.
-- **Notifications**: while the window is in the tray (or hidden on macOS) nothing says that an agent
-  finished or waits for an approval: there are no system notifications yet. Linux has no tray icon (that
-  needs a D-Bus client).
+- **Diagrams** are drawn from Mermaid's syntax, not by Mermaid: what a kind's reader does not know is
+  left out and said, and a layout differs from Mermaid's. Sankey, block, packet, C4, requirement,
+  architecture, kanban and ZenUML diagrams are not drawn and stay code blocks. Words in a diagram cannot
+  be selected and are not found by Ctrl+F (*Copy* gives the text); Markdown and icons inside labels show
+  as plain words; an upright axis name stands level, since words are not turned; front-matter
+  configuration and themes are not read, since a diagram wears the app's theme. A Gantt chart has no
+  compact mode and draws no lines between tasks that wait on each other; the newest flowchart shapes
+  and kinds of participant are drawn as the nearest shape there is, or a box; a git graph's main branch
+  is always `main`, whatever its configuration names it; a pie's slices go by size, not in the order
+  written. The values at a chart's bars are left out where a line would run through them. What is read is capped (256 KB, 4000 lines, 400
+  characters a label, some hundreds of nodes and lines by kind), and in a diagram far larger than one
+  reads, very long lines run straight and dashed lines are drawn whole, so that none of it can stall
+  the app. A session resumed after this version tells its agent about diagrams, which changes its
+  system prompt once.
+- **Notifications**: on macOS they are Script Editor's (they are sent through `osascript`), and neither
+  there nor on Linux does a click on one open its session; both are written and unit-tested, and have
+  not been run. Windows' are tested up to Windows taking them: how they look in the notification centre
+  of each Windows version is not. Linux has no tray icon (that needs a D-Bus client), so there the
+  window still minimises.
+- **Keeping the computer awake** is tested on Windows. On macOS and Linux it is written and has not been
+  run; a Linux desktop that is neither GNOME nor one that listens to systemd's idle inhibitors may go to
+  sleep all the same.
+- **Pull request cards** read `gh` and the GitHub MCP server only: a pull request made another way (a
+  `curl` to the API, another host's own tool) shows as the plain call it was. A card says what the
+  conversation did, not how the pull request stands now: that is the side panel's. A command is read as
+  text, not run: what a script or a shell function did inside is not seen, and a merge the command line
+  skipped (`false && gh pr merge 5; true`) is believed when nothing it printed says otherwise. On GitHub
+  Enterprise Server (a company's own host) a card shows what the call said and is not completed from `gh`.
+- **Forks** of a Codex, Antigravity or Grok Build session start from what was said, not from the
+  engine's own record: their reasoning is not carried over. So does a fork of a Claude session from a
+  message it sent under another account than it uses now, and a fork made inside the part a fork took
+  over from its session: Claude Code's record of those is another conversation's. A fork of a session in
+  a worktree works in that worktree's folder until its first message makes its own: remove that worktree
+  in between and the fork starts from the repository instead.
 - **Releases** are not code-signed: Windows warns when the installer is first run (*More info*, *Run
   anyway*), and macOS when the app is first opened. Only Windows has an installer. The app's own update is
   tested on Windows up to the swap (the checks, the download, putting it in place); on macOS and Linux it

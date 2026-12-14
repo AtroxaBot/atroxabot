@@ -241,6 +241,8 @@ pub mod icon {
 
     /// Arrow pointing up: send.
     pub const ARROW_UP: char = '\u{e04a}';
+    /// Arrow pointing up and out: opens a page in the browser.
+    pub const ARROW_OUT: char = '\u{e04d}';
     /// A brain: reasoning.
     pub const BRAIN: char = '\u{e3c6}';
     /// A tick.
@@ -259,6 +261,14 @@ pub mod icon {
     pub const TRASH: char = '\u{e18e}';
     /// Two sheets: copy.
     pub const COPY: char = '\u{e09e}';
+    /// Two arrows apart, corner to corner: open it large.
+    pub const ENLARGE: char = '\u{e113}';
+    /// A glass with a plus: larger.
+    pub const ZOOM_IN: char = '\u{e1b6}';
+    /// A glass with a minus: smaller.
+    pub const ZOOM_OUT: char = '\u{e1b7}';
+    /// Four corners: all of it, as large as fits.
+    pub const FIT: char = '\u{e257}';
     /// A globe: the web.
     pub const GLOBE: char = '\u{e0e8}';
     /// A plus: new.
@@ -327,6 +337,28 @@ pub mod icon {
     pub const CHART: char = '\u{e2a3}';
     /// A branch: git.
     pub const BRANCH: char = '\u{e0e2}';
+    /// A dot on a line: a commit.
+    pub const COMMIT: char = '\u{e0e3}';
+    /// A line that parts in two: fork a conversation.
+    pub const FORK: char = '\u{e28d}';
+    /// A bell: notifications.
+    pub const BELL: char = '\u{e059}';
+    /// A circled question mark: a question.
+    pub const QUESTION: char = '\u{e082}';
+    /// A gauge: a limit.
+    pub const GAUGE: char = '\u{e1bf}';
+    /// A loudspeaker: sound.
+    pub const VOLUME: char = '\u{e1ab}';
+    /// An hourglass: how long something takes.
+    pub const HOURGLASS: char = '\u{e296}';
+    /// A window: the app's own.
+    pub const APP_WINDOW: char = '\u{e426}';
+    /// A paper plane: send.
+    pub const SEND: char = '\u{e152}';
+    /// A cup of coffee: stay awake.
+    pub const COFFEE: char = '\u{e096}';
+    /// A screen: what is on it.
+    pub const MONITOR: char = '\u{e11d}';
     /// A pull request, open.
     pub const PULL: char = '\u{e0e5}';
     /// A pull request, a draft.
@@ -538,6 +570,11 @@ mod tests {
         let fonts = Fonts::load();
         let all = [
             icon::ARROW_UP,
+            icon::ARROW_OUT,
+            icon::ENLARGE,
+            icon::ZOOM_IN,
+            icon::ZOOM_OUT,
+            icon::FIT,
             icon::BRAIN,
             icon::CHECK,
             icon::CHEVRON_DOWN,
@@ -581,6 +618,17 @@ mod tests {
             icon::PANEL,
             icon::CHART,
             icon::BRANCH,
+            icon::COMMIT,
+            icon::FORK,
+            icon::BELL,
+            icon::QUESTION,
+            icon::GAUGE,
+            icon::VOLUME,
+            icon::HOURGLASS,
+            icon::APP_WINDOW,
+            icon::SEND,
+            icon::COFFEE,
+            icon::MONITOR,
             icon::PULL,
             icon::PULL_DRAFT,
             icon::PULL_CLOSED,

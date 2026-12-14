@@ -1,0 +1,33 @@
+classDiagram
+    namespace Api {
+        class Router {
+            +route(request) Handler
+        }
+        class Handler {
+            <<interface>>
+            +handle(request) Response
+        }
+        class AuthMiddleware
+    }
+    namespace Storage {
+        class Database {
+            +query(sql) Rows
+        }
+        class Migration {
+            +String version
+            +apply()
+        }
+    }
+    namespace Jobs {
+        class Scheduler
+        class Worker {
+            +run(job)
+        }
+    }
+    Router --> Handler
+    AuthMiddleware ..|> Handler
+    Handler ..> Database : queries
+    Scheduler "1" --> "*" Worker
+    Worker ..> Database
+    Database "1" *-- "*" Migration
+    note "Every request passes the middleware first"

@@ -121,6 +121,7 @@ pub(crate) fn parse_line(line: &str) -> Parsed {
             let mut message = take(&mut data, "message");
             Event::Assistant {
                 id: text(&message, "id"),
+                uuid: text(&data, "uuid"),
                 model: text(&message, "model"),
                 usage: usage(field(&message, "usage")),
                 blocks: blocks(take(&mut message, "content")),
@@ -975,11 +976,12 @@ mod tests {
             {"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}, 42],
             "usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":7,"cache_creation_input_tokens":11,
             "service_tier":"standard"}},"parent_tool_use_id":"toolu_0","session_id":"s","uuid":"u"}"#;
-        let Event::Assistant { id, blocks, model, parent_tool_use_id, usage, error } = event(&line.replace('\n', " "))
+        let Event::Assistant { id, uuid, blocks, model, parent_tool_use_id, usage, error } =
+            event(&line.replace('\n', " "))
         else {
             panic!("not assistant")
         };
-        assert_eq!((id.as_str(), model.as_str()), ("msg_1", "claude-opus-5-5"));
+        assert_eq!((id.as_str(), uuid.as_str(), model.as_str()), ("msg_1", "u", "claude-opus-5-5"));
         assert_eq!(parent_tool_use_id.as_deref(), Some("toolu_0"));
         assert_eq!(error, None);
         let expected = Usage {

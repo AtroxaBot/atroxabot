@@ -201,11 +201,22 @@ impl Shell {
                 } else {
                     session.title.as_str()
                 };
+                // A fork has the title of the session it came from: a mark tells the two apart.
+                let lead = if session.forked && !confirming { 17.0 } else { 0.0 };
                 let mut title = p.layout(title, theme::SMALL, None);
-                title.truncate(p.fonts, row.w - 12.0 - right);
+                title.truncate(p.fonts, row.w - 12.0 - right - lead);
                 let color =
                     if confirming { t.danger } else { mix(t.text_muted, t.text, if current { 1.0 } else { hover }) };
-                p.text(&title, row.x + 10.0, row.y + (row.h - title.height()) * 0.5, color);
+                if lead > 0.0 {
+                    icon::draw(
+                        p,
+                        icon::FORK,
+                        (row.x + 16.0, row.y + row.h * 0.5),
+                        12.0,
+                        mix(t.text_faint, color, 0.35),
+                    );
+                }
+                p.text(&title, row.x + 10.0 + lead, row.y + (row.h - title.height()) * 0.5, color);
                 if carried {
                     ui.cursor = CursorIcon::Grabbing;
                 } else if hovered {

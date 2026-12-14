@@ -325,6 +325,149 @@ pub fn alert(title: &str, message: &str) {
     }
 }
 
+/// Has the system show a notification: `title`, under it `about` (may be empty) and `text`, with
+/// a sound unless `silent`. Blocks until the helper that shows it is done, so call it on a worker
+/// thread. Windows shows its own through the tray icon (`tray::Tray::notify`).
+///
+/// macOS shows it as Script Editor's, whose it is: a click on it cannot lead back here.
+///
+/// # Errors
+/// The helper (`osascript`, or `notify-send` on Linux) is missing or refused.
+#[cfg(not(target_os = "windows"))]
+pub fn notify(title: &str, about: &str, text: &str, silent: bool) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        // The text goes in as arguments, never into the script itself.
+        let show = "display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)";
+        let show = if silent { show.to_owned() } else { format!("{show} sound name \"Glass\"") };
+        let mut command = Command::new("osascript");
+        command.args(["-e", "on run argv", "-e", &show, "-e", "end run", title, about, text]);
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        let body = if about.is_empty() { markup(text) } else { format!("{}\n{}", markup(about), markup(text)) };
+        let sound = if silent { "boolean:suppress-sound:true" } else { "string:sound-name:message-new-instant" };
+        let mut command = Command::new("notify-send");
+        // The icon and the desktop entry are those `packaging/linux` installs.
+        command.args(["--app-name=AtroxaBot", "--icon=atroxabot", "--hint=string:desktop-entry:atroxabot"]);
+        command.args(["--hint", sound, "--", title, &body]);
+        command
+    };
+    let status = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("the notification helper ended with {status}")))
+    }
+}
+
+/// `text` as a notification's body on Linux, where most desktops read it as markup: what would be
+/// a tag or an entity is written out, so that it shows as it was said.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code, reason = "only Linux's notifications are markup"))]
+fn markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Keeps the computer from going to sleep by itself, for as long as it is switched on: the
+/// screen may still go dark, and the user can still put the computer to sleep.
+///
+/// Windows is asked directly, on the thread that owns this (the request is the thread's, so
+/// [`Awake::set`] must always be called from the same one). macOS and Linux run the program
+/// they ship for it (`caffeinate`, `gnome-session-inhibit` or `systemd-inhibit`), which holds
+/// the request for as long as it runs and ends when the app does, however that happens.
+#[derive(Default)]
+pub struct Awake {
+    on: bool,
+    /// The helper that holds the request.
+    #[cfg(not(target_os = "windows"))]
+    holder: Option<std::process::Child>,
+}
+
+impl Awake {
+    /// Switches it `on` or off. Does nothing when it is so already.
+    pub fn set(&mut self, on: bool) {
+        if std::mem::replace(&mut self.on, on) == on {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        system_required(on);
+        #[cfg(not(target_os = "windows"))]
+        {
+            // Without its input the helper ends by itself (Linux), or it is stopped (macOS).
+            if let Some(mut holder) = self.holder.take() {
+                drop(holder.stdin.take());
+                if cfg!(target_os = "macos") {
+                    let _ = holder.kill();
+                }
+                std::thread::spawn(move || holder.wait());
+            }
+            if on {
+                self.holder = hold_awake()
+                    .inspect_err(|e| crate::log::error(format!("cannot keep the computer awake: {e}")))
+                    .ok();
+            }
+        }
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+/// `ES_SYSTEM_REQUIRED`: the system is in use, so it does not go to sleep by itself.
+#[cfg(target_os = "windows")]
+const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+
+/// Tells Windows whether this thread needs the system awake, until it is told otherwise.
+/// Returns the state the thread had before.
+#[cfg(target_os = "windows")]
+fn system_required(required: bool) -> u32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    /// The state lasts until it is set again.
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    // SAFETY: takes flags only; the state it sets is this thread's and ends with it.
+    unsafe { SetThreadExecutionState(if required { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) }
+}
+
+/// Starts the program that keeps the computer awake while it runs.
+#[cfg(not(target_os = "windows"))]
+fn hold_awake() -> io::Result<std::process::Child> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        // It watches the app, and ends when the app does.
+        let mut command = Command::new("caffeinate");
+        command.args(["-i", "-w", &std::process::id().to_string()]).stdin(Stdio::null());
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        // Both hold the request while `cat` runs, which is until its input closes: when this
+        // is switched off, or when the app is gone.
+        let why = "Agents are working";
+        let gnome =
+            std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.to_ascii_uppercase().contains("GNOME"));
+        let mut command = if gnome {
+            // GNOME decides about sleep itself and does not ask systemd who objects.
+            let mut command = Command::new("gnome-session-inhibit");
+            command.args(["--inhibit", "suspend", "--app-id", "atroxabot", "--reason", why, "cat"]);
+            command
+        } else {
+            let mut command = Command::new("systemd-inhibit");
+            command.args(["--what=idle", "--who=AtroxaBot", "--mode=block"]).arg(format!("--why={why}")).arg("cat");
+            command
+        };
+        command.stdin(Stdio::piped());
+        command
+    };
+    command.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
 /// `s` as NUL-terminated UTF-16 for Win32, without inner NULs.
 #[cfg(target_os = "windows")]
 fn wide(s: &str) -> Vec<u16> {
@@ -816,6 +959,45 @@ fn open_terminal(terminals: &[(&str, &[&str])], line: &str) -> io::Result<()> {
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod telling {
+    use super::*;
+
+    #[test]
+    fn what_was_said_is_never_markup() {
+        assert_eq!(
+            markup("a <b>bold</b> & <img src=x> claim"),
+            "a &lt;b&gt;bold&lt;/b&gt; &amp; &lt;img src=x&gt; claim"
+        );
+        assert_eq!(markup("&amp;"), "&amp;amp;");
+    }
+
+    #[test]
+    fn staying_awake_is_switched_once_and_ends_with_its_owner() {
+        let mut awake = Awake::default();
+        awake.set(false);
+        assert!(!awake.on);
+        awake.set(true);
+        awake.set(true);
+        assert!(awake.on);
+        // Windows says what the thread asked for before: the system, while it is on.
+        #[cfg(windows)]
+        {
+            assert_ne!(system_required(true) & ES_SYSTEM_REQUIRED, 0, "on, Windows is asked to stay awake");
+            awake.set(false);
+            assert_eq!(system_required(false) & ES_SYSTEM_REQUIRED, 0, "off, it is asked no longer");
+            awake.set(true);
+            drop(awake);
+            assert_eq!(system_required(false) & ES_SYSTEM_REQUIRED, 0, "dropped, neither");
+        }
+        #[cfg(not(windows))]
+        {
+            awake.set(false);
+            assert!(awake.holder.is_none(), "off, nothing holds the request");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,15 @@
+---
+title: How a request is answered
+---
+flowchart TD
+    A([Request]) --> B{Signed in?}
+    B -- no --> C[Show the sign-in page]
+    B -- yes --> D[Load the session]
+    D --> E{In the cache?}
+    E -- yes --> F[Answer from the cache]
+    E -- no --> G[(Database)]
+    G --> H[Render the page]
+    H --> I[Store in the cache]
+    I --> F
+    F --> J([Response])
+    C --> J

@@ -18,6 +18,7 @@ use crate::app::Action;
 use crate::editor::Editor;
 use crate::image::Lookup;
 use crate::logo::{Logo, Picture};
+use crate::notice::{self, When};
 use crate::paint::{Color, Painter, Rect, fade};
 use crate::theme;
 use crate::tray::CloseAction;
@@ -46,6 +47,10 @@ pub(super) enum Menu {
     WorktreeIdle,
     /// What happens when an account's usage limit stops a turn, in the settings.
     OutOfLimits,
+    /// When the system shows a notification, in the settings.
+    NotifyWhen,
+    /// Which turns are too short for a notification, in the settings.
+    NotifyLonger,
 }
 
 impl Menu {
@@ -779,6 +784,27 @@ impl Shell {
                 };
                 OutOfLimits::ALL.into_iter().map(choice).collect()
             }
+            Menu::NotifyWhen => {
+                let current = When::from_key(self.config.notifications.when.as_deref());
+                let choice = |when: When| Item {
+                    value: when.key().to_owned(),
+                    label: when.label().to_owned(),
+                    detail: when.detail().to_owned(),
+                    selected: when == current,
+                    ..Item::default()
+                };
+                When::ALL.into_iter().map(choice).collect()
+            }
+            Menu::NotifyLonger => {
+                let current = self.config.notifications.longer_than;
+                let choice = |&(seconds, label): &(u32, &str)| Item {
+                    value: seconds.to_string(),
+                    label: label.to_owned(),
+                    selected: seconds == current,
+                    ..Item::default()
+                };
+                notice::LENGTHS.iter().map(choice).collect()
+            }
         }
     }
 
@@ -845,6 +871,22 @@ impl Shell {
             Menu::OutOfLimits => {
                 if self.config.out_of_limits.as_deref() != Some(value) {
                     self.config.out_of_limits = Some(value.to_owned());
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::NotifyWhen => {
+                // The default leaves no trace in the file.
+                let chosen = Some(value).filter(|key| *key != When::Away.key()).map(str::to_owned);
+                if self.config.notifications.when != chosen {
+                    self.config.notifications.when = chosen;
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::NotifyLonger => {
+                if let Ok(seconds) = value.parse::<u32>()
+                    && self.config.notifications.longer_than != seconds
+                {
+                    self.config.notifications.longer_than = seconds;
                     actions.push(Action::SaveConfig);
                 }
             }
@@ -936,7 +978,7 @@ impl Shell {
             Menu::Folder => 400.0,
             Menu::Provider => 340.0,
             Menu::FormAutonomy => anchor.w.max(460.0),
-            Menu::Close | Menu::WorktreeIdle => anchor.w.max(360.0),
+            Menu::Close | Menu::WorktreeIdle | Menu::NotifyWhen => anchor.w.max(360.0),
             Menu::OutOfLimits => anchor.w.max(420.0),
             _ => anchor.w.max(260.0),
         };
@@ -944,11 +986,11 @@ impl Shell {
         let room = if menu.below() { view.bottom() - anchor.bottom() - 16.0 } else { anchor.y - view.y - 16.0 };
         let height = (content + search_h + foot_h + 12.0).min(440.0).min(room.max(120.0));
         // A list wider than a button at a page's right edge ends where the button does.
-        let start = if matches!(menu, Menu::Close | Menu::WorktreeIdle | Menu::OutOfLimits) {
-            anchor.right() - width
-        } else {
-            anchor.x
-        };
+        let at_the_right = matches!(
+            menu,
+            Menu::Close | Menu::WorktreeIdle | Menu::OutOfLimits | Menu::NotifyWhen | Menu::NotifyLonger
+        );
+        let start = if at_the_right { anchor.right() - width } else { anchor.x };
         let x = start.min(view.right() - width - 12.0).max(view.x + 12.0);
         let y = if menu.below() { anchor.bottom() + 6.0 } else { anchor.y - 8.0 - height };
         let rect = Rect::new(x, y, width, height);
@@ -1205,6 +1247,29 @@ mod tests {
         let left = Rect::new(60.0, 100.0, 280.0, 300.0);
         assert!(heading_to(from, left, (360.0, 200.0)));
         assert!(!heading_to(from, left, (420.0, 200.0)));
+    }
+
+    #[test]
+    fn the_notification_choices_are_kept_and_the_defaults_leave_no_trace() {
+        let mut shell = Shell::new(Config::default(), Vec::new(), Vec::new());
+        let mut actions = Vec::new();
+        assert!(shell.menu_items(Menu::NotifyWhen, "")[0].selected, "in another app, until chosen otherwise");
+        shell.choose(Menu::NotifyWhen, "always", &mut actions);
+        shell.choose(Menu::NotifyLonger, "30", &mut actions);
+        assert_eq!(shell.config.notifications.when.as_deref(), Some("always"));
+        assert_eq!(shell.config.notifications.longer_than, 30);
+        assert!(matches!(&actions[..], [Action::SaveConfig, Action::SaveConfig]));
+        assert!(shell.menu_items(Menu::NotifyLonger, "").iter().any(|item| item.selected && item.value == "30"));
+        // The same again saves nothing; what is not a number is not taken.
+        actions.clear();
+        shell.choose(Menu::NotifyWhen, "always", &mut actions);
+        shell.choose(Menu::NotifyLonger, "30", &mut actions);
+        shell.choose(Menu::NotifyLonger, "soon", &mut actions);
+        assert!(actions.is_empty());
+        // Back at the defaults, the settings are as if never touched.
+        shell.choose(Menu::NotifyWhen, "away", &mut actions);
+        shell.choose(Menu::NotifyLonger, "0", &mut actions);
+        assert!(shell.config.notifications.is_default());
     }
 
     #[test]

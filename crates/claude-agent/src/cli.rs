@@ -110,6 +110,17 @@ pub(crate) fn build_args(options: &Options) -> Result<Vec<OsString>, Error> {
             return Err(Error::InvalidOption(format!("resume value {resume:?} is unsafe on a Windows command line")));
         }
         add(&mut args, &[&format!("--resume={resume}")]);
+        // Both only mean something for a conversation that is resumed.
+        if options.fork_session {
+            add(&mut args, &["--fork-session"]);
+        }
+        if let Some(at) = options.resume_at.as_deref().filter(|at| !at.is_empty()) {
+            // The binary's own ids are UUIDs: anything else is not one of them.
+            if !at.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                return Err(Error::InvalidOption(format!("resume-at value {at:?} is not a message id")));
+            }
+            add(&mut args, &[&format!("--resume-session-at={at}")]);
+        }
     }
     for dir in &options.add_dirs {
         args.push("--add-dir".into());
@@ -173,6 +184,8 @@ mod tests {
             permission_mode: Some(PermissionMode::AcceptEdits),
             allowed_tools: vec!["Read".into(), "Bash(git *)".into()],
             resume: Some("abc-123".into()),
+            fork_session: true,
+            resume_at: Some("0b5e3a52-1c0e-4b7e-9a57-6f1f0e9f5c11".into()),
             max_turns: Some(3),
             add_dirs: vec![PathBuf::from("extra")],
             plugin_dirs: vec![PathBuf::from("library")],
@@ -208,6 +221,8 @@ mod tests {
             "--permission-mode",
             "acceptEdits",
             "--resume=abc-123",
+            "--fork-session",
+            "--resume-session-at=0b5e3a52-1c0e-4b7e-9a57-6f1f0e9f5c11",
             "--add-dir",
             "extra",
             "--plugin-dir",
@@ -248,6 +263,21 @@ mod tests {
             "stream-json",
         ];
         assert_eq!(args(&options), expected);
+    }
+
+    #[test]
+    fn a_fork_is_only_asked_of_a_conversation_that_is_resumed() {
+        let at = Some("0b5e3a52-1c0e-4b7e-9a57-6f1f0e9f5c11".to_owned());
+        let alone = Options { fork_session: true, resume_at: at.clone(), ..Options::default() };
+        assert_eq!(args(&alone), args(&Options::default()));
+        // What is no id of the binary's never reaches its command line.
+        for odd in ["--help", "x y", "a&calc", "../up"] {
+            let options = Options { resume: Some("abc".into()), resume_at: Some(odd.into()), ..Options::default() };
+            assert!(matches!(build_args(&options), Err(Error::InvalidOption(_))), "{odd}");
+        }
+        let whole = Options { resume: Some("abc".into()), fork_session: true, ..Options::default() };
+        assert!(args(&whole).contains(&"--fork-session".to_owned()));
+        assert!(!args(&whole).iter().any(|arg| arg.starts_with("--resume-session-at")));
     }
 
     #[test]

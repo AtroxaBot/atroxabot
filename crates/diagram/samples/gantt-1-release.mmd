@@ -1,0 +1,18 @@
+gantt
+    title Release 2.4
+    dateFormat YYYY-MM-DD
+    excludes weekends
+    section Design
+    Requirements review      :done, req, 2025-03-03, 4d
+    API contract             :done, api, after req, 3d
+    UX prototypes            :done, ux, 2025-03-05, 6d
+    section Build
+    Auth service             :crit, done, auth, after api, 5d
+    Billing endpoints        :active, bill, after auth, 6d
+    Web client               :active, web, after ux, 9d
+    Mobile client            :mob, after api, 10d
+    section Ship
+    Security audit           :crit, audit, after bill, 3d
+    Staging rollout          :stage, after audit web, 2d
+    Code freeze              :vert, freeze, 2025-03-28, 0d
+    Release                  :milestone, rel, after stage, 0d

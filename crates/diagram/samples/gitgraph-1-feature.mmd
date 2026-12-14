@@ -1,0 +1,14 @@
+gitGraph
+    commit id: "init"
+    commit id: "ci setup"
+    branch feature/login
+    checkout feature/login
+    commit id: "login form"
+    commit id: "session token"
+    checkout main
+    commit id: "fix typo"
+    checkout feature/login
+    commit id: "tests"
+    checkout main
+    merge feature/login id: "merge login" tag: "v0.2.0"
+    commit id: "docs"

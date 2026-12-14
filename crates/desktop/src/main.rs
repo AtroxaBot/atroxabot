@@ -11,6 +11,7 @@
 mod app;
 mod atlas;
 mod color;
+mod diagram;
 mod doc;
 mod editor;
 mod font;
@@ -21,6 +22,7 @@ mod image;
 mod log;
 mod logo;
 mod markdown;
+mod notice;
 mod orb;
 mod paint;
 mod platform;
@@ -86,7 +88,8 @@ impl ApplicationHandler<WorkerEvent> for Handler {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(app) = &self.app {
+        if let Some(app) = &mut self.app {
+            app.settle();
             event_loop.set_control_flow(app.control_flow());
         }
     }

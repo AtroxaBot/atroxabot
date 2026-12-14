@@ -155,6 +155,7 @@ version = "0.1.21"
 dependencies = [
  "arboard",
  "atroxabot-core",
+ "atroxabot-diagram",
  "atroxabot-voice",
  "bytemuck",
  "png",
@@ -218,6 +219,10 @@ dependencies = [
  "ureq",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "atroxabot-diagram"
+version = "0.1.21"
 
 [[package]]
 name = "atroxabot-grok"

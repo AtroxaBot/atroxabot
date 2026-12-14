@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use atroxabot_core::attach::media_type;
+use atroxabot_core::git::{PullRequest, PullState};
+use atroxabot_core::pull::{self, PullEvent};
 use atroxabot_core::skills::Loaded;
 use atroxabot_core::stats::{Calls, Ledger, Tally};
 use atroxabot_core::{AgentEvent, Ask, Block, Entry, Reply, Session, SessionSummary, Todo, TodoState, ToolUse, tools};
@@ -34,6 +36,15 @@ use crate::theme;
 use crate::tip::{self, Tip};
 use crate::ui::{Ui, icon, id};
 
+/// Where a fork takes a conversation up to: the entry whose fork button was clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// With the reply at this entry: the fork goes on from what the agent said there.
+    After(usize),
+    /// Before the user's message at this entry, which the fork has them write again.
+    Before(usize),
+}
+
 /// A file a run of replies changed: its path, the lines added to it and the lines removed from it.
 type FileCount = (String, u32, u32);
 /// The files a run of replies changed, after the weight of the calls they were gathered from.
@@ -50,6 +61,14 @@ struct Row {
     about: String,
     /// The lines it added to a file and removed from it, when it is one that changes a file.
     changed: Option<(u32, u32)>,
+}
+
+/// What a tool call did to a pull request, read once from the call rather than at every frame.
+struct PullCard {
+    /// The lengths of the call's input and answer it was read from.
+    of: (usize, usize),
+    /// What its card shows; `None` for a call that did nothing to one, as nearly all are.
+    event: Option<Rc<PullEvent>>,
 }
 
 /// A subagent's kind and what it was started for, read once from its call's input.
@@ -266,6 +285,19 @@ fn spinner(p: &mut Painter, ui: &Ui, at: (f32, f32), color: Color) {
     p.bordered(Rect::new(at.0 - 6.5, at.1 - 6.5, 13.0, 13.0), fade(color, 0.0), 6.5, 1.0, fade(color, 0.25));
 }
 
+/// A small icon button under or beside a message, `shown` (`0..=1`) of its faint ink until the
+/// mouse is on it. Returns whether it was clicked.
+fn quiet_button(p: &mut Painter, ui: &mut Ui, at: Rect, glyph: char, shown: f32) -> bool {
+    let t = p.theme;
+    let over = ui.hovered(at) && p.clip().contains(ui.mouse);
+    let ink = if over { t.text } else { fade(t.text_faint, shown) };
+    icon::draw(p, glyph, (at.x + at.w * 0.5, at.y + at.h * 0.5), 14.0, ink);
+    if over {
+        ui.cursor = CursorIcon::Pointer;
+    }
+    over && ui.clicked(at)
+}
+
 /// A line between messages saying `text`.
 fn divider(p: &mut Painter, text: &str, (x, y, width): (f32, f32, f32)) -> f32 {
     let t = p.theme;
@@ -404,6 +436,8 @@ pub(super) struct Thread {
     opening: u8,
     /// A picture of the conversation that was just clicked, for the shell to open whole.
     pub clicked_picture: Option<String>,
+    /// A diagram of the conversation that was just clicked, for the shell to open large: its text.
+    pub clicked_diagram: Option<String>,
     /// A link to a file that is not there was just clicked: what it named, for the shell to say.
     pub missing_file: Option<String>,
     /// The search of what the conversation shows, while its bar is open (`find.rs`).
@@ -419,6 +453,18 @@ pub(super) struct Thread {
     /// A file of such a list that was just clicked (the run's last reply,
     /// and the file), for the shell to show what the run did to it.
     pub clicked_change: Option<(usize, String)>,
+    /// The fork button of a message that was just clicked, for the shell to open the fork.
+    pub clicked_fork: Option<Cut>,
+    /// What each tool call that came into view did to a pull request ([`pull::event`]).
+    pulls: HashMap<(usize, usize), PullCard>,
+    /// Cards read this frame that miss something: once the frame is drawn, each takes what an
+    /// earlier call of the conversation said of its pull request ([`Thread::settle_pulls`]).
+    unsettled: Vec<(usize, usize)>,
+    /// What GitHub was asked about for a card ([`PullEvent::ask`]), each once, with what it
+    /// answered: a card that is read again (the entries moved) takes it from here.
+    asked_pulls: HashMap<String, Option<PullRequest>>,
+    /// What is to be asked of GitHub for a card, for the shell to ask.
+    pub wanted_pulls: Vec<String>,
     /// Whether the Claude process the last message went to guesses the
     /// next message: a process keeps that from its start, so another
     /// choice needs a new process. `None` before the first message.
@@ -501,11 +547,17 @@ impl Thread {
             behind: false,
             opening: 0,
             clicked_picture: None,
+            clicked_diagram: None,
             missing_file: None,
             find: None,
             find_first: false,
             touched: HashMap::new(),
             clicked_change: None,
+            clicked_fork: None,
+            pulls: HashMap::new(),
+            unsettled: Vec::new(),
+            asked_pulls: HashMap::new(),
+            wanted_pulls: Vec::new(),
             guessing: None,
             live: false,
             left: 0,
@@ -779,6 +831,8 @@ impl Thread {
         self.touch();
         self.cache.clear();
         self.rows.clear();
+        self.pulls.clear();
+        self.unsettled.clear();
         self.touched.clear();
         self.seen.clear();
         self.open.clear();
@@ -866,6 +920,77 @@ impl Thread {
             };
         }
         known
+    }
+
+    /// What the tool call `call` at `key` did to a pull request, if anything: read from the call
+    /// once it has answered, not at every frame.
+    fn pull(&mut self, key: (usize, usize), call: &ToolUse) -> Option<Rc<PullEvent>> {
+        let of = (call.input.len(), call.output.as_ref()?.len());
+        if let Some(known) = self.pulls.get(&key).filter(|known| known.of == of) {
+            return known.event.clone();
+        }
+        let event = pull::event(call, &self.session.folder()).map(Rc::new);
+        if event.as_ref().is_some_and(|event| event.wants()) {
+            self.unsettled.push(key);
+        }
+        self.pulls.insert(key, PullCard { of, event: event.clone() });
+        event
+    }
+
+    /// Fills the cards that were read this frame and miss a title or a page: from the call
+    /// before them in the conversation that was about the same pull request, or else by having
+    /// GitHub asked ([`Thread::wanted_pulls`]). Returns whether a card changed.
+    fn settle_pulls(&mut self) -> bool {
+        let mut changed = false;
+        for key in std::mem::take(&mut self.unsettled) {
+            let Some(mut event) = self.pulls.get(&key).and_then(|card| card.event.as_deref()).cloned() else {
+                continue;
+            };
+            // A subagent's calls are not the conversation's: only GitHub can say more of them.
+            if let Some(Entry::Reply(reply)) = self.session.entries.get(key.0) {
+                let before = self.session.entries[..key.0].iter().rev().flat_map(|entry| match entry {
+                    Entry::Reply(reply) => reply.blocks.iter().rev(),
+                    _ => [].iter().rev(),
+                });
+                event.follow(reply.blocks.iter().take(key.1).rev().chain(before), &self.session.folder());
+            }
+            if let Some(named) = event.ask().map(str::to_owned) {
+                match self.asked_pulls.get(&named) {
+                    Some(Some(found)) => event.learn(found),
+                    Some(None) => {}
+                    None => {
+                        self.asked_pulls.insert(named.clone(), None);
+                        self.wanted_pulls.push(named);
+                    }
+                }
+            }
+            if let Some(card) = self.pulls.get_mut(&key).filter(|card| card.event.as_deref() != Some(&event)) {
+                card.event = Some(Rc::new(event));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// GitHub answered about the pull request a card names by `named`: the cards that miss
+    /// something of it take it.
+    pub fn pull_found(&mut self, named: &str, found: &PullRequest) {
+        // Only what this conversation asked for: another session of the folder asked for its own.
+        let Some(answer) = self.asked_pulls.get_mut(named) else { return };
+        *answer = Some(found.clone());
+        for card in self.pulls.values_mut() {
+            if let Some(event) = card.event.as_mut().filter(|event| event.ask() == Some(named)) {
+                Rc::make_mut(event).learn(found);
+            }
+        }
+    }
+
+    /// The cards of the tool calls that were drawn, in the order of the conversation.
+    #[cfg(test)]
+    pub fn pull_cards(&self) -> Vec<PullEvent> {
+        let mut cards: Vec<_> = self.pulls.iter().filter_map(|(key, card)| Some((*key, card.event.clone()?))).collect();
+        cards.sort_by_key(|(key, _)| *key);
+        cards.into_iter().map(|(_, event)| (*event).clone()).collect()
     }
 
     /// The kind of the subagent `call` started and what it was started for.
@@ -1051,6 +1176,9 @@ impl Thread {
             self.draw_main(p, ui, area, &entries, agent, actions);
         }
         self.session.entries = entries;
+        if !self.unsettled.is_empty() && self.settle_pulls() {
+            ui.animating = true;
+        }
         self.order.truncate(self.drawn);
         ui.blocker = under;
         if self.find.as_mut().is_some_and(|find| find.draw(p, ui, area)) {
@@ -1486,6 +1614,19 @@ impl Thread {
         if let Some(cached) = self.cache.get_mut(&key) {
             cached.doc.draw(p, ui, origin, t.text, false, None);
         }
+        // Beside a message of the conversation itself, while the mouse is on its row: fork before it.
+        let view = p.clip();
+        if key.0 & SUB_KEYS == 0 && bubble.bottom() > view.y && bubble.y < view.bottom() && view.w > 0.0 {
+            let row = Rect::new(x, bubble.y, width, bubble.h);
+            let near = ui.anim(id(("prompt-row", key.0)), f32::from(u8::from(ui.hovered(row))));
+            let fork = Rect::new(bubble.x - 30.0, bubble.y + ((bubble.h.min(40.0) - 24.0) * 0.5).round(), 24.0, 24.0);
+            if near > 0.01 {
+                if quiet_button(p, ui, fork, icon::FORK, near) {
+                    self.clicked_fork = Some(Cut::Before(key.0));
+                }
+                ui.tip(id(("fork-before", key.0)), fork, || Tip::text("Fork here and write it again"));
+            }
+        }
         bubble.bottom() + 22.0
     }
 
@@ -1534,7 +1675,7 @@ impl Thread {
             y = self.draw_touched(p, ui, (index, files), (x, y, width));
         }
         if !live {
-            y = Self::draw_footer(p, ui, (index, reply), (x, y, width), actions);
+            y = self.draw_footer(p, ui, (index, reply), (x, y, width), actions);
         }
         y + 10.0
     }
@@ -1677,6 +1818,9 @@ impl Thread {
                         if let Some(picture) = event.open_picture {
                             self.clicked_picture = Some(picture);
                         }
+                        if event.open_diagram.is_some() {
+                            self.clicked_diagram = event.open_diagram;
+                        }
                     }
                     y += height + 14.0;
                 }
@@ -1684,7 +1828,13 @@ impl Thread {
                 Block::Tool(call) if is_agent(call) => {
                     y = self.draw_agent(p, ui, (key, call, live), (x, y, width), agent.1);
                 }
-                Block::Tool(call) => y = self.draw_tool(p, ui, (key, call, live), (x, y, width), agent.1),
+                Block::Tool(call) => {
+                    y = self.draw_tool(p, ui, (key, call, live), (x, y, width), agent.1);
+                    // What it did to a pull request shows as a card of its own.
+                    if let Some(event) = self.pull(key, call) {
+                        y = Self::draw_pull(p, ui, (key, &event), (x, y, width), actions);
+                    }
+                }
             }
         }
         if live && blocks.last().is_some_and(|block| matches!(block, Block::Tool(call) if call.output.is_some())) {
@@ -1755,9 +1905,79 @@ impl Thread {
         card.bottom() + 11.0
     }
 
-    /// Under a finished reply: its model and tokens, and a copy button, both
-    /// faint until the mouse comes near.
+    /// What a tool call did to a pull request, as a card under the call's
+    /// row: its title, where it is and how the call left it, in the colour
+    /// of that (green opened, purple merged, red closed). A click opens its
+    /// page in the browser.
+    fn draw_pull(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (key, event): ((usize, usize), &PullEvent),
+        (x, y, width): (f32, f32, f32),
+        actions: &mut Vec<Action>,
+    ) -> f32 {
+        let t = p.theme;
+        let card = Rect::new(x - 8.0, y + 2.0, width + 16.0, 52.0);
+        // Out of sight, a card is its height and nothing more.
+        let view = p.clip();
+        if card.bottom() < view.y || card.y > view.bottom() || view.w <= 0.0 {
+            return card.bottom() + 12.0;
+        }
+        let (glyph, ink) = super::panel::pull_mark(&t, event.state);
+        let linked = !event.url.is_empty();
+        let hovered = linked && ui.hovered(card) && view.contains(ui.mouse);
+        let hover = ui.anim(id(("pull-card", key)), f32::from(u8::from(hovered)));
+        let fill = mix(mix(fade(t.surface, 0.55), t.hover, hover), ink, 0.045);
+        p.bordered(card, fill, theme::RADIUS, 1.0, mix(mix(t.border, t.border_strong, hover), ink, 0.28));
+        let badge = Rect::new(card.x + 11.0, card.y + 11.0, 30.0, 30.0);
+        p.rect(badge, fade(ink, 0.13), 8.0);
+        icon::draw(p, glyph, (badge.x + 15.0, badge.y + 15.0), 15.0, ink);
+        let left = badge.right() + 12.0;
+        let room = (card.right() - left - if linked { 44.0 } else { 14.0 }).max(0.0);
+        let title = match (event.title.as_str(), event.number) {
+            ("", 0) => "Pull request".to_owned(),
+            ("", number) => format!("Pull request #{number}"),
+            (title, _) => title.to_owned(),
+        };
+        let mut title = p.layout(&title, theme::LABEL, None);
+        title.truncate(p.fonts, room);
+        p.text(&title, left, card.y + 9.0, t.text);
+        let state = match event.state {
+            PullState::Open => "Opened",
+            PullState::Draft => "Opened as a draft",
+            PullState::Merged => "Merged",
+            PullState::Closed => "Closed",
+        };
+        let state_w = p.label(state, theme::TINY, left, card.y + 30.0, mix(ink, t.text_muted, 0.25));
+        // Where it is: its repository and number, as far as the call said.
+        let mut place = event.repo.clone();
+        if event.number > 0 && !event.title.is_empty() {
+            let _ = write!(place, "{}#{}", if place.is_empty() { "" } else { " " }, event.number);
+        }
+        if !place.is_empty() {
+            let mut place = p.layout(&format!("·  {place}"), theme::TINY, None);
+            place.truncate(p.fonts, (room - state_w - 8.0).max(0.0));
+            p.text(&place, left + state_w + 8.0, card.y + 30.0, t.text_faint);
+        }
+        if linked {
+            let out = (card.right() - 21.0, card.y + 26.0);
+            icon::draw(p, icon::ARROW_OUT, out, 14.0, mix(t.text_faint, t.text, hover));
+            ui.tip(id(("pull-page", key)), card, || Tip::text(event.url.clone()));
+        }
+        if hovered {
+            ui.cursor = CursorIcon::Pointer;
+            if ui.clicked(card) {
+                actions.push(Action::OpenLink(event.url.clone()));
+            }
+        }
+        card.bottom() + 12.0
+    }
+
+    /// Under a finished reply: a copy button, a button that forks the
+    /// conversation there, and its model and tokens, all faint until the
+    /// mouse comes near.
     fn draw_footer(
+        &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (index, reply): (usize, &Reply),
@@ -1776,21 +1996,15 @@ impl Thread {
         }
         let near = ui.anim(id(("reply-footer", index)), f32::from(u8::from(ui.hovered(row))));
         let copy = Rect::new(x - 5.0, y - 3.0, 24.0, 24.0);
-        let over = ui.hovered(copy) && view.contains(ui.mouse);
-        icon::draw(
-            p,
-            icon::COPY,
-            (copy.x + 12.0, copy.y + 12.0),
-            14.0,
-            fade(if over { t.text } else { t.text_faint }, 0.35 + 0.65 * near),
-        );
-        if over {
-            ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(copy) {
-                // What it said is put together when it is asked for, not at every frame.
-                actions.push(Action::Copy(reply.blocks.iter().filter_map(words).collect::<Vec<_>>().join("\n\n")));
-            }
+        if quiet_button(p, ui, copy, icon::COPY, 0.35 + 0.65 * near) {
+            // What it said is put together when it is asked for, not at every frame.
+            actions.push(Action::Copy(reply.blocks.iter().filter_map(words).collect::<Vec<_>>().join("\n\n")));
         }
+        let fork = Rect::new(copy.right(), copy.y, 24.0, 24.0);
+        if quiet_button(p, ui, fork, icon::FORK, 0.35 + 0.65 * near) {
+            self.clicked_fork = Some(Cut::After(index));
+        }
+        ui.tip(id(("fork-after", index)), fork, || Tip::text("Fork from here"));
         // What every request made for it used: for a whole turn, each of its steps.
         let used = reply.used();
         let tokens = used.input_tokens.saturating_add(used.output_tokens);
@@ -1807,7 +2021,7 @@ impl Thread {
             if reply.cost > 0.0 {
                 let _ = write!(caption, " · ${:.3}", reply.cost);
             }
-            p.label(&caption, theme::TINY, x + 28.0, y + 2.0, fade(t.text_faint, near));
+            p.label(&caption, theme::TINY, fork.right() + 6.0, y + 2.0, fade(t.text_faint, near));
         }
         y + 24.0
     }
@@ -1850,8 +2064,12 @@ impl Thread {
             p.rect(Rect::new(x + 6.0, y, 2.0, height), t.border_strong, 1.0);
             self.mark_found(p, key, (x + 22.0, y));
             let doc = self.markdown(p, key, text, width - 22.0, INK_MUTED);
-            if let Some(picture) = doc.draw(p, ui, (x + 22.0, y), t.text_muted, true, None).open_picture {
-                self.clicked_picture = Some(picture);
+            let event = doc.draw(p, ui, (x + 22.0, y), t.text_muted, true, None);
+            if event.open_picture.is_some() {
+                self.clicked_picture = event.open_picture;
+            }
+            if event.open_diagram.is_some() {
+                self.clicked_diagram = event.open_diagram;
             }
             y += height + 12.0;
         }

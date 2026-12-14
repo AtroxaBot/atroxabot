@@ -37,6 +37,7 @@ mod openai;
 mod pattern;
 pub mod picture;
 pub mod process;
+pub mod pull;
 mod responses;
 mod session;
 pub mod skills;
@@ -68,7 +69,7 @@ pub use codex::{
     CODEX_INSTALL, CodexAgent, codex_info, codex_install, codex_limits, codex_login, codex_mcp_config, codex_update,
     find_codex,
 };
-pub use config::{Config, Connection, ConnectionKind, McpServer, VoiceSettings, lock_instance};
+pub use config::{Config, Connection, ConnectionKind, McpServer, Notifications, VoiceSettings, lock_instance};
 pub use engine::{AgentEvent, ApiEngine, Ask, Control, DISMISSED, FollowUp, Inbox, LimitWindow, Limits, Verdict};
 pub use error::{Error, Result};
 pub use grok::{GROK_INSTALL, connect_grok, find_grok, grok_install, grok_update};
@@ -77,7 +78,7 @@ pub use responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,
 };
 pub use session::{
-    Block, ContextPart, Entry, Kept, Reply, SearchHit, Session, SessionStore, SessionSummary, Spending, Spent, Todo,
-    TodoState, ToolUse, new_id, unix_now,
+    Block, Choice, ContextPart, Entry, Fork, Kept, Reply, SearchHit, Session, SessionStore, SessionSummary, Spending,
+    Spent, Todo, TodoState, ToolUse, new_id, unix_now,
 };
 pub use worktree::Worktree;

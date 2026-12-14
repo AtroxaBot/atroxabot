@@ -141,7 +141,9 @@ const HOW_YOU_WORK: &str = "\n\n# How you work\n\n\
     - The user reads your replies as rendered Markdown in a desktop app. Lead with the result and keep it short; \
     say plainly what you did, what you did not check and what failed. To show the user a picture on disk, put it \
     in the reply as a Markdown image, `![what it shows](path)`, with its path from your folder or in full; to point \
-    the user to a file or folder, link it, `[name](path)`, and a click opens it.\n\
+    the user to a file or folder, link it, `[name](path)`, and a click opens it. A ```mermaid block is drawn as a \
+    diagram (flowchart, sequence, state, class, ER, gantt, timeline, journey, mindmap, pie, XY chart, quadrant, \
+    git graph): use a small one where a picture says more than words, and leave its colours to the app.\n\
     - Act rather than describe: read the files and run the commands you need instead of guessing, and keep going \
     until the task is done or you need something only the user can give you.\n\
     - Read a file before you change it, change no more than the task needs, follow the conventions the project \
@@ -485,6 +487,17 @@ mod tests {
         for note in [CALL_STARTED, CALL_ENDED, FOLLOW_UP, INTERRUPTING] {
             assert!(!note.contains("  "), "{note}");
         }
+    }
+
+    #[test]
+    fn what_an_agent_is_told_of_diagrams_stays_short() {
+        // Every session of every agent pays for this line: it names the kinds and says when to
+        // draw, and nothing of how, which the agents know.
+        let told = HOW_YOU_WORK.split_once("A ```mermaid").and_then(|(_, rest)| rest.split_once(".\n"));
+        let line = told.map(|(line, _)| line).unwrap_or_default();
+        assert!(line.contains("git graph"), "the line on diagrams is there");
+        assert!(line.len() <= 230, "{} letters", line.len());
+        assert!(!HOW_YOU_WORK.contains("  "), "no gap where its lines are joined");
     }
 
     #[test]

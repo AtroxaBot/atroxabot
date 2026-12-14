@@ -91,6 +91,8 @@ const KIND_GLYPH: f32 = 1.0;
 const KIND_IMAGE: f32 = 2.0;
 const KIND_GRADIENT: f32 = 3.0;
 const KIND_ARC: f32 = 4.0;
+const KIND_LINE: f32 = 5.0;
+const KIND_SLICE: f32 = 6.0;
 
 /// Records draw calls for one frame.
 pub struct Painter<'a> {
@@ -286,6 +288,39 @@ impl<'a> Painter<'a> {
         // The second colour's place carries the angles: a sector has one colour.
         let angles = [start * turn, sweep.min(1.0) * turn, 0.0, 0.0];
         self.push(rect, color, angles, [thickness, gap.max(0.0), 0.0, KIND_ARC], [0.0; 4]);
+    }
+
+    /// A straight line from `a` to `b`, `width` wide, with round ends: one of no length is a dot.
+    /// Lines that meet at a point join round, so a bent line is its stretches drawn one by one.
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32, color: Color) {
+        let half = width.max(0.0) * 0.5;
+        let (left, top) = (a.0.min(b.0) - half, a.1.min(b.1) - half);
+        let rect = Rect::new(left, top, a.0.max(b.0) + half - left, a.1.max(b.1) + half - top);
+        // The second colour's place carries the two ends: a line has one colour.
+        self.push(rect, color, [a.0, a.1, b.0, b.1], [half, 0.0, 0.0, KIND_LINE], [0.0; 4]);
+    }
+
+    /// A filled shape through `points`, which must bulge outward everywhere (a triangle, a
+    /// diamond, a circle cut into corners): a slice from each of its edges to its middle. The
+    /// slices overlap a hair where they meet, so `color` must be opaque: mix it with what it lies
+    /// on rather than fade it.
+    pub fn convex(&mut self, points: &[(f32, f32)], color: Color) {
+        if points.len() < 3 {
+            return;
+        }
+        let count = points.len() as f32;
+        let middle = points.iter().fold((0.0, 0.0), |sum, point| (sum.0 + point.0 / count, sum.1 + point.1 / count));
+        for (index, a) in points.iter().enumerate() {
+            let b = points[(index + 1) % points.len()];
+            // A slice of no area has no side its middle is on.
+            if ((b.0 - a.0) * (middle.1 - a.1) - (b.1 - a.1) * (middle.0 - a.0)).abs() < 0.01 {
+                continue;
+            }
+            let (left, top) = (a.0.min(b.0).min(middle.0), a.1.min(b.1).min(middle.1));
+            let (right, bottom) = (a.0.max(b.0).max(middle.0), a.1.max(b.1).max(middle.1));
+            let rect = Rect::new(left, top, right - left, bottom - top);
+            self.push(rect, color, [a.0, a.1, b.0, b.1], [middle.0, middle.1, 0.0, KIND_SLICE], [0.0; 4]);
+        }
     }
 
     /// Soft shadow or glow: `rect` blurred by `blur` logical pixels.

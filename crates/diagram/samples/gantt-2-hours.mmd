@@ -1,0 +1,15 @@
+gantt
+    title Production deploy, Saturday night
+    dateFormat HH:mm
+    axisFormat %H:%M
+    section Prepare
+    Announce maintenance   :done, a1, 21:00, 15m
+    Snapshot databases     :done, a2, after a1, 40m
+    section Migrate
+    Drain traffic          :crit, b1, after a2, 20m
+    Run migrations         :crit, active, b2, after b1, 1h
+    Deploy services        :b3, after b2, 45m
+    section Verify
+    Smoke tests            :c1, after b3, 30m
+    Reopen traffic         :milestone, c2, after c1, 0m
+    Watch error rates      :c3, after c1, 1h

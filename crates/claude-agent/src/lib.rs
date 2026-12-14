@@ -52,6 +52,13 @@ pub struct Options {
     pub allowed_tools: Vec<String>,
     /// Session id (or name) to resume (`--resume`).
     pub resume: Option<String>,
+    /// Resume into a conversation of its own (`--fork-session`): the binary copies the one of
+    /// [`Options::resume`] under a new id, which its [`Init`] says, and leaves that one as it is. Nothing
+    /// without a conversation to resume.
+    pub fork_session: bool,
+    /// Resume only up to and including the message with this `uuid` (`--resume-session-at`), as an
+    /// [`Event::Assistant`] said it. Nothing without a conversation to resume.
+    pub resume_at: Option<String>,
     /// Maximum agentic turns per user message (`--max-turns`).
     pub max_turns: Option<u32>,
     /// Extra directories tools may access (`--add-dir`).
@@ -348,6 +355,9 @@ pub enum Event {
     Assistant {
         /// The message's id: the same for every piece of one message. Empty when the binary says none.
         id: String,
+        /// This piece's own id in the binary's record of the conversation: what
+        /// [`Options::resume_at`] takes to resume up to here. Empty when the binary says none.
+        uuid: String,
         /// The message's content.
         blocks: Vec<Block>,
         /// The model that wrote it.

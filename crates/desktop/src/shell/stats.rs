@@ -205,7 +205,7 @@ impl StatsView {
         let mut tip = None;
         let mut y = body.y + 8.0 - offset;
         y = cards(p, data, self.range, (x, y, w));
-        y = limits(p, shell, (x, y, w));
+        y = limits(p, ui, shell, (x, y, w));
         let (below, metric) = grid(p, ui, data, self.metric, (x, y, w), hot, &mut tip);
         y = bars(p, ui, data, (self.metric, self.range), (x, below, w), hot, &mut tip);
         y = composition(p, &data.summary.total, (x, y, w));
@@ -288,7 +288,7 @@ fn cards(p: &mut Painter, data: &Data, range: Range, (x, y, w): (f32, f32, f32))
 /// a turn, or when the statistics opened and asked it: `plan.rs`), an
 /// account a column. Returns where the next section starts (`y` itself
 /// when none are known).
-fn limits(p: &mut Painter, shell: &Shell, (x, y, w): (f32, f32, f32)) -> f32 {
+fn limits(p: &mut Painter, ui: &mut Ui, shell: &Shell, (x, y, w): (f32, f32, f32)) -> f32 {
     let t = p.theme;
     let accounts: Vec<_> = shell
         .config
@@ -326,7 +326,7 @@ fn limits(p: &mut Painter, shell: &Shell, (x, y, w): (f32, f32, f32)) -> f32 {
             let mut about = p.layout(&format!("{email}{seen}").replace("now ago", "just now"), theme::TINY, None);
             about.truncate(p.fonts, width);
             p.text(&about, left, top + 22.0, t.text_faint);
-            bottom = bottom.max(limit_bars(p, known, (left, top + 46.0, width)));
+            bottom = bottom.max(limit_bars(p, ui, known, (left, top + 46.0, width)));
         }
         top = bottom + 10.0;
     }

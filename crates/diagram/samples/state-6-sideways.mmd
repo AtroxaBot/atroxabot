@@ -1,0 +1,10 @@
+stateDiagram-v2
+    direction LR
+    [*] --> Draft
+    Draft --> Review : submit
+    Review --> Draft : changes requested
+    Review --> Approved : approve
+    Approved --> Merged : merge
+    Merged --> [*]
+    note right of Review : two approvals needed
+    note left of Draft : only the author sees it

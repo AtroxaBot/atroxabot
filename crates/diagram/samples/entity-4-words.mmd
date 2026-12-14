@@ -1,0 +1,26 @@
+erDiagram
+    direction LR
+    subgraph fleet [The fleet]
+        c[Car] {
+            string *registration
+            string make
+            string? model "Unknown for imports"
+        }
+        d["Named driver"]
+    end
+    p[Person] only one to zero or more c : owns
+    c many(0) optionally to 0+ d : "is driven by"
+    p one or zero to 1+ l[Licence] : holds
+    l }|..|| AUTHORITY : "issued by"
+    p {
+        string first_name
+        string last_name
+        date born
+    }
+    l {
+        string number PK
+        date expires "After this it must be renewed"
+    }
+    classDef official fill:#1e3a8a,color:#ffffff
+    AUTHORITY:::official
+    style l stroke:#2563eb

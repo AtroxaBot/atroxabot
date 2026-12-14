@@ -1,0 +1,18 @@
+gitGraph LR:
+    commit id: "a1" msg: "Start the API"
+    commit id: "a2" type: HIGHLIGHT tag: "beta"
+    branch "payments" order: 2
+    commit id: "p1"
+    commit id: "p2" type: REVERSE
+    branch audit order: 1
+    switch audit
+    commit id: "x1"
+    checkout payments
+    commit id: "p3"
+    checkout main
+    cherry-pick id: "p1" tag: "picked"
+    commit id: "a3"
+    merge payments id: "m1" tag: "v2.0" tag: "stable"
+    checkout audit
+    merge main type: HIGHLIGHT
+    commit id: "x2"

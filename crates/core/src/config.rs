@@ -369,9 +369,74 @@ pub struct Config {
     /// Three days when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_idle: Option<String>,
+    /// When the system is to say that an agent is done or needs the user.
+    #[serde(skip_serializing_if = "Notifications::is_default")]
+    pub notifications: Notifications,
+    /// Whether the computer is kept from going to sleep while an agent works. It is not unless this is set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_awake: bool,
     /// Settings a newer version wrote, kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// When the app has the system say, while the user looks elsewhere, that an
+/// agent is done or needs them. Everything is on unless it is turned off
+/// here, so that a file without it means the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    /// No notification of the system is shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// When one is shown: `away` (the app's window is not in front), `hidden`
+    /// (it is hidden or minimised) or `always`; `away` if unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// The kinds of news nothing is said of: `finished`, `approval`,
+    /// `question`, `failed` or `limit`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quiet: Vec<String>,
+    /// The shortest turn, in seconds, whose end is worth saying; 0 for any.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub longer_than: u32,
+    /// What was said or asked is left out: a notification names only who, and what kind of news.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_text: bool,
+    /// A notification makes no sound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
+    /// The app's button in the taskbar (its Dock icon) does not ask for attention.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_flash: bool,
+}
+
+impl Notifications {
+    /// Whether nothing was changed from the defaults: such settings are left out of the file.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether news of the kind `kind` is said at all.
+    #[must_use]
+    pub fn says(&self, kind: &str) -> bool {
+        !self.quiet.iter().any(|quiet| quiet == kind)
+    }
+
+    /// Has news of the kind `kind` said or not from now on.
+    pub fn say(&mut self, kind: &str, said: bool) {
+        self.quiet.retain(|quiet| quiet != kind);
+        if !said {
+            self.quiet.push(kind.to_owned());
+        }
+    }
+}
+
+/// Whether a number is 0: such a field is left out of the file.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
+fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 impl Config {
@@ -590,6 +655,27 @@ mod tests {
         let server = McpServer { vars: "TOKEN = s3cret\n\n=x\nplain\nA=b=c".into(), ..McpServer::default() };
         assert_eq!(server.pairs(), [("TOKEN".to_owned(), "s3cret".to_owned()), ("A".to_owned(), "b=c".to_owned())]);
         assert!(!format!("{server:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn notifications_are_on_until_turned_off_and_leave_no_trace_while_they_are() {
+        let mut config = Config::default();
+        let written = serde_json::to_string(&config).unwrap();
+        assert!(!written.contains("notifications") && !written.contains("keep_awake"), "{written}");
+        assert!(!config.notifications.off && config.notifications.says("finished") && !config.keep_awake);
+        // One kind of news turned off, and on again.
+        config.notifications.say("finished", false);
+        config.notifications.say("finished", false);
+        assert_eq!(config.notifications.quiet, ["finished"]);
+        assert!(!config.notifications.says("finished") && config.notifications.says("approval"));
+        (config.notifications.longer_than, config.notifications.silent, config.keep_awake) = (30, true, true);
+        let read: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!((&read.notifications, read.keep_awake), (&config.notifications, true));
+        config.notifications.say("finished", true);
+        assert!(config.notifications.says("finished") && config.notifications.quiet.is_empty());
+        // A file from before them, or with nonsense in them, still loads.
+        let odd: Config = serde_json::from_str(r#"{"notifications":{"when":"sometimes","quiet":["x"]}}"#).unwrap();
+        assert!(odd.notifications.says("finished") && !odd.notifications.off);
     }
 
     #[test]

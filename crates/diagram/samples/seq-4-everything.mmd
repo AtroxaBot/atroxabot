@@ -1,0 +1,42 @@
+sequenceDiagram
+    title Deploying a release
+    autonumber
+    box rgb(120, 160, 220) Developer side
+        actor Dev as Developer
+        participant CLI
+    end
+    box Build farm
+        participant CI
+        participant Runner
+    end
+    participant Registry
+    participant Prod as Production
+
+    Dev->>CLI: deploy v2.4.0
+    activate CLI
+    Note left of CLI: Reads the<br/>deploy config
+    CLI->>+CI: Start the pipeline
+    create participant Worker as Build worker
+    CI->>Worker: Spawn a worker
+    Worker->>Worker: Compile and test
+    Worker-->>CI: Artifacts ready
+    destroy Worker
+    CI-xWorker: Tear down
+    CI->>+Runner: Push the image
+    Runner->>+Runner: Sign the image
+    Runner->>-Runner: Verify the signature
+    Runner->>Registry: Upload v2.4.0
+    Runner-->>-CI: Image pushed
+    Note right of Registry: Kept for 90 days
+    Note over CI: Pipeline green
+    CI-)Prod: Roll out 10% of traffic
+    Prod<<-->>CI: Health checks
+    Prod->>Registry: Pull v2.4.0
+    CI--)CLI: Rollout complete
+    CI-->>-CLI: Done in 4m 12s, every check green and the notes published to the changelog
+    deactivate CLI
+    CLI--)Dev: Released
+    Dev->CLI: Plain line
+    CLI-->Dev: Dashed line
+    Dev<<->>Prod: Both ways
+    Note over Dev,Prod: Every arrow kind, once

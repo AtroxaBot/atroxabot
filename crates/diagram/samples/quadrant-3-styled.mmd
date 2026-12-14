@@ -1,0 +1,15 @@
+quadrantChart
+    title Services by risk and traffic
+    x-axis Low traffic --> High traffic
+    y-axis Low risk --> High risk
+    quadrant-1 Watch closely
+    quadrant-2 Harden
+    quadrant-3 Leave be
+    quadrant-4 Scale out
+    Payments:::critical: [0.82, 0.91]
+    Auth:::critical: [0.9, 0.78] radius: 9
+    Search: [0.74, 0.35]
+    Reports: [0.25, 0.62] color: #f59e0b
+    Mailer: [0.18, 0.22] radius: 4
+    Images: [0.66, 0.18] stroke-color: #2563eb, stroke-width: 2px
+    classDef critical color: #dc2626, radius: 7

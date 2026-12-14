@@ -1,0 +1,12 @@
+flowchart LR
+    push([git push]) --> lint[Lint] & unit[Unit tests] & build[Build]
+    lint --> gate{All green?}
+    unit --> gate
+    build --> image[(Image registry)]
+    image --> gate
+    gate -- yes --> staging[Deploy to staging]
+    gate -- no --> notify>Tell the author]
+    staging --> smoke[Smoke tests] --> approve{Approved?}
+    approve -- yes --> prod[Deploy to production]
+    approve -- no --> rollback[Roll back]
+    rollback -.-> notify
