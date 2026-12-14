@@ -1023,6 +1023,16 @@ fn snapshots() {
         let mut drawn_large = shell();
         drawn_large.modal = Some(Modal::Diagram(Box::new(super::chart::Chart::new(DIAGRAM.to_owned()))));
         // A fork of the session, from its last reply: a line says where it came from, and the sidebar marks it.
+        // A task sent to the background ended: what it was is a whole command, on a line of the conversation.
+        let noted = || {
+            let mut noted = shell();
+            if let Some(thread) = noted.thread_mut() {
+                let ended = "A background task finished: gh run watch 49304225991 --interval 30 --exit-status > \
+                             /tmp/parser/ci_watch.txt 2>&1; echo \"exit=$?\" >> /tmp/parser/ci_watch.txt";
+                thread.session.entries.push(atroxabot_core::Entry::Note { text: ended.into() });
+            }
+            noted
+        };
         let forked = || {
             let mut forked = shell();
             let last = forked.thread().map_or(0, |thread| thread.session.entries.len().saturating_sub(1));
@@ -1138,6 +1148,7 @@ fn snapshots() {
             ("diagram-left-out", drawing(&format!("{DIAGRAM}\n    this line says nothing"))),
             ("diagram-open", drawn_large),
             ("forked", forked()),
+            ("note-long", noted()),
         ];
         // Tooltips: the mouse rests on a row of the side panel (which starts at x 1112).
         let hovered = vec![
@@ -1151,6 +1162,8 @@ fn snapshots() {
             ("tip-commit", committed(), (1200.0, COMMIT_ROW)),
             ("stop-subagent", stoppable(), (1200.0, STOP_ROWS.0)),
             ("stop-background", stoppable(), (1200.0, STOP_ROWS.1)),
+            // On the words of a note that was cut: all it says.
+            ("tip-note", noted(), (846.0, 747.0)),
         ];
         let screens = screens.into_iter().map(|(name, shell)| (name, shell, (-1.0, -1.0))).chain(hovered);
         for (name, mut shell, mouse) in screens {

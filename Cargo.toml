@@ -21,11 +21,11 @@ atroxabot-mcp = { path = "crates/mcp" }
 atroxabot-diagram = { path = "crates/diagram" }
 atroxabot-voice = { path = "crates/voice" }
 # `rc`: a session's replies are shared by reference (`Arc<Reply>`) and written and read through it.
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = "1.0.154"
-ureq = { version = "3.5.1", default-features = false, features = ["rustls"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.157"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 winit = "0.30.13"
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 bytemuck = "1.25.2"
 arboard = { version = "3.7.0", default-features = false }
@@ -33,7 +33,7 @@ arboard = { version = "3.7.0", default-features = false }
 # the risk; these three are fuzzed and pure Rust. zune-jpeg's features are SIMD only.
 png = "0.18.1"
 zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "x86", "neon"] }
-image-webp = "0.2.4"
+image-webp = "0.2.5"
 # why: skills come from GitHub as .tar.gz; inflating gzip by hand is not worth the risk on
 # downloaded input. Already built for `png`, so it adds nothing new to the tree.
 flate2 = "1.1.11"
@@ -41,8 +41,10 @@ flate2 = "1.1.11"
 # and ALSA are three large unsafe FFI surfaces we cannot reasonably write by hand.
 cpal = "0.18.2"
 # why: an update is believed by its Ed25519 signature and its SHA-256, and cryptography is not
-# written by hand. Already built for `ureq`'s TLS, so it adds nothing new to the tree.
-ring = "0.17.14"
+# written by hand. Already built for `ureq`'s TLS (where it agrees on a key with X25519 and
+# ML-KEM-768 together), so it adds nothing new to the tree. `prebuilt-nasm`: Windows builds it
+# without NASM installed.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
