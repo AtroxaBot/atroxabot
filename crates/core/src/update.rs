@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use ring::{digest, signature};
+use aws_lc_rs::{digest, signature};
 use serde_json::Value;
 
 /// The argument the app is started with after it updated itself: the copy
@@ -624,7 +624,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader};
     use std::sync::Mutex;
 
-    use ring::signature::KeyPair as _;
+    use aws_lc_rs::signature::KeyPair as _;
 
     use super::*;
 
