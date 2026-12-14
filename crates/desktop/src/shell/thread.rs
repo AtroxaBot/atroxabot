@@ -1823,8 +1823,9 @@ impl Thread {
             let hovered = ui.hovered(chip) && p.clip().contains(ui.mouse);
             let hover = ui.anim(id(("touched", index, path)), f32::from(u8::from(hovered)));
             p.rect(chip, fade(t.hover, hover), theme::RADIUS_SM);
-            p.text(&name, chip.x + 8.0, chip.y + (chip.h - name.height()) * 0.5, mix(t.text_muted, t.text, hover));
-            super::panel::counts(p, (*added, *removed), chip.right() - 8.0, chip.y + 6.0);
+            let top = chip.y + (chip.h - name.height()) * 0.5;
+            p.text(&name, chip.x + 8.0, top, mix(t.text_muted, t.text, hover));
+            super::panel::counts(p, (*added, *removed), chip.right() - 8.0, (&name, top));
             ui.tip(id(("touched-path", index, path)), chip, || Tip::text(path.clone()));
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
@@ -2181,21 +2182,24 @@ impl Thread {
             (known.icon, known.changed, p.layout(&known.about, Style::mono(12.5), None))
         };
         icon::draw(p, glyph, (x + 7.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
-        let name_w = p.label(&call.name, theme::LABEL, x + 22.0, y + 2.0, mix(t.text_muted, t.text, hover));
+        // The row's words are of two fonts and three sizes: all stand on the line of the tool's name.
+        let name = p.layout(&call.name, theme::LABEL, None);
+        let name_w = name.width();
+        p.text(&name, x + 22.0, y + 2.0, mix(t.text_muted, t.text, hover));
         // What it added and removed, before the mark of how it went: one that failed changed nothing.
         let counted = changed.filter(|_| !call.is_error).map_or(0.0, |lines| {
             let right = x + width - 24.0;
-            right - super::panel::counts(p, lines, right, y + 5.0) + 8.0
+            right - super::panel::counts(p, lines, right, (&name, y + 2.0)) + 8.0
         });
         // One the user said no to never ran: it says so, where a failure would show its warning.
         let refused = call.denied.then(|| p.layout("Not run", theme::TINY, None));
         let refused_w = refused.as_ref().map_or(0.0, |note| note.width() + 10.0);
         about.truncate(p.fonts, (width - name_w - 76.0 - counted - refused_w).max(0.0));
-        p.text(&about, x + 22.0 + name_w + 10.0, y + 3.0, t.text_faint);
+        p.text(&about, x + 22.0 + name_w + 10.0, about.top_beside(&name, y + 2.0), t.text_faint);
         // How it went, at the row's right.
         let state = (x + width - 8.0, mid);
         if let Some(note) = &refused {
-            p.text(note, state.0 - 12.0 - note.width(), mid - note.height() * 0.5, t.text_faint);
+            p.text(note, state.0 - 12.0 - note.width(), note.top_beside(&name, y + 2.0), t.text_faint);
         }
         match (&call.output, call.is_error) {
             _ if call.denied => icon::draw(p, icon::X, state, 13.0, t.text_faint),
