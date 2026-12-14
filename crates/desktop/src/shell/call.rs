@@ -35,12 +35,13 @@ pub(super) struct CallView {
 
 /// The voice provider a call with an agent goes through (the agent's own, or the one in the
 /// settings), and its key if one was added: without one there is no calling that agent.
-fn speaks_through(settings: &VoiceSettings, agent: &AgentVoice) -> (Provider, Option<String>) {
+/// The key is lent, not copied: the top bar asks this every frame.
+fn speaks_through<'a>(settings: &'a VoiceSettings, agent: &AgentVoice) -> (Provider, Option<&'a str>) {
     let chosen = if agent.provider.is_empty() { settings.provider.as_str() } else { agent.provider.as_str() };
     let provider = Provider::from_key(chosen).unwrap_or_default();
     let key = match provider {
-        Provider::Fish => settings.fish_key.clone(),
-        Provider::ElevenLabs => settings.elevenlabs_key.clone(),
+        Provider::Fish => settings.fish_key.as_deref(),
+        Provider::ElevenLabs => settings.elevenlabs_key.as_deref(),
     };
     (provider, key)
 }
@@ -62,7 +63,7 @@ impl Shell {
         };
         let config = VoiceConfig {
             provider,
-            api_key,
+            api_key: api_key.to_owned(),
             voice_id: agent.voice.voice_id.clone(),
             language: voice.language.clone(),
             speed: agent.voice.speed,
@@ -251,11 +252,11 @@ mod tests {
         let none = VoiceSettings::default();
         assert_eq!(speaks_through(&none, &own("")).1, None, "no key, no call");
         let fish = VoiceSettings { provider: "fish".into(), fish_key: Some("f".into()), ..VoiceSettings::default() };
-        assert_eq!(speaks_through(&fish, &own("")), (Provider::Fish, Some("f".to_owned())));
+        assert_eq!(speaks_through(&fish, &own("")), (Provider::Fish, Some("f")));
         // An agent that names the other provider needs that one's key, not the settings'.
         assert_eq!(speaks_through(&fish, &own("elevenlabs")), (Provider::ElevenLabs, None));
         let both = VoiceSettings { elevenlabs_key: Some("e".into()), ..fish };
-        assert_eq!(speaks_through(&both, &own("elevenlabs")), (Provider::ElevenLabs, Some("e".to_owned())));
+        assert_eq!(speaks_through(&both, &own("elevenlabs")), (Provider::ElevenLabs, Some("e")));
     }
 
     #[test]

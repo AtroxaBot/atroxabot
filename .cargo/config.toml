@@ -2,3 +2,9 @@
 # Visual C++ Redistributable, which a fresh Windows does not have, and there it does not even start.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# why: a dependency is never held back by the Rust version `Cargo.toml` names. Cargo would otherwise
+# keep an older version of it without saying so; this way `cargo update` takes the newest, and a
+# toolchain too old for it is told to update when it builds.
+[resolver]
+incompatible-rust-versions = "allow"
