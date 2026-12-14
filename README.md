@@ -1226,6 +1226,10 @@ the Visual C++ Redistributable.
 To look at the design without opening the app, draw every screen offscreen in every theme:
 `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`.
 
+The snapshots draw offscreen and never touch a window's surface. After a change of wgpu or winit, say on
+Windows that the app still opens: `cargo test -p atroxabot a_window_that_is_never_shown -- --ignored` makes
+a window that is never shown, draws to it, resizes it and draws again.
+
 To look at diagrams without opening the app, draw a folder of `.mmd` files as sheets in every theme
 (the crate's own are in `crates/diagram/samples`):
 `ATROXABOT_DIAGRAMS=<folder> ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot gallery -- --ignored --nocapture`.
