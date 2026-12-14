@@ -25,7 +25,7 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 winit = "0.30.13"
-wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 bytemuck = "1.25.2"
 arboard = { version = "3.7.0", default-features = false }
