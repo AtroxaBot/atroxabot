@@ -24,7 +24,7 @@ use super::widgets::{Scroll, dropdown_frame, field_label, modal};
 use super::{Modal, Shell, ago, compact, money, ran_on, until};
 use crate::app::Action;
 use crate::paint::{Color, Painter, Rect, fade, mix};
-use crate::text::Style;
+use crate::text::{Style, TextLayout};
 use crate::theme::{self, Palette};
 use crate::tip::{Figure, Mark, Row, Tip};
 use crate::ui::{Ui, icon, icon_button, id};
@@ -387,15 +387,21 @@ fn change_ink(t: &Palette, change: Change) -> Color {
     }
 }
 
-/// "+12" and "−3" ending at `right`, in the diff's colours. Returns where they start.
-pub(super) fn counts(p: &mut Painter, (added, removed): (u32, u32), right: f32, y: f32) -> f32 {
+/// "+12" and "−3" ending at `right`, in the diff's colours, standing on the line of `beside`,
+/// which is drawn with its top at `y`. Returns where they start.
+pub(super) fn counts(
+    p: &mut Painter,
+    (added, removed): (u32, u32),
+    right: f32,
+    (beside, y): (&TextLayout, f32),
+) -> f32 {
     let t = p.theme;
     let mut x = right;
     for (count, sign, ink) in [(removed, '−', t.danger), (added, '+', t.positive)] {
         if count > 0 {
             let text = p.layout(&format!("{sign}{count}"), theme::TINY, None);
             x -= text.width();
-            p.text(&text, x, y, ink);
+            p.text(&text, x, text.top_beside(beside, y), ink);
             x -= 6.0;
         }
     }
@@ -453,12 +459,14 @@ impl DiffView {
                 (letter, file.path.as_str(), (file.added, file.removed))
             }
             Shown::Commit(commit) => {
-                let name = p.label(commit.short(), MONO, card.x + 24.0, card.y + 20.0, t.text_faint);
-                (name + 2.0, subject(commit), (commit.added, commit.removed))
+                let name = p.layout(commit.short(), MONO, None);
+                let level = p.layout("0", theme::HEADING, None);
+                p.text(&name, card.x + 24.0, name.top_beside(&level, card.y + 19.0), t.text_faint);
+                (name.width() + 2.0, subject(commit), (commit.added, commit.removed))
             }
         };
-        let left = counts(p, changed, card.right() - 58.0, card.y + 23.0);
         let mut path = p.layout(title, theme::HEADING, None);
+        let left = counts(p, changed, card.right() - 58.0, (&path, card.y + 19.0));
         path.truncate(p.fonts, left - card.x - 50.0 - letter);
         p.text(&path, card.x + 34.0 + letter, card.y + 19.0, t.text);
         p.rect(Rect::new(card.x + 1.0, card.y + 56.0, card.w - 2.0, 1.0), t.border, 0.0);
@@ -1145,9 +1153,10 @@ impl Shell {
 
         let changes =
             if status.files.is_empty() { "CHANGES".to_owned() } else { format!("CHANGES  {}", status.files.len()) };
-        p.label(&changes, theme::CAPTION, x, y, t.text_muted);
+        let changes = p.layout(&changes, theme::CAPTION, None);
+        p.text(&changes, x, y, t.text_muted);
         let total = status.files.iter().fold((0, 0), |sum, file| (sum.0 + file.added, sum.1 + file.removed));
-        counts(p, total, x + w, y);
+        counts(p, total, x + w, (&changes, y));
         y += 24.0;
 
         // The files, scrolling with the rest of the panel: only those in sight are drawn.
@@ -1170,16 +1179,17 @@ impl Shell {
             p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
             let mid = row.y + row.h * 0.5;
             p.label(file.change.letter(), theme::CAPTION, row.x + 9.0, mid - 8.0, change_ink(&t, file.change));
-            let left = counts(p, (file.added, file.removed), row.right() - 8.0, mid - 7.0);
-            // Its name, then faintly where it is.
+            // Its name, then faintly where it is: all of the row stands on the name's line.
             let (folder, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
-            let room = left - row.x - 34.0;
             let mut name = p.layout(name, theme::SMALL, None);
+            let top = mid - name.height() * 0.5;
+            let left = counts(p, (file.added, file.removed), row.right() - 8.0, (&name, top));
+            let room = left - row.x - 34.0;
             name.truncate(p.fonts, room);
-            p.text(&name, row.x + 26.0, mid - name.height() * 0.5, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
+            p.text(&name, row.x + 26.0, top, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
             let mut folder = p.layout(folder, theme::TINY, None);
             folder.truncate(p.fonts, room - name.width() - 8.0);
-            p.text(&folder, row.x + 34.0 + name.width(), mid - folder.height() * 0.5 + 0.5, t.text_faint);
+            p.text(&folder, row.x + 34.0 + name.width(), folder.top_beside(&name, top), t.text_faint);
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
@@ -1211,13 +1221,14 @@ impl Shell {
         let t = p.theme;
         let commits = &status.unpushed;
         let waiting = (status.ahead as usize).max(commits.len());
-        p.label(&format!("TO PUSH  {waiting}"), theme::CAPTION, x, y, t.text_muted);
+        let to_push = p.layout(&format!("TO PUSH  {waiting}"), theme::CAPTION, None);
+        p.text(&to_push, x, y, t.text_muted);
         // What they come to, while every one of them was read.
         if commits.len() == waiting {
             let sum = |sum: (u32, u32), commit: &Commit| {
                 (sum.0.saturating_add(commit.added), sum.1.saturating_add(commit.removed))
             };
-            counts(p, commits.iter().fold((0, 0), sum), x + w, y);
+            counts(p, commits.iter().fold((0, 0), sum), x + w, (&to_push, y));
         }
         y += 24.0;
         let listed = if self.git.all_unpushed { commits.len() } else { COMMITS_SHOWN.min(commits.len()) };
@@ -1234,10 +1245,11 @@ impl Shell {
             p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
             let mid = row.y + row.h * 0.5;
             icon::draw(p, icon::COMMIT, (row.x + 14.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
-            let left = counts(p, (commit.added, commit.removed), row.right() - 8.0, mid - 7.0);
             let mut said = p.layout(subject(commit), theme::SMALL, None);
+            let top = mid - said.height() * 0.5;
+            let left = counts(p, (commit.added, commit.removed), row.right() - 8.0, (&said, top));
             said.truncate(p.fonts, left - row.x - 34.0);
-            p.text(&said, row.x + 26.0, mid - said.height() * 0.5, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
+            p.text(&said, row.x + 26.0, top, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
             ui.tip(id(("commit-tip", &commit.hash)), row, || commit_tip(commit, now));
             if hovered {
                 ui.cursor = CursorIcon::Pointer;

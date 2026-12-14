@@ -336,6 +336,13 @@ impl TextLayout {
         self.baseline / self.scale
     }
 
+    /// The top at which this layout stands on the baseline of `other`, drawn with its top at
+    /// `y`: how words of two sizes or two fonts share a line.
+    #[must_use]
+    pub fn top_beside(&self, other: &Self, y: f32) -> f32 {
+        y + other.baseline() - self.baseline()
+    }
+
     /// Number of visual lines (at least one).
     #[must_use]
     pub fn line_count(&self) -> usize {
@@ -735,6 +742,30 @@ mod tests {
 
     fn layout(text: &str, width: Option<f32>) -> TextLayout {
         TextLayout::new(&Fonts::load(), text, Style::regular(16.0), width, 1.0)
+    }
+
+    #[test]
+    fn words_of_two_fonts_stand_on_one_line() {
+        let fonts = Fonts::load();
+        let mut atlas = GlyphAtlas::default();
+        // Where the feet of an `H` are, drawn with its line's top at `y`.
+        let mut feet = |line: &TextLayout, y: f32| {
+            let mut foot = f32::MIN;
+            assert!(line.place(&fonts, &mut atlas, (0.0, y), (Align::Left, 0.0), [0.0, 0.0, 500.0, 500.0], |g| {
+                foot = foot.max(g.rect[1] + g.rect[3]);
+            }));
+            foot
+        };
+        let name = TextLayout::new(&fonts, "H", crate::theme::LABEL, None, 1.0);
+        let stands = feet(&name, 20.0);
+        let mut moved = 0;
+        for style in [Style::mono(12.5), crate::theme::TINY, crate::theme::TITLE] {
+            let beside = TextLayout::new(&fonts, "H", style, None, 1.0);
+            let top = beside.top_beside(&name, 20.0);
+            assert!((feet(&beside, top) - stands).abs() < 0.01, "{style:?}: {} and {stands}", feet(&beside, top));
+            moved += u8::from((top - 20.0).abs() >= 1.0);
+        }
+        assert!(moved > 0, "tops alone would not line them up");
     }
 
     #[test]
