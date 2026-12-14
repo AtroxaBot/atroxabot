@@ -131,7 +131,7 @@ use crate::worktree::Worktree;
 const INDEX_FILE: &str = ".index.json";
 /// The index's format: one written in another is made again from the
 /// session files, so every summary holds what this version keeps in it.
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 3;
 
 /// One conversation with an agent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -221,6 +221,11 @@ pub struct Session {
     /// [`Session::workdir`] is a folder in it once it is made. See [`crate::worktree`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// The folder of the project a fork began in, where its own folder does not say it: one forked
+    /// from a session in a worktree stands in that session's worktree until its own is made, and
+    /// its agent's notes are the repository's all the while ([`Session::project`]). Empty otherwise.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub project: String,
     /// Set on a session forked from another ([`Session::fork_at`]) whose account's engine has yet to
     /// copy that one's conversation: until it has, [`Session::remote`] is still the other session's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -682,6 +687,8 @@ impl Session {
             title: self.title.clone(),
             named: self.named,
             workdir,
+            // Until its own worktree is made its folder is this one's worktree: its project is this one's.
+            project: if apart { self.project() } else { String::new() },
             worktree: self.worktree.as_ref().map(|_| Worktree::default()),
             remote: if native { self.remote.clone() } else { String::new() },
             account: if native { self.account.clone() } else { String::new() },
@@ -777,6 +784,18 @@ impl Session {
         }
     }
 
+    /// The folder of its project, which its agent's notes are of ([`crate::notes`]): the folder the
+    /// user chose ([`Session::origin`]), and for a fork that still stands in the worktree of the
+    /// session it came from, that session's. Empty for none.
+    #[must_use]
+    pub fn project(&self) -> String {
+        if self.worktree.as_ref().is_some_and(Worktree::made) || self.project.is_empty() {
+            self.origin()
+        } else {
+            self.project.clone()
+        }
+    }
+
     /// What an agent is told, after where it works, when that is a
     /// worktree; empty otherwise. The same for the whole session.
     #[must_use]
@@ -795,12 +814,13 @@ impl Session {
 
     /// The agent's own prompt for an account engine
     /// that starts or resumes this session: its instructions as they are
-    /// now, where it works, and its notes as the session first saw them.
+    /// now, where it works, and its notes (its own, and those on the
+    /// project in [`Session::project`]) as the session first saw them.
     /// The second value is what it says of the notes when that was made
     /// just now: to be kept as [`Session::memory`].
     #[must_use]
     pub fn account_prompt(&self, agent: &Agent) -> (String, Option<String>) {
-        let (memory, made) = match (&self.memory, agent.memory_section()) {
+        let (memory, made) = match (&self.memory, agent.memory_section(&self.project())) {
             // An agent that keeps no notes (any more) is told nothing of them.
             (_, None) => (String::new(), None),
             (Some(kept), Some(_)) => (kept.clone(), None),
@@ -970,6 +990,7 @@ impl Session {
             cost: self.cost(),
             tokens: self.tokens(),
             worktree: self.worktree.clone().filter(Worktree::made),
+            folder: self.project(),
             provider: self.provider.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
@@ -1001,6 +1022,10 @@ pub struct SessionSummary {
     /// The worktree it works in, once made: what the cleaning up goes by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    /// The folder of its project ([`Session::project`]), empty for none: what its agent's notes
+    /// there are of, which go with the agent's last session in it ([`crate::notes`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub folder: String,
     /// The provider it thinks through ([`Session::provider`]): known
     /// before its messages are read, so it opens showing its own.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1619,6 +1644,59 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_knows_each_sessions_project() {
+        // In a worktree, the project is the repository the user chose, not the checkout made for the session.
+        let mut session = Session { workdir: "/work/app/src".into(), ..Session::new("scout") };
+        assert_eq!(session.summary().folder, "/work/app/src");
+        session.worktree = Some(Worktree {
+            repo: "/work/app".into(),
+            path: "/trees/s1".into(),
+            branch: "atroxabot/s1".into(),
+            base: "main".into(),
+            ..Worktree::default()
+        });
+        session.workdir = "/trees/s1/src".into();
+        assert!(Path::new(&session.summary().folder).ends_with("app/src"), "{}", session.summary().folder);
+        assert_eq!(Session::new("scout").summary().folder, "", "none chosen: no project");
+        // A fork of it stands in its worktree until it has one of its own, and is in the same project all
+        // the while: deleting the session it came from must not take the notes they share.
+        let tree = std::env::temp_dir().join(format!("atroxabot-fork-project-{}", std::process::id()));
+        fs::create_dir_all(tree.join("src")).unwrap();
+        session.worktree.as_mut().unwrap().path = tree.display().to_string();
+        session.workdir = tree.join("src").display().to_string();
+        let project = session.summary().folder;
+        let fork = session.fork_at(0, false);
+        assert!(fork.worktree.as_ref().is_some_and(|worktree| !worktree.made()));
+        assert_eq!(fork.workdir, session.workdir, "it starts where that one's worktree stands");
+        assert_eq!(fork.summary().folder, project);
+        fs::remove_dir_all(tree).unwrap();
+        let mut made = fork.clone();
+        made.worktree = Some(Worktree { repo: "/work/app".into(), path: "/trees/s2".into(), ..Worktree::default() });
+        made.workdir = "/trees/s2/src".into();
+        assert_eq!(made.summary().folder, project, "with its own worktree, that says it");
+        // One not in a worktree has its folder, as ever.
+        let plain = Session { workdir: "/work/app".into(), ..Session::new("scout") };
+        assert_eq!(
+            (plain.fork_at(0, false).project.as_str(), plain.fork_at(0, false).summary().folder.as_str()),
+            ("", "/work/app")
+        );
+
+        // An index written before summaries held it is made again from the sessions: one that said nothing
+        // of a session's folder would have it be the last of its project, and take the notes along.
+        let store_dir = std::env::temp_dir().join(format!("atroxabot-index-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&store_dir);
+        let saved = Session { workdir: "/work/app".into(), ..Session::new("scout") };
+        SessionStore::at(store_dir.clone()).save(&saved).unwrap();
+        let old = format!(r#"{{"version":2,"sessions":[{{"id":"{}","agent":"scout"}}]}}"#, saved.id);
+        fs::write(store_dir.join(INDEX_FILE), old).unwrap();
+        // The session's file is older than this index: only the index's format says to read it again.
+        let (listed, errors) = SessionStore::at(store_dir.clone()).list().unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(listed.iter().map(|s| s.folder.as_str()).collect::<Vec<_>>(), ["/work/app"]);
+        fs::remove_dir_all(store_dir).unwrap();
+    }
+
+    #[test]
     fn an_account_engine_is_resumed_under_the_prompt_it_began_with() {
         // The agent's notes change while it works: what a session was first told of them is what it is told
         // again, so the engine's cached conversation still follows the same system prompt.
@@ -1627,7 +1705,7 @@ mod tests {
         let (first, made) = session.account_prompt(&agent);
         let made = made.expect("made at the first start");
         assert!(first.contains("You keep notes across sessions") && first.ends_with(&made), "{first}");
-        session.apply(&crate::AgentEvent::Memory(format!("{made}{}old notes", crate::agent::NOTES_HEADING)));
+        session.apply(&crate::AgentEvent::Memory(format!("{made}{}old notes", crate::notes::PROJECT_HEADING)));
         let (again, kept) = session.account_prompt(&agent);
         assert!(kept.is_none(), "nothing new to keep");
         assert!(again.ends_with("old notes") && again.starts_with("You are Scout."), "{again}");

@@ -62,7 +62,7 @@ pub(super) struct AgentForm {
     /// Its voice provider; empty for the one in the settings.
     pub voice: String,
     /// Delete was clicked once: again deletes.
-    confirm: bool,
+    pub confirm: bool,
     /// Ctrl/Cmd+S was pressed: save on the next frame.
     submit: bool,
     scroll: Scroll,
@@ -298,7 +298,7 @@ impl AgentForm {
         p.bordered(memory, t.surface, theme::RADIUS, 1.0, t.border);
         icon::draw(p, icon::HISTORY, (memory.x + 24.0, memory.y + 29.0), 16.0, t.text_muted);
         p.label("Memory", theme::LABEL, memory.x + 46.0, memory.y + 11.0, t.text);
-        let about = "Keeps notes between sessions, in a file of its own that it updates itself.";
+        let about = "Keeps notes between sessions: on you, and on each project it works in.";
         p.label(about, theme::TINY, memory.x + 46.0, memory.y + 31.0, t.text_faint);
         if toggle(p, ui, (memory.right() - 52.0, memory.y + 18.0), self.memory, "memory") {
             self.memory = !self.memory;
@@ -325,8 +325,8 @@ impl AgentForm {
         p.rect(Rect::new(footer.x + 1.0, footer.y, footer.w - 2.0, 1.0), t.border, 0.0);
         let by = footer.y + 16.0;
         if self.editing {
-            let label = if self.confirm { "Delete it and its sessions?" } else { "Delete" };
-            let width = if self.confirm { 210.0 } else { 84.0 };
+            let label = if self.confirm { "Delete it, its sessions and notes?" } else { "Delete" };
+            let width = if self.confirm { 256.0 } else { 84.0 };
             if button(p, ui, Rect::new(x, by, width, 34.0), label, ButtonStyle::Danger, true) {
                 if self.confirm {
                     done = Some(Done::Deleted(self.agent.id.clone()));

@@ -14,6 +14,7 @@ mod change;
 mod chart;
 mod composer;
 mod find;
+mod history;
 mod limits;
 mod menu;
 mod panel;
@@ -41,6 +42,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
+use atroxabot_core::notes;
 use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
@@ -231,6 +233,11 @@ pub struct Shell {
     question: Option<QuestionForm>,
     /// A session whose delete button was clicked once: again deletes it.
     confirm_delete: Option<String>,
+    /// Some saved sessions could not be read and are not listed: which session is the last of its
+    /// project is not known, so no project's notes go with a session.
+    pub unlisted: bool,
+    /// The sessions looked at, for going back and forward through them (`history.rs`).
+    history: history::History,
     /// The last message was spoken, so the next typed one says the call ended.
     was_on_call: bool,
     /// The folder the next new session will work in.
@@ -295,6 +302,8 @@ impl Shell {
             notices: Vec::new(),
             warned: HashSet::new(),
             call: None,
+            history: history::History::default(),
+            unlisted: false,
             sidebar_scroll: Scroll::default(),
             panel_scroll: Scroll::default(),
             git: GitView::default(),
@@ -686,10 +695,21 @@ impl Shell {
         }
         match self.thread_mut() {
             Some(thread) => {
+                // Another project has notes of its own: what an account's session was told of the ones it
+                // leaves is forgotten, and its next start says the new ones (its prompt names the folder, so
+                // it changes anyway). An API session keeps the prompt it began with (`Session::system`).
+                if notes::key(&thread.session.workdir) != notes::key(folder) {
+                    thread.session.memory = None;
+                }
+                thread.session.project.clear();
                 folder.clone_into(&mut thread.session.workdir);
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
             }
             None => folder.clone_into(&mut self.pending_folder),
+        }
+        // The sidebar knows which project it is in now.
+        if let Some(session) = self.current.clone() {
+            self.touch_summary(&session);
         }
         self.config.use_folder(folder);
         actions.push(Action::SaveConfig);
@@ -720,6 +740,18 @@ impl Shell {
 
     /// Selects `agent` and opens its latest session (or an empty one).
     fn select_agent(&mut self, agent: &str, actions: &mut Vec<Action>) {
+        self.choose_agent(agent, actions);
+        if let Some(latest) = self.latest_session(agent).map(|session| session.id.clone()) {
+            self.open_session(&latest, actions);
+        } else {
+            self.current = None;
+            self.want_models_in_use(actions);
+        }
+    }
+
+    /// Makes `agent` the selected one, with where its next session would start. Which of its
+    /// sessions is open is the caller's to say.
+    fn choose_agent(&mut self, agent: &str, actions: &mut Vec<Action>) {
         (self.menu, self.renaming) = (None, None);
         if self.agent.as_deref() != Some(agent) {
             // A call is with one agent: choosing another hangs up.
@@ -730,12 +762,70 @@ impl Shell {
         }
         self.pending_folder = self.selected_agent().map(|agent| agent.workdir.clone()).unwrap_or_default();
         self.pending_worktree = self.selected_agent().is_some_and(|agent| agent.worktree);
-        if let Some(latest) = self.latest_session(agent).map(|session| session.id.clone()) {
-            self.open_session(&latest, actions);
-        } else {
-            self.current = None;
-            self.want_models_in_use(actions);
+    }
+
+    /// Where the user is: the open session of the selected agent, with the subagent open in its
+    /// conversation's place. `None` on the empty page of a session yet to start.
+    fn place(&self) -> Option<(&str, &str, Option<&str>)> {
+        let (agent, session) = (self.agent.as_deref()?, self.current.as_deref()?);
+        Some((agent, session, self.threads.get(session).and_then(|thread| thread.sub.as_deref())))
+    }
+
+    /// Tells the history where the user is. Called every frame: a place is only made when it is
+    /// another one than the last.
+    fn mark_place(&mut self) {
+        let same = match self.place() {
+            Some((agent, session, sub)) => self.history.is_at(agent, session, sub),
+            None => self.history.is_nowhere(),
+        };
+        if !same {
+            let now = self.place().map(|(agent, session, sub)| history::Place {
+                agent: agent.to_owned(),
+                session: session.to_owned(),
+                sub: sub.map(str::to_owned),
+            });
+            self.history.see(now);
         }
+    }
+
+    /// The mouse's back (`back`) or forward button, or the keys that do the same: goes to the
+    /// session looked at before, or the one come back from. With a menu or a window over the page,
+    /// back puts that away first, as Esc does.
+    pub fn travel(&mut self, back: bool, actions: &mut Vec<Action>) {
+        if self.menu.is_some() || self.modal.is_some() {
+            if back && self.menu.take().is_none() {
+                self.modal = None;
+            }
+            return;
+        }
+        // A call is with the session it is in: a thumb on the mouse does not hang up.
+        if self.call.is_some() {
+            return;
+        }
+        self.mark_place();
+        let (agents, sessions) = (&self.agents, &self.sessions);
+        let known = |place: &history::Place| {
+            agents.iter().any(|agent| agent.id == place.agent)
+                && sessions.iter().any(|session| session.id == place.session && session.agent == place.agent)
+        };
+        let Some(place) = self.history.step(back, known) else { return };
+        self.confirm_delete = None;
+        self.choose_agent(&place.agent, actions);
+        self.open_session(&place.session, actions);
+        // One whose messages are still being read shows them when they are in. A subagent that is no
+        // longer in the conversation (it was cleared) is not opened: the conversation is.
+        if let Some(thread) = self.threads.get_mut(&place.session).filter(|thread| thread.loaded) {
+            let sub = place.sub.filter(|id| thread.has_agent(id));
+            if thread.sub != sub {
+                thread.open_agent(sub);
+            }
+        }
+        let now = self.place().map(|(agent, session, sub)| history::Place {
+            agent: agent.to_owned(),
+            session: session.to_owned(),
+            sub: sub.map(str::to_owned),
+        });
+        self.history.arrive(now);
     }
 
     /// Opens a saved session, reading its messages if they are not in
@@ -1650,7 +1740,7 @@ impl Shell {
         self.select_agent(&id, actions);
     }
 
-    /// Deletes an agent with all its sessions.
+    /// Deletes an agent with all its sessions and everything it noted.
     fn delete_agent(&mut self, agent: &str, actions: &mut Vec<Action>) {
         let sessions: Vec<String> = self.sessions.iter().filter(|s| s.agent == agent).map(|s| s.id.clone()).collect();
         for session in sessions {
@@ -1659,6 +1749,7 @@ impl Shell {
         }
         self.agents.retain(|a| a.id != agent);
         actions.push(Action::DeleteAgent(agent.to_owned()));
+        actions.push(Action::ForgetNotes { agent: agent.to_owned(), project: None });
         self.agent = None;
         self.current = None;
         match self.agents.first().map(|a| a.id.clone()) {
@@ -1667,9 +1758,32 @@ impl Shell {
         }
     }
 
+    /// The agent and the folder of `session` where it is the only session in that project of an
+    /// agent that keeps notes: what the agent noted of the project goes with it (`core::notes`), and
+    /// the armed delete button says so. `None` for a session without a folder, which has no project,
+    /// and for one that is not known.
+    pub(super) fn alone_in_project(&self, session: &str) -> Option<(&str, &str)> {
+        // Sessions that could not be read are not listed: another of the agent's may be in the project.
+        if self.unlisted {
+            return None;
+        }
+        let own = self.sessions.iter().find(|known| known.id == session)?;
+        // Only an agent that keeps notes loses any: with its memory off they stay, for when it is on again.
+        if !self.agents.iter().any(|agent| agent.id == own.agent && agent.memory) {
+            return None;
+        }
+        let project = notes::key(&own.folder);
+        let shared = |other: &SessionSummary| {
+            other.id != own.id && other.agent == own.agent && notes::key(&other.folder) == project
+        };
+        (!project.is_empty() && !self.sessions.iter().any(shared)).then_some((own.agent.as_str(), own.folder.as_str()))
+    }
+
     /// Deletes a session and stops whatever it was doing. Its worktree
     /// goes with it: with its uncommitted changes when `discard` (the user
-    /// was told of them), and kept as a folder to look at otherwise.
+    /// was told of them), and kept as a folder to look at otherwise. So do
+    /// its agent's notes on its project, where no other session of the
+    /// agent is in it.
     fn delete_session(&mut self, session: &str, discard: bool, actions: &mut Vec<Action>) {
         if self.call.as_ref().is_some_and(|call| call.session == session) {
             self.end_call(actions);
@@ -1677,6 +1791,9 @@ impl Shell {
         actions.push(Action::Stop(session.to_owned()));
         actions.push(Action::CloseLive(session.to_owned()));
         actions.push(Action::DeleteSession(session.to_owned()));
+        if let Some((agent, folder)) = self.alone_in_project(session) {
+            actions.push(Action::ForgetNotes { agent: agent.to_owned(), project: Some(folder.to_owned()) });
+        }
         let worktree = self.sessions.iter().find(|known| known.id == session).and_then(|known| known.worktree.clone());
         if let Some(worktree) = worktree {
             let job = atroxabot_core::worktree::Job::Remove { session: session.to_owned(), worktree, discard };
@@ -1707,6 +1824,7 @@ impl Shell {
     /// Draws the whole interface into `view`.
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, scheme: Scheme, actions: &mut Vec<Action>) {
         let t = p.theme;
+        self.mark_place();
         // The window itself is the panel's colour: the frame is cleared to it (`App::frame`).
         let body = Rect::new(view.x, view.y + theme::TITLE_HEIGHT, view.w, view.h - theme::TITLE_HEIGHT);
         let sidebar = Rect::new(body.x, body.y, theme::SIDEBAR_WIDTH.min(body.w * 0.4), body.h);
@@ -2115,7 +2233,19 @@ impl Shell {
                     }
                     escape
                 }
-                Modal::Stats(_) | Modal::Diff(_) | Modal::Picture(_) => escape,
+                Modal::Stats(stats) => {
+                    if let Some((down, whole)) = paging(&event.logical_key, primary) {
+                        stats.page(down, whole);
+                    }
+                    escape
+                }
+                Modal::Diff(diff) => {
+                    if let Some((down, whole)) = paging(&event.logical_key, primary) {
+                        diff.page(down, whole);
+                    }
+                    escape
+                }
+                Modal::Picture(_) => escape,
             };
             if !close {
                 self.modal = Some(modal);
@@ -2126,6 +2256,10 @@ impl Shell {
             return;
         }
         // Shortcuts of the screen itself.
+        if let Some(back) = travel_key(&event.logical_key, mods) {
+            self.travel(back, actions);
+            return;
+        }
         if primary && let Key::Character(c) = &event.logical_key {
             match c.as_str() {
                 "," => {
@@ -2151,7 +2285,12 @@ impl Shell {
                 _ => {}
             }
         }
-        if let Some(editor) = &mut self.renaming {
+        if let Some((down, whole)) = paging(&event.logical_key, primary) {
+            // Whatever has the keyboard, these keys are the conversation's: no line being typed uses them.
+            if let Some(thread) = self.thread_mut() {
+                thread.page(down, whole);
+            }
+        } else if let Some(editor) = &mut self.renaming {
             // The session's title, being changed in the top bar.
             if escape || enter {
                 self.finish_rename(enter, actions);
@@ -2362,6 +2501,38 @@ impl Shell {
     }
 }
 
+/// Whether a key goes back (`true`) or forward through the sessions looked at, as the mouse's side
+/// buttons do: Alt with the left or right arrow, and on macOS, where those go through a line's
+/// words, Cmd with `[` or `]`. `None` for any other key.
+fn travel_key(key: &Key, mods: ModifiersState) -> Option<bool> {
+    travel_key_on(key, mods, cfg!(target_os = "macos"))
+}
+
+/// [`travel_key`] on macOS (`mac`) or elsewhere.
+fn travel_key_on(key: &Key, mods: ModifiersState, mac: bool) -> Option<bool> {
+    let only = |wanted: ModifiersState| mods == wanted;
+    match key {
+        Key::Named(NamedKey::ArrowLeft) if !mac && only(ModifiersState::ALT) => Some(true),
+        Key::Named(NamedKey::ArrowRight) if !mac && only(ModifiersState::ALT) => Some(false),
+        Key::Character(c) if mac && only(ModifiersState::SUPER) && c == "[" => Some(true),
+        Key::Character(c) if mac && only(ModifiersState::SUPER) && c == "]" => Some(false),
+        _ => None,
+    }
+}
+
+/// What a key asks of whatever scrolls: Page Up and Page Down a page up or down (`false`, `true`),
+/// and with Ctrl/Cmd (`primary`) Home and End its start or its end, which the second value says.
+/// Alone, Home and End are the line's that is being typed. `None` for any other key.
+fn paging(key: &Key, primary: bool) -> Option<(bool, bool)> {
+    match key {
+        Key::Named(NamedKey::PageUp) => Some((false, false)),
+        Key::Named(NamedKey::PageDown) => Some((true, false)),
+        Key::Named(NamedKey::Home) if primary => Some((false, true)),
+        Key::Named(NamedKey::End) if primary => Some((true, true)),
+        _ => None,
+    }
+}
+
 /// The provider the turn of `thread` runs on, for the usage log: the one
 /// its message went to, whatever the session or its agent was given since.
 fn ran_on(thread: &Thread, agents: &[Agent]) -> String {
@@ -2567,6 +2738,196 @@ mod tests {
         assert!(!shell.is_busy());
         shell.delete_agent(&agent.id, &mut actions);
         assert!(shell.sessions.is_empty() && matches!(shell.modal, Some(Modal::Agent(_))), "nobody left: make someone");
+    }
+
+    #[test]
+    fn the_mouse_goes_back_and_forward_through_the_sessions_looked_at() {
+        let (scout, other) = (Agent::new("Scout"), Agent::new("Other"));
+        let summary = |id: &str, agent: &Agent, updated| SessionSummary {
+            id: id.into(),
+            agent: agent.id.clone(),
+            updated,
+            ..SessionSummary::default()
+        };
+        let saved = vec![summary("b", &scout, 20), summary("a", &scout, 10), summary("x", &other, 5)];
+        let mut shell = Shell::new(Config::default(), vec![scout.clone(), other.clone()], saved);
+        let mut actions = Vec::new();
+        signed_in(&mut shell);
+        shell.start(&mut actions);
+        // What a frame does: the history is told where the user is.
+        let at = |shell: &Shell| (shell.agent.clone().unwrap_or_default(), shell.current.clone().unwrap_or_default());
+        shell.mark_place();
+        assert_eq!(at(&shell), (scout.id.clone(), "b".to_owned()));
+        shell.travel(true, &mut actions);
+        assert_eq!(at(&shell).1, "b", "nowhere to go back to yet");
+
+        shell.open_session("a", &mut actions);
+        shell.mark_place();
+        shell.select_agent(&other.id, &mut actions);
+        shell.mark_place();
+        assert_eq!(at(&shell), (other.id.clone(), "x".to_owned()));
+        // Back across agents, then on to the session before that, and forward again.
+        shell.travel(true, &mut actions);
+        assert_eq!(at(&shell), (scout.id.clone(), "a".to_owned()));
+        shell.mark_place();
+        shell.travel(true, &mut actions);
+        assert_eq!(at(&shell).1, "b");
+        shell.travel(false, &mut actions);
+        shell.travel(false, &mut actions);
+        assert_eq!(at(&shell), (other.id.clone(), "x".to_owned()));
+        shell.travel(false, &mut actions);
+        assert_eq!(at(&shell).1, "x", "nothing lies ahead");
+
+        // A session that was deleted is passed over.
+        shell.delete_session("a", false, &mut actions);
+        shell.travel(true, &mut actions);
+        assert_eq!(at(&shell), (scout.id.clone(), "b".to_owned()));
+
+        // With a window or a menu over the page, back puts that away and goes nowhere; forward does nothing.
+        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::General))));
+        shell.travel(false, &mut actions);
+        assert!(shell.modal.is_some());
+        shell.travel(true, &mut actions);
+        assert!(shell.modal.is_none() && at(&shell).1 == "b");
+
+        // A subagent open in the conversation's place is left with back, and found again with forward.
+        let mut session = Session { id: "b".into(), agent: scout.id.clone(), ..Session::default() };
+        session.prompt("look around", "");
+        let call = atroxabot_core::ToolUse { id: "call-1".into(), name: "Agent".into(), ..Default::default() };
+        session.apply(&AgentEvent::ToolCall(call));
+        shell.threads.insert("b".into(), Thread::new(session));
+        shell.mark_place();
+        shell.threads.get_mut("b").unwrap().open_agent(Some("call-1".into()));
+        shell.mark_place();
+        shell.travel(true, &mut actions);
+        assert_eq!(shell.threads["b"].sub, None);
+        shell.travel(false, &mut actions);
+        assert_eq!(shell.threads["b"].sub.as_deref(), Some("call-1"));
+        // The conversation was cleared: forward to the subagent that is gone opens the conversation, and
+        // the history takes that as where the user is. Nothing is behind it but the conversation itself, so
+        // back and forward stay there instead of going to and fro between it and what is gone.
+        shell.travel(true, &mut actions);
+        shell.threads.get_mut("b").unwrap().session.entries.clear();
+        shell.travel(false, &mut actions);
+        assert_eq!(shell.threads["b"].sub, None);
+        for back in [true, false, true] {
+            shell.mark_place();
+            shell.travel(back, &mut actions);
+            assert_eq!((at(&shell).1.as_str(), &shell.threads["b"].sub), ("b", &None));
+        }
+    }
+
+    #[test]
+    fn the_keys_that_go_back_and_forward_leave_typing_alone() {
+        let (left, right) = (Key::Named(NamedKey::ArrowLeft), Key::Named(NamedKey::ArrowRight));
+        let (open, close) = (Key::Character("[".into()), Key::Character("]".into()));
+        let (alt, cmd) = (ModifiersState::ALT, ModifiersState::SUPER);
+        assert_eq!((travel_key_on(&left, alt, false), travel_key_on(&right, alt, false)), (Some(true), Some(false)));
+        assert_eq!((travel_key_on(&open, cmd, true), travel_key_on(&close, cmd, true)), (Some(true), Some(false)));
+        // On macOS, Alt with an arrow goes through a line's words.
+        assert_eq!((travel_key_on(&left, alt, true), travel_key_on(&open, cmd, false)), (None, None));
+        // An arrow alone, or with more held, is the typed line's.
+        assert_eq!(travel_key_on(&left, ModifiersState::empty(), false), None);
+        assert_eq!(travel_key_on(&left, alt | ModifiersState::SHIFT, false), None);
+        assert_eq!(travel_key_on(&left, ModifiersState::CONTROL, false), None);
+    }
+
+    #[test]
+    fn page_keys_are_told_from_the_keys_of_a_typed_line() {
+        let (up, down) = (Key::Named(NamedKey::PageUp), Key::Named(NamedKey::PageDown));
+        let (home, end) = (Key::Named(NamedKey::Home), Key::Named(NamedKey::End));
+        assert_eq!((paging(&up, false), paging(&down, true)), (Some((false, false)), Some((true, false))));
+        assert_eq!((paging(&home, true), paging(&end, true)), (Some((false, true)), Some((true, true))));
+        assert_eq!((paging(&home, false), paging(&end, false)), (None, None), "alone they are the typed line's");
+        assert_eq!(paging(&Key::Named(NamedKey::ArrowDown), true), None);
+    }
+
+    #[test]
+    fn notes_go_with_the_last_session_of_a_project_and_with_the_agent() {
+        let (scout, other) = (Agent::new("Scout"), Agent::new("Other"));
+        let summary = |id: &str, agent: &Agent, folder: &str| SessionSummary {
+            id: id.into(),
+            agent: agent.id.clone(),
+            folder: folder.into(),
+            ..SessionSummary::default()
+        };
+        let saved = vec![
+            summary("a", &scout, "/work/app"),
+            summary("b", &scout, "/work/app/"),
+            summary("c", &scout, "/work/site"),
+            summary("d", &other, "/work/app"),
+            summary("e", &scout, ""),
+        ];
+        let mut shell = Shell::new(Config::default(), vec![scout.clone(), other.clone()], saved);
+        let forgotten = |actions: &[Action]| -> Vec<(String, Option<String>)> {
+            let notes = |a: &Action| match a {
+                Action::ForgetNotes { agent, project } => Some((agent.clone(), project.clone())),
+                _ => None,
+            };
+            actions.iter().filter_map(notes).collect()
+        };
+        let mut actions = Vec::new();
+        // Another session of the agent is in the project: its notes stay, and the button says nothing of them.
+        assert_eq!(shell.alone_in_project("a"), None);
+        assert_eq!(shell.delete_warning("a"), "Click again to delete");
+        shell.delete_session("a", false, &mut actions);
+        assert!(forgotten(&actions).is_empty(), "the agent still works there");
+        // The last one there, though another agent has a session in the same folder: they go, and it says so.
+        assert_eq!(shell.delete_warning("b"), "Delete with its notes");
+        shell.delete_session("b", false, &mut actions);
+        assert_eq!(forgotten(&actions), [(scout.id.clone(), Some("/work/app/".to_owned()))]);
+        // A session without a folder has no project.
+        actions.clear();
+        assert_eq!(shell.delete_warning("e"), "Click again to delete");
+        shell.delete_session("e", false, &mut actions);
+        shell.delete_session("gone already", false, &mut actions);
+        assert!(forgotten(&actions).is_empty());
+        // An agent whose memory is off loses none: what it noted earlier stays for when it is on again, and
+        // the button, which says nothing of notes, is right.
+        shell.agents.iter_mut().for_each(|agent| agent.memory = agent.id != other.id);
+        assert_eq!(shell.delete_warning("d"), "Click again to delete");
+        shell.delete_session("d", false, &mut actions);
+        assert!(forgotten(&actions).is_empty());
+        // Sessions that could not be read are not listed: one of them may be in the project, so nothing goes.
+        shell.unlisted = true;
+        assert_eq!(shell.alone_in_project("c"), None);
+        assert_eq!(shell.delete_warning("c"), "Click again to delete");
+        shell.unlisted = false;
+        assert_eq!(shell.delete_warning("c"), "Delete with its notes");
+        // With the agent: what it noted of each project its sessions were in, then everything.
+        actions.clear();
+        shell.delete_agent(&scout.id, &mut actions);
+        assert_eq!(forgotten(&actions), [(scout.id.clone(), Some("/work/site".to_owned())), (scout.id.clone(), None)]);
+        let after = |first: fn(&Action) -> bool, then: fn(&Action) -> bool| {
+            actions.iter().position(first) < actions.iter().position(then)
+        };
+        assert!(after(
+            |a| matches!(a, Action::DeleteAgent(_)),
+            |a| matches!(a, Action::ForgetNotes { project: None, .. })
+        ));
+    }
+
+    #[test]
+    fn a_session_given_another_folder_is_told_of_that_projects_notes() {
+        let agent = Agent::new("Scout");
+        let mut shell = Shell::new(Config::default(), vec![agent.clone()], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        signed_in(&mut shell);
+        shell.pending_folder = "/work/app".into();
+        shell.send("look around", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        assert_eq!(shell.sessions[0].folder, "/work/app", "the sidebar knows its project");
+        shell.agent_event(&session, AgentEvent::Memory("the notes on app".into()), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        // The same folder, written another way, is the same project: what it was told stands.
+        shell.set_folder("/work/app/", &mut actions);
+        assert_eq!(shell.threads[&session].session.memory.as_deref(), Some("the notes on app"));
+        // Another project: its next start reads that one's notes.
+        shell.set_folder("/work/site", &mut actions);
+        assert_eq!(shell.threads[&session].session.memory, None);
+        assert_eq!(shell.sessions[0].folder, "/work/site");
+        assert_eq!(shell.alone_in_project(&session), Some((agent.id.as_str(), "/work/site")));
     }
 
     #[test]

@@ -376,7 +376,7 @@ Worktrees clean up after themselves (Settings, Worktrees):
 | Nothing is uncommitted and its session was **unused** for a while (three days, or a day, a week, a month or never) | It goes. Its branch stays while it holds commits that are not merged. |
 | That session is used again | Its worktree comes back in the same folder: from its branch, or from the branch it came from as that is now. |
 | It has **uncommitted changes** | Never removed by itself. |
-| Its session is **deleted** | It goes with it. The armed delete button says how many uncommitted changes go too; changes it did not know of are kept, as a folder the settings list. |
+| Its session is **deleted** | It goes with it. The armed delete button says how many changes go too; changes it did not know of are kept, as a folder the settings list. |
 | A folder is left **without a session** (after a crash, say) | Removed when clean; listed with its size and a remove button when not. The app's branches that nothing uses are deleted once merged, and git's records of folders that are gone are pruned. |
 
 This runs when the app starts, when you come back to its window (at most once a minute), and from
@@ -634,7 +634,7 @@ Anthropic's web search and fetch.
 **Token discipline**, on every provider: a session's system prompt and tool list do not change and its
 history is only added to, so every request reuses the provider's prompt cache. That holds for accounts
 too: what a Claude or Codex session is told of the agent's notes is what they said when the session
-began, kept with the session, so a process started again later (after the app restarted, or after it
+began (or was given a folder of another project), kept with the session, so a process started again later (after the app restarted, or after it
 was closed for idling) takes up the conversation under the same prompt and the cache still serves it.
 An account's process is not closed the moment you look at another session: it stays for 15 minutes
 after you left a session with nothing to do (the three left last, at most), so coming back answers at
@@ -675,9 +675,19 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   used): which are connected and with how many tools, which failed, and which are still to connect on
   claude.ai (a button opens its connector page). They are only shown: they belong to the account, and
   only its own sessions get them.
-- **Memory.** An agent can keep notes between sessions, in a file of its own that rides along with every
-  session and that it updates itself. The newest 12 KB ride along; an agent whose notes grew past that is
-  told so, to read the rest when it matters and to condense them.
+- **Memory.** An agent can keep notes between sessions, in files of its own that it updates itself: one
+  for what holds everywhere (who you are, how you like to work), and one for each project, which is the
+  folder a session works in (for a session in a worktree, the repository's). A session is given the
+  agent's own notes and those of its project, never another project's, and every session of that agent
+  in that folder shares them. At most 12 KB ride along, the newest: up to 8 KB of the project's, and of
+  the agent's own what that leaves. An agent whose notes grew past that is told so, to read the rest
+  when it matters and to condense them; one whose own notes still hold every project (they were one
+  file once) is told to move what is about the project it is in, and to leave the rest for the sessions
+  of the others. Notes go with what they belong to: an agent's with the agent, a project's with the
+  agent's last session in that folder, which the armed delete button says. Nothing else removes them:
+  an agent whose memory is switched off keeps what it noted, and while some saved sessions cannot be
+  read no project's notes go with a session, since one of those may be in it. A session without a
+  folder has no project, and its agent keeps one file, as before.
 
 ### Side panel, spotlight and statistics
 
@@ -813,6 +823,10 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | Ctrl+Shift+N | New agent |
 | Ctrl+K | Spotlight |
 | Ctrl+F | Find in the session (Enter / Shift+Enter: next / previous) |
+| Alt+← / Alt+→ (macOS: Cmd+[ / Cmd+]), or the mouse's back and forward buttons | The session you looked at before / the one you came back from. With a menu or a window open, back closes it |
+| Page Up / Page Down | Move the conversation (or an open diff, or the statistics) by a page |
+| Ctrl+Home / Ctrl+End | Its start / its end; at the end it follows the newest message again |
+| Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) in any text field | Undo / redo what was typed, a word at a time |
 | ↑ / ↓ in an empty message box | Earlier messages you sent |
 | Enter | Send (while the agent works: put in line for its next step) |
 | Ctrl+Enter | *Send now*: stop the step in progress and send what waits |
@@ -1232,7 +1246,7 @@ save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn
 | `crates/antigravity` (`atroxabot-antigravity`) | Drives the installed Antigravity CLI through `agy acp`, on `crates/acp`: finding `agy`, its command line and its account folders (`cli.rs`). |
 | `crates/grok` (`atroxabot-grok`) | Drives the installed Grok Build CLI through `grok agent stdio`, on `crates/acp`: finding `grok`, its command line, its account folders (`GROK_HOME`) and what `grok models` says. |
 | `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
-| `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers, `loaded.rs` which skills a conversation holds). No GUI. |
+| `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); an agent's notes, its own and each project's (`notes.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers, `loaded.rs` which skills a conversation holds). No GUI. |
 | `crates/diagram` (`atroxabot-diagram`) | Diagrams from Mermaid's text, without a GUI and without dependencies: `lib.rs` finds the kind and hands the lines to its reader; one module per kind (`flowchart.rs`, `sequence.rs`, `state.rs`, `class.rs`, `entity.rs`, `gantt.rs`, `timeline.rs`, `journey.rs`, `mindmap.rs`, `pie.rs`, `xychart.rs`, `quadrant.rs`, `gitgraph.rs`) reads its syntax leniently and lays itself out into a `Scene` (`scene.rs`: boxes, convex shapes, lines, slices of a ring and words, painted by role, never by colour); `graph.rs` lays out boxes joined by lines in layers (cycles, groups, ports, routes); `look.rs` is the look they share, `note.rs` the notes that stand beside a state or a class, `rows.rs` the rows a timeline and a journey go on over; `text.rs` is what their syntaxes share. `samples/` holds a corpus of diagrams, which the tests read whole and cut off anywhere. |
 | `crates/voice` (`atroxabot-voice`) | Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
 | `crates/desktop` | The app (`atroxabot`): winit window, wgpu renderer, text engine, immediate-mode UI. |
@@ -1302,10 +1316,11 @@ Everything lives in `~/.atroxabot/`:
 |---|---|
 | `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether email addresses are hidden, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work. |
 | `agents/<id>.json` | One file per agent. |
-| `memory/<id>/notes.md` | An agent's notes. |
+| `memory/<id>/notes.md` | An agent's own notes, for every project. Removed with the agent. |
+| `memory/<id>/projects/<folder>-<hash>.md` | The agent's notes on one project: the folder's name, and a hash of its path. Removed with the agent's last session in that folder, and with the agent. |
 | `sessions/<id>.json` | A session: its folder (and worktree, if any), the provider, model and effort it keeps, for an API session the system prompt it began with, what its account's engine has counted for it by model, whether it is a fork (and, until its first message, where Claude Code is to copy the conversation up to), the provider, model and effort its last message went with, and what was said and done in its latest turn (its replies as they arrived and the pictures its tools showed), with a count of the entries before those. |
 | `sessions/<id>.log` | The session's earlier entries, a line of JSON each, as many as its `.json` counts. A session with only one turn has none. |
-| `sessions/.index.json` | What the sidebar and an opening session need: titles, and each session's provider, model and effort. |
+| `sessions/.index.json` | What the sidebar and an opening session need: titles, each session's provider, model and effort, and the folder it was given (which says whose project notes go with it). |
 | `usage.jsonl` | What every reply used (when, which agent and session, the provider its turn ran on with its name and mark then, the model, its tokens, cost and tool calls), a line each; where the requests of a turn were counted by model, a line for each model. The statistics are counted from it; it is started once from the saved sessions and only added to after that. |
 | `limits.json` | Each account's plan limits as last reported or checked, with the model a week of its own counts. |
 | `icons/` | Your own pictures of providers (see *Provider marks*). The app only reads it. |

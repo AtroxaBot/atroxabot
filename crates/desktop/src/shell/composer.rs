@@ -190,7 +190,8 @@ impl Composer {
             (true, false) => draft,
             (false, false) => format!("{text}\n\n{draft}"),
         };
-        self.editor.insert(&joined);
+        // Put back, not written: undo does not take it away again.
+        self.editor.set(&joined);
         let files: Vec<String> = files.into_iter().filter(|file| !self.files.contains(file)).collect();
         self.files.splice(0..0, files);
     }

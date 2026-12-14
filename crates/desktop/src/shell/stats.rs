@@ -139,6 +139,15 @@ fn days(count: u64) -> String {
 }
 
 impl StatsView {
+    /// Page Up and Page Down: moves the page by one, or with `whole` to its start or its end.
+    pub fn page(&mut self, down: bool, whole: bool) {
+        if whole {
+            self.scroll.head_for(down);
+        } else {
+            self.scroll.page(if down { 1.0 } else { -1.0 });
+        }
+    }
+
     /// Scrolls the view `by` down at once, for a snapshot of what is under the first screen.
     #[cfg(test)]
     pub fn scroll_down(&mut self, by: f32) {

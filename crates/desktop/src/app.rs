@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
 use atroxabot_core::git;
+use atroxabot_core::notes;
 use atroxabot_core::skills::{self, Library, Skill};
 use atroxabot_core::stats::{self, Ledger, Record};
 use atroxabot_core::tools::{Jobs, Workspace};
@@ -296,6 +297,13 @@ pub enum Action {
     SaveAgent(Box<Agent>),
     /// Delete an agent's file.
     DeleteAgent(String),
+    /// Remove what an agent noted (`core::notes`).
+    ForgetNotes {
+        /// The agent's id.
+        agent: String,
+        /// The folder of the project whose notes go; `None` for everything the agent noted.
+        project: Option<String>,
+    },
     /// Write the settings (the shell's) to disk.
     SaveConfig,
     /// Fetch a connection's model list.
@@ -596,6 +604,7 @@ impl App {
         };
         let (sessions, lost) = writer.list_sessions();
         let mut shell = Shell::new(config, saved.into_iter().filter(|agent| !agent.is_newer()).collect(), sessions);
+        shell.unlisted = lost > 0;
         if unreadable + lost > 0 {
             shell.notify(
                 "Some saved agents or sessions could not be read and are not listed. Their files are left untouched."
@@ -816,6 +825,12 @@ impl App {
                     self.ui.released = true;
                 }
             }
+            // The mouse's side buttons go back and forward through the sessions looked at.
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: button @ (MouseButton::Back | MouseButton::Forward),
+                ..
+            } => self.shell.travel(button == MouseButton::Back, &mut actions),
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 100.0, y * 100.0),
@@ -1229,6 +1244,11 @@ impl App {
             Action::DeleteAgent(agent) => {
                 if let Some(agents) = &self.agents {
                     self.writer.send(Job::DeleteAgent(agents.clone(), agent));
+                }
+            }
+            Action::ForgetNotes { agent, project } => {
+                if let Some(dir) = notes::dir_of(&agent) {
+                    self.writer.send(Job::ForgetNotes(dir, project));
                 }
             }
             Action::SaveConfig => self.save_config(),
@@ -1683,7 +1703,7 @@ impl App {
                 !model.input_types.is_empty() && !model.input_types.iter().any(|kind| kind == "image")
             });
         let system = if session.system.is_empty() {
-            agent.api_system_prompt(&session.folder(), &session.worktree_note())
+            agent.api_system_prompt(&session.folder(), &session.project(), &session.worktree_note())
         } else {
             session.system.clone()
         };
@@ -2228,6 +2248,9 @@ enum Job {
     SaveConfig(Box<Config>),
     SaveAgent(Records, Box<Agent>),
     DeleteAgent(Records, String),
+    /// Remove, from an agent's notes folder, its notes on the project in a folder, or without one
+    /// the notes folder with all it holds.
+    ForgetNotes(PathBuf, Option<String>),
     /// Write the usage log from the saved sessions, unless there is one already.
     StartUsageLog,
     /// Add a response's usage to the log.
@@ -2257,6 +2280,7 @@ impl Job {
             Self::SaveConfig(_)
             | Self::SaveAgent(..)
             | Self::DeleteAgent(..)
+            | Self::ForgetNotes(..)
             | Self::LogUsage(_)
             | Self::SaveLimits(_) => false,
         }
@@ -2295,6 +2319,10 @@ impl Job {
             (Self::SaveConfig(config), _) => config.save().map_err(|e| ("save the settings", e)),
             (Self::SaveAgent(agents, agent), _) => agents.save(&agent.id, &*agent).map_err(|e| ("save the agent", e)),
             (Self::DeleteAgent(agents, id), _) => agents.delete(&id).map_err(|e| ("delete the agent", e)),
+            (Self::ForgetNotes(dir, Some(project)), _) => {
+                notes::forget_project(&dir, &project).map_err(|e| ("remove the notes on the project", e))
+            }
+            (Self::ForgetNotes(dir, None), _) => notes::forget(&dir).map_err(|e| ("remove the agent's notes", e)),
             (Self::StartUsageLog, Some(store)) => Ledger::path()
                 .and_then(|path| match Ledger::read(&path) {
                     Some(_) => Ok(()),
@@ -2635,6 +2663,34 @@ mod tests {
         assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|file| file.file_name() == ".index.json"));
         assert!(failed.lock().unwrap().is_empty(), "{failed:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_writer_removes_a_projects_notes_or_all_an_agent_noted() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-writer-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (own, app) = (notes::own_path(&dir), notes::project_path(&dir, "/work/app").unwrap());
+        let site = notes::project_path(&dir, "/work/site").unwrap();
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        for file in [&own, &app, &site] {
+            std::fs::write(file, "noted").unwrap();
+        }
+        let failed = Arc::new(Mutex::new(Vec::new()));
+        let start = || {
+            let failed = Arc::clone(&failed);
+            Writer::start(None, move |problem| failed.lock().unwrap().push(problem))
+        };
+        let mut writer = start();
+        writer.send(Job::ForgetNotes(dir.clone(), Some("/work/app".into())));
+        drop(writer);
+        assert!(!app.exists() && site.exists() && own.exists(), "only that project's");
+        let mut writer = start();
+        writer.send(Job::ForgetNotes(dir.clone(), None));
+        // Gone already: nothing to say.
+        writer.send(Job::ForgetNotes(dir.clone(), Some("/work/site".into())));
+        drop(writer);
+        assert!(!dir.exists(), "all the agent noted");
+        assert!(failed.lock().unwrap().is_empty(), "{failed:?}");
     }
 
     #[test]
