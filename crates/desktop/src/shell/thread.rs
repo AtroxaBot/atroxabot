@@ -5,6 +5,7 @@
 //! a row in the side panel's list: either opens what it said and did, which
 //! reads like a conversation of its own under a bar that leads back.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -31,7 +32,7 @@ use crate::app::Action;
 use crate::doc::{Doc, DocPos, INK_MUTED, INK_TEXT};
 use crate::image::Lookup;
 use crate::paint::{Color, Painter, Rect, fade, mix};
-use crate::text::Style;
+use crate::text::{Style, TextLayout};
 use crate::theme;
 use crate::tip::{self, Tip};
 use crate::ui::{Ui, icon, id};
@@ -298,16 +299,64 @@ fn quiet_button(p: &mut Painter, ui: &mut Ui, at: Rect, glyph: char, shown: f32)
     over && ui.clicked(at)
 }
 
-/// A line between messages saying `text`.
-fn divider(p: &mut Painter, text: &str, (x, y, width): (f32, f32, f32)) -> f32 {
+/// How many characters of a note are laid out: more than the widest column shows of them.
+const NOTE_SHOWN: usize = 320;
+/// How many characters of a note its tooltip holds.
+const NOTE_TOLD: usize = 600;
+/// How much of the rule is kept at either side of a note, however long the note is.
+const NOTE_RULE: f32 = 28.0;
+
+/// The first `most` characters of `text` as one line: a line break or a tab is a blank, and an
+/// ellipsis stands for what is past them. `text` itself when it is such a line already.
+fn one_line(text: &str, most: usize) -> Cow<'_, str> {
+    let end = text.char_indices().nth(most).map_or(text.len(), |(at, _)| at);
+    let shown = &text[..end];
+    if end == text.len() && !shown.contains(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+    let mut line: String = shown.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if end < text.len() {
+        line.push('…');
+    }
+    Cow::Owned(line)
+}
+
+/// What the tooltip of a note says: all of it, as it was written, up to [`NOTE_TOLD`] characters.
+fn note_told(text: &str) -> String {
+    match text.char_indices().nth(NOTE_TOLD) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+/// The words of a note in a column `width` wide: one line, cut to leave some of the rule at
+/// either side. A note is the agent's or a tool's to word, and may be a whole command.
+/// Also whether it shows less than `text` says.
+fn note_line(p: &Painter, text: &str, width: f32) -> (TextLayout, bool) {
+    let line = one_line(text, NOTE_SHOWN);
+    let mut note = p.layout(&line, theme::TINY, None);
+    let room = (width - 2.0 * (NOTE_RULE + 12.0)).max(0.0);
+    let cut = matches!(line, Cow::Owned(_)) || note.width() > room;
+    note.truncate(p.fonts, room);
+    (note, cut)
+}
+
+/// A line between messages saying `text`. Returns where the next entry starts, and where the
+/// words are when they show less than `text` says: the whole of it is for a tooltip there.
+fn divider(p: &mut Painter, text: &str, (x, y, width): (f32, f32, f32)) -> (f32, Option<Rect>) {
     let t = p.theme;
-    let note = p.layout(text, theme::TINY, None);
+    let (note, cut) = note_line(p, text, width);
     let mid = y + 8.0;
-    let gap = note.width() + 24.0;
-    p.rect(Rect::new(x, mid, (width - gap) * 0.5, 1.0), t.border, 0.0);
-    p.rect(Rect::new(x + f32::midpoint(width, gap), mid, (width - gap) * 0.5, 1.0), t.border, 0.0);
-    p.text(&note, x + (width - note.width()) * 0.5, y, t.text_faint);
-    y + 34.0
+    let rule = ((width - note.width() - 24.0) * 0.5).max(0.0);
+    p.rect(Rect::new(x, mid, rule, 1.0), t.border, 0.0);
+    p.rect(Rect::new(x + width - rule, mid, rule, 1.0), t.border, 0.0);
+    let words = Rect::new(x + (width - note.width()) * 0.5, y, note.width(), note.height());
+    // A column with no room for even the ellipsis shows the rule's place only.
+    if words.w > width {
+        return (y + 34.0, None);
+    }
+    p.text(&note, words.x, words.y, t.text_faint);
+    (y + 34.0, cut.then_some(words))
 }
 
 /// One end of what is marked: where its block comes in the order drawn,
@@ -1511,9 +1560,15 @@ impl Thread {
                     }
                 }
                 Entry::Summary { .. } => {
-                    y = divider(p, "Earlier messages were summarised to make room", (x, y, width));
+                    y = divider(p, "Earlier messages were summarised to make room", (x, y, width)).0;
                 }
-                Entry::Note { text } => y = divider(p, text, (x, y, width)),
+                Entry::Note { text } => {
+                    let (next, cut) = divider(p, text, (x, y, width));
+                    if let Some(words) = cut.filter(|_| p.clip().contains(ui.mouse)) {
+                        ui.tip(id(("note", index)), words, || Tip::text(note_told(text)));
+                    }
+                    y = next;
+                }
             }
             if let Some(clip) = clip {
                 p.set_clip(clip);
@@ -2226,6 +2281,57 @@ fn other_scheme(link: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_stays_in_its_column_however_long_it_is() {
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let palette = theme::Scheme::Black.palette();
+        // A command sent to the background names itself by all it runs.
+        let command = "A background task finished: gh run watch 49304225991 --interval 30 --exit-status \
+                       > /tmp/parser/ci_watch.txt 2>&1; echo \"exit=$?\" >> /tmp/parser/ci_watch.txt";
+        let script = "A background task failed: set -e\ncargo build --release\n\tcargo test --workspace";
+        let endless = "né".repeat(40_000);
+        for width in [0.0, 60.0, 320.0, 760.0, 1200.0] {
+            let mut instances = Vec::new();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            for text in [command, script, endless.as_str()] {
+                let (next, words) = divider(&mut p, text, (200.0, 100.0, width));
+                assert!((next - 134.0).abs() < f32::EPSILON, "a note is as tall as its row is counted");
+                let Some(words) = words else {
+                    // Nothing to tell: it is all there, or there is no column to speak of.
+                    let whole = !text.contains('\n') && p.layout(text, theme::TINY, None).width() <= width - 80.0;
+                    assert!(whole || width < 1.0, "{width}: less than it says, and no tooltip for the rest");
+                    continue;
+                };
+                assert!(words.x >= 200.0 && words.x + words.w <= 200.0 + width.max(0.1), "{width}: {words:?}");
+                assert!(words.h < 20.0, "{width}: one line, {words:?}");
+            }
+            // Every rule and letter of them is inside the column.
+            assert!(instances.len() > 6 || width < 1.0, "{width}: rules and letters were drawn");
+            let wide = instances.iter().map(|i| i.rect[0] + i.rect[2]).fold(0.0, f32::max);
+            assert!(wide <= 200.0 + width.max(0.1) + 0.5, "{width}: drawn to {wide}");
+        }
+        // One that fits is shown as it is, between its rules, with nothing left to tell.
+        let mut instances = Vec::new();
+        let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+        let short = "Forked from \u{201c}Billing\u{201d}";
+        let (note, cut) = note_line(&p, short, 760.0);
+        assert!(!cut && (note.width() - p.layout(short, theme::TINY, None).width()).abs() < f32::EPSILON);
+        assert!(divider(&mut p, short, (200.0, 100.0, 760.0)).1.is_none());
+    }
+
+    #[test]
+    fn a_note_is_made_one_line_only_when_it_is_not() {
+        assert!(matches!(one_line("Summarised · 39.6k → 11.1k tokens", 320), Cow::Borrowed(_)));
+        assert_eq!(one_line("set -e\r\ncargo\tbuild", 320), "set -e  cargo build");
+        // Cut between characters, never inside one.
+        assert_eq!(one_line("née Æsir", 2), "né…");
+        assert_eq!(one_line("né", 2), "né");
+        assert_eq!(note_told(&"é".repeat(NOTE_TOLD + 5)).chars().count(), NOTE_TOLD + 1);
+        assert_eq!(note_told("a\nb"), "a\nb", "a tooltip keeps the lines");
+    }
 
     #[test]
     fn page_keys_move_what_is_shown_and_let_go_of_its_end() {
