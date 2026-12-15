@@ -2122,12 +2122,15 @@ impl Thread {
         } else {
             mix(t.text_faint, t.text_muted, hover)
         };
-        icon::draw(p, icon::BRAIN, (x + 7.0, y + 11.0), 14.0, color);
-        let label = if writing { "Thinking" } else { "Thought" };
-        let label_w = p.label(label, theme::SMALL, x + 22.0, y + 2.0, color);
+        // The icon, the word and the chevron share the middle of the row, whatever the word's line is tall.
+        let mid = y + 11.0;
+        icon::draw(p, icon::BRAIN, (x + 7.0, mid), 14.0, color);
+        let label = p.layout(if writing { "Thinking" } else { "Thought" }, theme::SMALL, None);
+        let label_w = label.width();
+        p.text(&label, x + 22.0, mid - label.height() * 0.5, color);
         if !text.trim().is_empty() {
             let glyph = if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
-            icon::draw(p, glyph, (x + 22.0 + label_w + 11.0, y + 11.0), 13.0, fade(color, 0.8));
+            icon::draw(p, glyph, (x + 22.0 + label_w + 11.0, mid), 13.0, fade(color, 0.8));
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) && !self.open.remove(&key) {
