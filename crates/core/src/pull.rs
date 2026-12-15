@@ -8,7 +8,9 @@
 //! says is taken: a command is read as a shell would split it (`commands`),
 //! never run, and nothing is asked of GitHub here. What a call does not say
 //! (the title of a pull request it merged by number) stays empty; the app
-//! may ask the user's `gh` for it ([`crate::git::Job::PullNamed`]).
+//! may ask the user's `gh` for it ([`crate::git::Job::PullNamed`]). A call
+//! that does not say which pull request it was about, and nothing before it
+//! does either, makes no card ([`PullEvent::tells`]): it would say nothing.
 //!
 //! A command comes from a model: nothing in it is trusted. What is read of
 //! it is bounded in length, in depth ([`DEEPEST`]) and in how far back a
@@ -98,6 +100,20 @@ impl PullEvent {
         asked.then_some(self.named.as_str())
     }
 
+    /// Whether it says which pull request it is: by its number, or by the branch it was named
+    /// by. One that says neither (the branch checked out was merged, and nothing tells which
+    /// that was) makes no card: there is nothing a card could say of it, or open.
+    #[must_use]
+    pub fn tells(&self) -> bool {
+        self.number > 0 || !self.named.is_empty()
+    }
+
+    /// The branch it was named by, while that is all that is known of it.
+    #[must_use]
+    pub fn branch(&self) -> Option<&str> {
+        (self.number == 0 && !self.named.is_empty()).then_some(self.named.as_str())
+    }
+
     /// Whether `before`, an earlier call, was about the same repository as far as either says:
     /// by name where both name it, else by having looked in the same place.
     fn beside(&self, before: &Self) -> bool {
@@ -105,6 +121,14 @@ impl PullEvent {
             return self.repo == before.repo;
         }
         self.place != Place::Unknown && self.place == before.place
+    }
+
+    /// Whether it settled `open`, which the same command opened before it for the branch checked
+    /// out: by having named none, which means that branch's (an agent that opens and merges in one
+    /// go cannot name it: its number is not known before the command runs), or by its number.
+    fn settles(&self, open: &Self) -> bool {
+        let same = if self.number == 0 { self.named.is_empty() } else { self.number == open.number };
+        same && self.beside(open)
     }
 
     /// Takes what it does not say itself from the call before it in the
@@ -335,6 +359,9 @@ fn given<'a>(name: &str, words: &'a [String]) -> Option<&'a str> {
 /// printed, starting in `place`.
 fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> Option<PullEvent> {
     let mut found = None;
+    // The pull request these commands opened themselves and have not settled since, as long as
+    // the branch it was opened for is the one checked out.
+    let mut opened: Option<PullEvent> = None;
     // The repository `gh` was told to look in for every command after (`export GH_REPO=…`).
     let mut exported: Option<&str> = None;
     for (index, Step { words, .. }) in steps.iter().enumerate() {
@@ -355,6 +382,11 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
                 exported = given("GH_REPO", &words[at + 1..]).or(exported);
                 continue;
             }
+            // Another branch may be checked out from here on.
+            "git" | "git.exe" if words[at + 1..].iter().any(|word| word == "checkout" || word == "switch") => {
+                opened = None;
+                continue;
+            }
             _ => {}
         }
         if !(program == "gh" || program.eq_ignore_ascii_case("gh.exe")) {
@@ -363,6 +395,9 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
         let [kind, verb, args @ ..] = &words[at + 1..] else { continue };
         if kind != "pr" {
             continue;
+        }
+        if verb == "checkout" {
+            opened = None;
         }
         // Whether the call would have failed had this command: nothing after it hides how it ended.
         let told = steps[index..steps.len() - 1].iter().all(|step| step.then == Then::And);
@@ -373,14 +408,17 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
             "close" => settled(args, output, PullState::Closed, repo).filter(|_| told || !failed(output)),
             _ => None,
         };
+        let Some(mut event) = event else { continue };
         // Told which repository, it looked nowhere: only that name says which it was.
-        let event = event.map(|mut event| {
-            if event.place != Place::Unknown {
-                event.place = place.clone();
-            }
-            event
-        });
-        found = event.or(found);
+        if event.place != Place::Unknown {
+            event.place = place.clone();
+        }
+        if matches!(event.state, PullState::Open | PullState::Draft) {
+            opened = Some(event.clone());
+        } else if let Some(open) = opened.take_if(|open| event.settles(open)) {
+            event.take(open);
+        }
+        found = Some(event);
     }
     found
 }
@@ -1097,6 +1135,50 @@ mod tests {
         // The last thing a command did to one is what it left.
         let both = read(&ran("gh pr create -t 'Add forks' && gh pr merge --squash", "https://github.com/a/b/pull/2"));
         assert_eq!(both.unwrap().state, PullState::Merged);
+    }
+
+    #[test]
+    fn a_merge_that_names_none_is_of_the_one_its_own_command_opened() {
+        let page = "https://github.com/acme/rocket/pull/15";
+        // Opened and merged in one go, as an agent does a small fix: the merge names none, since the
+        // number is not known before the command runs.
+        let one_go = "git commit -qam \"Fix the wait\" && git push -q -u origin fix/wait 2>/dev/null\n\
+                      gh pr create --title \"Wait for the delivery\" --body \"As said.\" | head -1\n\
+                      gh pr merge --squash --delete-branch 2>&1 | tail -1; git fetch -q";
+        let merged = read(&ran(one_go, &format!("{page}\n"))).unwrap();
+        assert_eq!(
+            (merged.state, merged.number, merged.title.as_str()),
+            (PullState::Merged, 15, "Wait for the delivery")
+        );
+        assert_eq!((merged.url.as_str(), merged.repo.as_str(), merged.named.as_str()), (page, "acme/rocket", page));
+        assert!(merged.tells() && !merged.wants());
+        let closed = read(&ran("gh pr create -d -t 'Try it' && gh pr close -c 'No.'", page)).unwrap();
+        assert_eq!((closed.state, closed.number, closed.title.as_str()), (PullState::Closed, 15, "Try it"));
+        // Another one settled in between does not take its place.
+        let after = read(&ran("gh pr create -t 'Try it'; gh pr merge 12 -s; gh pr merge -s", page)).unwrap();
+        assert_eq!((after.number, after.title.as_str()), (15, "Try it"));
+        let other = read(&ran("gh pr create -t 'Try it'; gh pr merge 12 -s", page)).unwrap();
+        assert_eq!((other.number, other.title.as_str(), other.url.as_str()), (12, "", ""));
+
+        // Where the merge may have meant another branch's, it is not guessed at: the command went
+        // elsewhere, checked out another branch, opened it in a repository it named, or hid its page.
+        for apart in [
+            "gh pr create -t 'Try it' && cd ../other && gh pr merge -s",
+            "gh pr create -t 'Try it'; git checkout main; gh pr merge -s",
+            "gh pr create -t 'Try it'; git -C . switch -q main; gh pr merge -s",
+            "gh pr create -t 'Try it'; gh pr checkout 3; gh pr merge -s",
+            "gh pr create -t 'Try it' -R acme/rocket; gh pr merge -s",
+            "gh pr create -t 'Try it' >/dev/null; gh pr merge -s",
+        ] {
+            let printed = if apart.contains("/dev/null") { "" } else { page };
+            let merged = read(&ran(apart, printed)).unwrap();
+            assert_eq!((merged.state, merged.number, merged.title.as_str()), (PullState::Merged, 0, ""), "{apart}");
+            assert!(!merged.tells(), "{apart}: a card could not say which one it was");
+        }
+        // Named by its branch, it says which one it is, and `gh` is asked for the rest.
+        let branch = read(&ran("gh pr create -t 'Try it'; gh pr merge fix/wait -s", page)).unwrap();
+        assert_eq!((branch.number, branch.branch(), branch.ask()), (0, Some("fix/wait"), Some("fix/wait")));
+        assert!(branch.tells());
     }
 
     #[test]

@@ -977,7 +977,8 @@ fn snapshots() {
             edits
         };
         // What the agent did to pull requests, as cards in the conversation: opened, opened as a draft,
-        // merged and closed. The second message went with another model, which a line says.
+        // merged, closed, opened and merged in one go, and merged by its branch's name. The second
+        // message went with another model, which a line says.
         let pulls = || {
             let mut pulls = shell();
             let turn = pulls.current.clone().unwrap_or_default();
@@ -1016,6 +1017,14 @@ fn snapshots() {
             let mut events = vec![AgentEvent::ReplyStarted];
             events.extend(ran("p3", "gh pr merge 128 --squash --delete-branch", ""));
             events.extend(ran("p4", "gh pr close 129 --comment 'Folded into the fuzzing work.'", ""));
+            // Opened and merged by one command, which names none; and one named by its branch, of
+            // which only GitHub could say more.
+            events.extend(ran(
+                "p5",
+                "git commit -qam 'Say which escape was kept' && git push -qu origin docs/escapes\ngh pr create --title 'Say which escape was kept' --body 'A line in the guide.' | head -1\ngh pr merge --squash --delete-branch 2>&1 | tail -1",
+                "https://github.com/acme/parser/pull/130\n",
+            ));
+            events.extend(ran("p6", "gh pr merge chore/fuzz-seeds --squash", ""));
             events.push(said("Merged the fix and closed the draft."));
             events.push(AgentEvent::TurnEnded { problem: None });
             for event in events {

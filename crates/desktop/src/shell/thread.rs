@@ -64,6 +64,10 @@ struct Row {
     changed: Option<(u32, u32)>,
 }
 
+/// Where the pieces being drawn stand: the first half of their layout keys, and the entries of
+/// the conversation before the reply they are of, which a subagent's pieces have none of.
+type Base<'a> = (usize, Option<&'a [Entry]>);
+
 /// What a tool call did to a pull request, read once from the call rather than at every frame.
 struct PullCard {
     /// The lengths of the call's input and answer it was read from.
@@ -504,11 +508,8 @@ pub(super) struct Thread {
     pub clicked_change: Option<(usize, String)>,
     /// The fork button of a message that was just clicked, for the shell to open the fork.
     pub clicked_fork: Option<Cut>,
-    /// What each tool call that came into view did to a pull request ([`pull::event`]).
+    /// What each tool call that came into view did to a pull request ([`Thread::pull`]).
     pulls: HashMap<(usize, usize), PullCard>,
-    /// Cards read this frame that miss something: once the frame is drawn, each takes what an
-    /// earlier call of the conversation said of its pull request ([`Thread::settle_pulls`]).
-    unsettled: Vec<(usize, usize)>,
     /// What GitHub was asked about for a card ([`PullEvent::ask`]), each once, with what it
     /// answered: a card that is read again (the entries moved) takes it from here.
     asked_pulls: HashMap<String, Option<PullRequest>>,
@@ -604,7 +605,6 @@ impl Thread {
             clicked_change: None,
             clicked_fork: None,
             pulls: HashMap::new(),
-            unsettled: Vec::new(),
             asked_pulls: HashMap::new(),
             wanted_pulls: Vec::new(),
             guessing: None,
@@ -897,7 +897,6 @@ impl Thread {
         self.cache.clear();
         self.rows.clear();
         self.pulls.clear();
-        self.unsettled.clear();
         self.touched.clear();
         self.seen.clear();
         self.open.clear();
@@ -987,37 +986,32 @@ impl Thread {
         known
     }
 
-    /// What the tool call `call` at `key` did to a pull request, if anything: read from the call
-    /// once it has answered, not at every frame.
-    fn pull(&mut self, key: (usize, usize), call: &ToolUse) -> Option<Rc<PullEvent>> {
+    /// What the tool call `call` at `key` did to a pull request, if it says which one: read from
+    /// the call once it has answered, not at every frame. What the call does not say is taken
+    /// then too, so that a card is whole the first time it shows and never comes or goes after:
+    /// from the calls before it that were about the same pull request (`earlier`: the
+    /// conversation's entries before its reply, and that reply's blocks before the call), or else
+    /// by having GitHub asked ([`Thread::wanted_pulls`]). A subagent's calls are not the
+    /// conversation's and have no `earlier`: only GitHub can say more of them.
+    fn pull(
+        &mut self,
+        key: (usize, usize),
+        call: &ToolUse,
+        earlier: Option<(&[Entry], &[Block])>,
+    ) -> Option<Rc<PullEvent>> {
         let of = (call.input.len(), call.output.as_ref()?.len());
         if let Some(known) = self.pulls.get(&key).filter(|known| known.of == of) {
             return known.event.clone();
         }
-        let event = pull::event(call, &self.session.folder()).map(Rc::new);
-        if event.as_ref().is_some_and(|event| event.wants()) {
-            self.unsettled.push(key);
-        }
-        self.pulls.insert(key, PullCard { of, event: event.clone() });
-        event
-    }
-
-    /// Fills the cards that were read this frame and miss a title or a page: from the call
-    /// before them in the conversation that was about the same pull request, or else by having
-    /// GitHub asked ([`Thread::wanted_pulls`]). Returns whether a card changed.
-    fn settle_pulls(&mut self) -> bool {
-        let mut changed = false;
-        for key in std::mem::take(&mut self.unsettled) {
-            let Some(mut event) = self.pulls.get(&key).and_then(|card| card.event.as_deref()).cloned() else {
-                continue;
-            };
-            // A subagent's calls are not the conversation's: only GitHub can say more of them.
-            if let Some(Entry::Reply(reply)) = self.session.entries.get(key.0) {
-                let before = self.session.entries[..key.0].iter().rev().flat_map(|entry| match entry {
+        let folder = self.session.folder();
+        let mut event = pull::event(call, &folder);
+        if let Some(event) = event.as_mut().filter(|event| event.wants()) {
+            if let Some((entries, blocks)) = earlier {
+                let before = entries.iter().rev().flat_map(|entry| match entry {
                     Entry::Reply(reply) => reply.blocks.iter().rev(),
                     _ => [].iter().rev(),
                 });
-                event.follow(reply.blocks.iter().take(key.1).rev().chain(before), &self.session.folder());
+                event.follow(blocks.iter().rev().chain(before), &folder);
             }
             if let Some(named) = event.ask().map(str::to_owned) {
                 match self.asked_pulls.get(&named) {
@@ -1029,12 +1023,11 @@ impl Thread {
                     }
                 }
             }
-            if let Some(card) = self.pulls.get_mut(&key).filter(|card| card.event.as_deref() != Some(&event)) {
-                card.event = Some(Rc::new(event));
-                changed = true;
-            }
         }
-        changed
+        // One that cannot say which pull request it was about is no card: it would say nothing.
+        let event = event.filter(PullEvent::tells).map(Rc::new);
+        self.pulls.insert(key, PullCard { of, event: event.clone() });
+        event
     }
 
     /// GitHub answered about the pull request a card names by `named`: the cards that miss
@@ -1241,9 +1234,6 @@ impl Thread {
             self.draw_main(p, ui, area, &entries, agent, actions);
         }
         self.session.entries = entries;
-        if !self.unsettled.is_empty() && self.settle_pulls() {
-            ui.animating = true;
-        }
         self.order.truncate(self.drawn);
         ui.blocker = under;
         if self.find.as_mut().is_some_and(|find| find.draw(p, ui, area)) {
@@ -1441,7 +1431,7 @@ impl Thread {
             y = self.draw_prompt(p, ui, ((base, BRIEF_KEY), &brief, &[]), (x, y, width));
         }
         let live = self.running(call, self.busy);
-        y = self.draw_blocks(p, ui, (base, &call.sub, live), (x, y, width), agent, actions);
+        y = self.draw_blocks(p, ui, ((base, None), &call.sub, live), (x, y, width), agent, actions);
         if live && call.sub.is_empty() {
             y = self.draw_working(p, ui, (x, y), agent.1);
         }
@@ -1554,7 +1544,8 @@ impl Thread {
                     // Under the last reply of a run that is over: the files the run changed.
                     let touched = if ends { self.take_touched(index, entries) } else { None };
                     let files = touched.as_ref().map_or(&[][..], |(_, files)| files.as_slice());
-                    y = self.draw_reply(p, ui, (index, reply, live), (x, y, width), (agent, files), actions);
+                    let at = (index, &entries[..index]);
+                    y = self.draw_reply(p, ui, (at, reply, live), (x, y, width), (agent, files), actions);
                     if let Some(touched) = touched {
                         self.touched.insert(index, touched);
                     }
@@ -1734,13 +1725,14 @@ impl Thread {
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (index, reply, live): (usize, &Reply, bool),
+        ((index, before), reply, live): ((usize, &[Entry]), &Reply, bool),
         (x, y, width): (f32, f32, f32),
         (agent, files): ((&str, Color), &[FileCount]),
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let mut y = self.draw_blocks(p, ui, (index, &reply.blocks, live), (x, y, width), agent, actions);
+        let at = (index, Some(before));
+        let mut y = self.draw_blocks(p, ui, (at, &reply.blocks, live), (x, y, width), agent, actions);
         if !reply.problem.is_empty() {
             let problem = p.layout(&reply.problem, theme::SMALL, Some(width - 28.0));
             icon::draw(p, icon::ALERT, (x + 8.0, y + 9.0), 14.0, t.danger);
@@ -1859,12 +1851,14 @@ impl Thread {
     }
 
     /// The pieces of a reply, or of what a subagent said and did; `base`
-    /// is the first half of their layout keys. Returns where they end.
+    /// is the first half of their layout keys, and `before` the entries of
+    /// the conversation before a reply (a subagent's pieces have none).
+    /// Returns where they end.
     fn draw_blocks(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (base, blocks, live): (usize, &[Block], bool),
+        ((base, before), blocks, live): (Base, &[Block], bool),
         (x, mut y, width): (f32, f32, f32),
         agent: (&str, Color),
         actions: &mut Vec<Action>,
@@ -1908,7 +1902,7 @@ impl Thread {
                 Block::Tool(call) => {
                     y = self.draw_tool(p, ui, (key, call, live), (x, y, width), agent.1);
                     // What it did to a pull request shows as a card of its own.
-                    if let Some(event) = self.pull(key, call) {
+                    if let Some(event) = self.pull(key, call, before.map(|before| (before, &blocks[..b]))) {
                         y = Self::draw_pull(p, ui, (key, &event), (x, y, width), actions);
                     }
                 }
@@ -2026,10 +2020,13 @@ impl Thread {
             PullState::Closed => "Closed",
         };
         let state_w = p.label(state, theme::TINY, left, card.y + 30.0, mix(ink, t.text_muted, 0.25));
-        // Where it is: its repository and number, as far as the call said.
+        // Where it is: its repository and number, as far as the call said, or the branch it named.
         let mut place = event.repo.clone();
+        let gap = if place.is_empty() { "" } else { " " };
         if event.number > 0 && !event.title.is_empty() {
-            let _ = write!(place, "{}#{}", if place.is_empty() { "" } else { " " }, event.number);
+            let _ = write!(place, "{gap}#{}", event.number);
+        } else if let Some(branch) = event.branch() {
+            let _ = write!(place, "{gap}{branch}");
         }
         if !place.is_empty() {
             let mut place = p.layout(&format!("·  {place}"), theme::TINY, None);

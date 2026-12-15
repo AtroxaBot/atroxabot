@@ -4126,12 +4126,9 @@ mod tests {
         let asked = draw(&mut shell);
         let cards = shell.threads[&session].pull_cards();
         let shown: Vec<_> = cards.iter().map(|card| (card.state, card.number, card.title.as_str())).collect();
-        let expected = [
-            (PullState::Open, 128, "Add forks"),
-            (PullState::Merged, 128, "Add forks"),
-            (PullState::Closed, 90, ""),
-            (PullState::Merged, 0, ""),
-        ];
+        let expected =
+            [(PullState::Open, 128, "Add forks"), (PullState::Merged, 128, "Add forks"), (PullState::Closed, 90, "")];
+        // The last merge named none with none open any more: no card says "a pull request was merged" of it.
         assert_eq!(shown, expected, "a merge that named none is of the one the conversation opened, if any is open");
         assert_eq!(cards[1].url, "https://github.com/acme/rocket/pull/128");
         // GitHub is asked once about the one the conversation does not know, from the session's folder.
@@ -4158,7 +4155,7 @@ mod tests {
         shell.threads.get_mut(&session).unwrap().invalidate();
         assert!(lookups(&draw(&mut shell)).is_empty());
         let again = shell.threads[&session].pull_cards();
-        assert_eq!(again.len(), 4);
+        assert_eq!(again.len(), 3);
         assert_eq!(
             (again[2].title.as_str(), again[2].url.as_str()),
             ("Older work", "https://github.com/acme/rocket/pull/90")
@@ -4167,7 +4164,15 @@ mod tests {
         ran(&mut shell, "f", "cd ../other && gh pr close 7", "");
         ran(&mut shell, "g", "gh pr close https://git.example.com/acme/rocket/pull/3", "");
         assert!(lookups(&draw(&mut shell)).is_empty(), "only this repository's, and only GitHub's own hosts");
-        assert_eq!(shell.threads[&session].pull_cards().len(), 6);
+        assert_eq!(shell.threads[&session].pull_cards().len(), 5);
+        // Opened and merged by one command, which could not name what it had yet to open: one whole card.
+        let page = "https://github.com/acme/rocket/pull/131";
+        ran(&mut shell, "h", "gh pr create -t 'One go' | head -1; gh pr merge -s 2>&1 | tail -1", page);
+        assert!(lookups(&draw(&mut shell)).is_empty(), "the call said all of it");
+        let cards = shell.threads[&session].pull_cards();
+        let last = cards.last().unwrap();
+        assert_eq!((cards.len(), last.state, last.number, last.title.as_str()), (6, PullState::Merged, 131, "One go"));
+        assert_eq!(last.url, page);
     }
 
     #[test]

@@ -196,7 +196,9 @@ which platform a provider is. Never use one as the app's own branding.
 - What a tool call did to a pull request is a card in the conversation (`core/src/pull.rs`, read from the
   call once: `Thread::pull`), and what a card lacks is asked from `gh` once (`git::pull_named`, which
   takes a name only when it cannot be a flag). The text it reads is the agent's: it never panics on it
-  and never shows a card for a call that failed or did nothing yet.
+  and never shows a card for a call that failed or did nothing yet, nor one that cannot say which pull
+  request it is (`PullEvent::tells`). A card is whole the frame it first shows: what the conversation
+  said before is taken when the call is read, never a frame later.
 - A fork (`Session::fork_at`, `Shell::fork`) is a session of the same agent, never a view of another: it
   shares the replies (`Arc`), has files of its own, and leaves the session it came from untouched.
 - An agent has no model or effort in its editor: both are chosen under the message box. There is no
