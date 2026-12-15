@@ -31,6 +31,13 @@ const GONE: &str = "No longer in its repository";
 const GONE_ROOM: f32 = 180.0;
 /// A repository offering more skills than this gets a filter.
 const FILTER_FROM: usize = 8;
+/// How wide the button is that installs or updates all there is.
+const ALL_W: f32 = 116.0;
+
+/// Whether a skill or a plugin is one the filter's text, in small letters, asks for.
+fn fits(wanted: &str, name: &str, description: &str) -> bool {
+    wanted.is_empty() || name.to_lowercase().contains(wanted) || description.to_lowercase().contains(wanted)
+}
 
 /// The library as the interface knows it.
 #[derive(Default)]
@@ -65,6 +72,10 @@ impl SkillsView {
             }
             Job::Install(skill, _) => {
                 self.busy.insert(skill.name.clone());
+                self.pending += 1;
+            }
+            Job::InstallAll(skills, _) => {
+                self.busy.extend(skills.iter().map(|skill| skill.name.clone()));
                 self.pending += 1;
             }
             Job::Remove(name) => {
@@ -108,6 +119,31 @@ impl SkillsView {
             Fetched::Ready(catalog) => Some((self.record.standing(name, &origin.source, catalog)?, &origin.source)),
             _ => None,
         }
+    }
+
+    /// The newer versions of installed skills their repositories have, by repository, leaving out
+    /// what is being changed already.
+    fn updates(&self) -> HashMap<Source, Vec<Skill>> {
+        let mut updates: HashMap<Source, Vec<Skill>> = HashMap::new();
+        for skill in self.installed.iter().filter(|skill| !self.busy.contains(&skill.name)) {
+            if let Some((Standing::Newer(newer), source)) = self.standing(&skill.name) {
+                updates.entry(source.clone()).or_default().push(newer.clone());
+            }
+        }
+        updates
+    }
+
+    /// What of `catalog` (read from `source`) is there to install or update, of the skills `wanted`
+    /// fits: each name once, as a click on its own row would install it.
+    fn waiting(&self, source: &Source, catalog: &Catalog, wanted: &str) -> Vec<(Skill, Offer)> {
+        let mut names = HashSet::new();
+        catalog
+            .skills()
+            .filter(|skill| fits(wanted, &skill.name, &skill.description))
+            .map(|skill| (skill, Offer::of(skill, source, self)))
+            .filter(|(skill, offer)| offer.waits() && names.insert(skill.name.as_str()))
+            .map(|(skill, offer)| (skill.clone(), offer))
+            .collect()
     }
 
     /// Fetches, once, the repositories installed skills came from, to see whether they have updates.
@@ -246,8 +282,17 @@ impl SkillsPage {
                      provider.";
         let mut y = title(p, (x, y, w), "Skills", about);
         p.label("Installed", theme::LABEL, x, y + 6.0, t.text);
-        y += 40.0;
         let view = &mut shell.skills;
+        // Every update the repositories have, in one go: worth a button from two.
+        let updates = view.updates();
+        if updates.values().map(Vec::len).sum::<usize>() > 1
+            && button(p, ui, Rect::new(x + w - ALL_W, y, ALL_W, 32.0), "Update all", ButtonStyle::Secondary, true)
+        {
+            for (source, skills) in updates {
+                view.start(Job::InstallAll(skills, source), actions);
+            }
+        }
+        y += 40.0;
         let mut job = None;
         for skill in &view.installed {
             let rect = Rect::new(x, y, w, ROW);
@@ -415,6 +460,19 @@ impl SkillsPage {
             view.start(Job::Fetch(source.clone()), actions);
         }
         let (mut job, mut opened) = (None, None);
+        // All it has to install or update, in one go (what the filter shows, once one is typed): from two.
+        if let Some(Fetched::Ready(catalog)) = view.catalogs.get(source) {
+            let wanted = self.filter.text(0).trim().to_lowercase();
+            let waiting = view.waiting(source, catalog, &wanted);
+            if waiting.len() > 1 {
+                let offers: Vec<Offer> = waiting.iter().map(|(_, offer)| *offer).collect();
+                let at = Rect::new(x + w - ALL_W, top + 28.0, ALL_W, 32.0);
+                if button(p, ui, at, all_label(&offers, !wanted.is_empty()), ButtonStyle::Secondary, true) {
+                    let skills = waiting.into_iter().map(|(skill, _)| skill).collect();
+                    job = Some(Job::InstallAll(skills, source.clone()));
+                }
+            }
+        }
         let end = match view.catalogs.get(source) {
             Some(Fetched::Ready(catalog)) => {
                 self.offers(p, ui, (x, y, w), visible, (source, catalog), view, (&mut job, &mut opened))
@@ -473,9 +531,7 @@ impl SkillsPage {
             y += 56.0;
         }
         let wanted = self.filter.text(0).trim().to_lowercase();
-        let fits = |name: &str, description: &str| {
-            wanted.is_empty() || name.to_lowercase().contains(&wanted) || description.to_lowercase().contains(&wanted)
-        };
+        let fits = |name: &str, description: &str| fits(&wanted, name, description);
         let shown = |y: f32| y + ROW >= visible.0 && y <= visible.1;
         let mut shown_any = false;
         for group in &catalog.groups {
@@ -531,16 +587,63 @@ impl SkillsPage {
     }
 }
 
+/// How a skill a repository offers stands with the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    /// It can be installed.
+    Install,
+    /// It is installed from here, and the repository has another version of it.
+    Update,
+    /// It is installed from here as the repository has it.
+    Installed,
+    /// Another skill has its name.
+    Taken,
+    /// It is being installed or removed.
+    Busy,
+}
+
+impl Offer {
+    /// How `skill`, offered by `source`, stands.
+    fn of(skill: &Skill, source: &Source, view: &SkillsView) -> Self {
+        let origin = view.record.installed.get(&skill.name);
+        let installed = view.installed.iter().any(|kept| kept.name == skill.name);
+        // The one installed from here: where it was, or (moved within the repository) what it is found as now.
+        let moved = matches!(view.standing(&skill.name), Some((Standing::Newer(newer), from)) if from == source && newer.path == skill.path);
+        let mine = moved || origin.is_some_and(|origin| origin.source == *source && origin.path == skill.path);
+        if view.busy.contains(&skill.name) {
+            Self::Busy
+        } else if installed && mine && origin.is_some_and(|origin| origin.digest == skill.digest) {
+            Self::Installed
+        } else if installed && mine {
+            Self::Update
+        } else if installed {
+            Self::Taken
+        } else {
+            Self::Install
+        }
+    }
+
+    /// Whether installing it is something to do.
+    fn waits(self) -> bool {
+        matches!(self, Self::Install | Self::Update)
+    }
+}
+
+/// What "all" of the skills that wait is called on its button: installing, unless every one is an update.
+fn all_label(waiting: &[Offer], filtered: bool) -> &'static str {
+    match (waiting.iter().all(|offer| *offer == Offer::Update), filtered) {
+        (true, false) => "Update all",
+        (true, true) => "Update these",
+        (false, false) => "Install all",
+        (false, true) => "Install these",
+    }
+}
+
 /// The control at the right of a skill a repository offers: Install, or
 /// what stands in its way. Returns the job a click asked for.
 fn offered(p: &mut Painter, ui: &mut Ui, rect: Rect, skill: &Skill, source: &Source, view: &SkillsView) -> Option<Job> {
     let t = p.theme;
-    let origin = view.record.installed.get(&skill.name);
-    let installed = view.installed.iter().any(|kept| kept.name == skill.name);
     let at = Rect::new(rect.right() - 108.0, rect.y + 13.0, 96.0, 32.0);
-    // The one installed from here: where it was, or (moved within the repository) what it is found as now.
-    let moved = matches!(view.standing(&skill.name), Some((Standing::Newer(newer), from)) if from == source && newer.path == skill.path);
-    let mine = moved || origin.is_some_and(|origin| origin.source == *source && origin.path == skill.path);
     let quiet = |p: &mut Painter, glyph: Option<char>, text: &str| {
         let width = p.layout(text, theme::SMALL, None).width();
         let right = rect.right() - 16.0;
@@ -549,23 +652,24 @@ fn offered(p: &mut Painter, ui: &mut Ui, rect: Rect, skill: &Skill, source: &Sou
             icon::draw(p, glyph, (right - width - 12.0, rect.y + 29.0), 14.0, t.text_faint);
         }
     };
-    if view.busy.contains(&skill.name) {
-        quiet(p, None, "Working…");
-        None
-    } else if installed && mine && origin.is_some_and(|origin| origin.digest == skill.digest) {
-        quiet(p, Some(icon::CHECK), "Installed");
-        None
-    } else if installed && mine {
-        button(p, ui, at, "Update", ButtonStyle::Secondary, true)
-            .then(|| Job::Install(Box::new(skill.clone()), source.clone()))
-    } else if installed {
-        // Another skill has its name.
-        quiet(p, None, "Name taken");
-        None
-    } else {
-        button(p, ui, at, "Install", ButtonStyle::Secondary, true)
-            .then(|| Job::Install(Box::new(skill.clone()), source.clone()))
-    }
+    let label = match Offer::of(skill, source, view) {
+        Offer::Busy => {
+            quiet(p, None, "Working…");
+            return None;
+        }
+        Offer::Installed => {
+            quiet(p, Some(icon::CHECK), "Installed");
+            return None;
+        }
+        Offer::Taken => {
+            quiet(p, None, "Name taken");
+            return None;
+        }
+        Offer::Update => "Update",
+        Offer::Install => "Install",
+    };
+    button(p, ui, at, label, ButtonStyle::Secondary, true)
+        .then(|| Job::Install(Box::new(skill.clone()), source.clone()))
 }
 
 /// The icon of where a repository is.
@@ -638,6 +742,62 @@ mod tests {
         // The repository drops the skill: said on its row, where the bin is.
         view.report(Report::Fetched { source: source.clone(), catalog: Ok(Box::default()) });
         assert_eq!(view.standing("pdf"), Some((Standing::Gone, &source)));
+    }
+
+    #[test]
+    fn all_a_repository_has_to_install_is_one_job() {
+        let mut view = SkillsView::default();
+        let source = Source::parse("me/skills").unwrap();
+        let other = Source::parse("you/skills").unwrap();
+        let origin = |source: &Source, name: &str, digest: &str| atroxabot_core::skills::Origin {
+            source: source.clone(),
+            path: format!("skills/{name}"),
+            digest: digest.into(),
+        };
+        // Installed: pdf as the repository has it, docx behind it, and a csv that came from elsewhere.
+        view.installed = vec![skill("pdf", "1"), skill("docx", "1"), skill("csv", "1")];
+        view.record.installed.insert("pdf".into(), origin(&source, "pdf", "1"));
+        view.record.installed.insert("docx".into(), origin(&source, "docx", "1"));
+        view.record.installed.insert("csv".into(), origin(&other, "csv", "1"));
+        let group = |skills: Vec<Skill>| atroxabot_core::skills::Group { skills, ..Default::default() };
+        let mut twice = skill("xlsx", "9");
+        twice.path = "more/xlsx".into();
+        let catalog = Catalog {
+            groups: vec![
+                group(vec![skill("pdf", "1"), skill("docx", "2"), skill("csv", "5"), skill("xlsx", "1")]),
+                group(vec![twice, skill("slides", "1")]),
+            ],
+            ..Catalog::default()
+        };
+        view.catalogs.insert(source.clone(), Fetched::Ready(Box::new(catalog.clone())));
+        let names = |waiting: &[(Skill, Offer)]| -> Vec<(String, Offer)> {
+            waiting.iter().map(|(skill, offer)| (skill.name.clone(), *offer)).collect()
+        };
+        // What is installed already and a name another skill has are left be; a name comes once.
+        let waiting = view.waiting(&source, &catalog, "");
+        let expected = [("docx", Offer::Update), ("xlsx", Offer::Install), ("slides", Offer::Install)];
+        assert_eq!(names(&waiting), expected.map(|(name, offer)| (name.to_owned(), offer)));
+        assert_eq!(waiting[1].0.path, "skills/xlsx", "the first of a name, as its own row would install");
+        assert_eq!(all_label(&[Offer::Update, Offer::Install], false), "Install all");
+        assert_eq!(all_label(&[Offer::Update, Offer::Update], false), "Update all");
+        // A filter narrows it to what is shown, and the button says so.
+        assert_eq!(names(&view.waiting(&source, &catalog, "sli")), [("slides".to_owned(), Offer::Install)]);
+        assert_eq!(all_label(&[Offer::Install], true), "Install these");
+
+        // Started, it is one job, and each of its skills is at work until it comes back.
+        let mut actions = Vec::new();
+        let skills: Vec<Skill> = waiting.into_iter().map(|(skill, _)| skill).collect();
+        view.start(Job::InstallAll(skills, source.clone()), &mut actions);
+        assert!(matches!(&actions[..], [Action::Skills(Job::InstallAll(skills, _))] if skills.len() == 3));
+        assert!(["docx", "xlsx", "slides"].iter().all(|name| view.busy.contains(*name)));
+        assert!(view.waiting(&source, &catalog, "").is_empty() && view.updates().is_empty(), "nothing twice");
+        let record = view.record.clone();
+        view.report(Report::Library { skills: view.installed.clone(), record, problem: None });
+        assert!(view.busy.is_empty());
+        // The updates of the installed skills, by the repository each came from.
+        let updates = view.updates();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[&source].iter().map(|skill| skill.digest.as_str()).collect::<Vec<_>>(), ["2"]);
     }
 
     #[test]

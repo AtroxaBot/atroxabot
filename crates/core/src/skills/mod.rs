@@ -266,6 +266,24 @@ impl Library {
         self.save(&record)
     }
 
+    /// Installs each of `skills` (offered by `source`), going on past one that fails.
+    ///
+    /// # Errors
+    /// What the first that failed said, and how many more failed.
+    pub fn install_all(&self, skills: &[Skill], source: &Source) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for skill in skills {
+            if let Err(problem) = self.install(skill, source) {
+                failed.push(problem);
+            }
+        }
+        match failed.len() {
+            0 => Ok(()),
+            1 => Err(failed.swap_remove(0)),
+            more => Err(format!("{} {} more could not be installed either.", failed[0], more - 1)),
+        }
+    }
+
     /// Takes the skill `name` out of the library.
     ///
     /// # Errors
@@ -315,6 +333,8 @@ pub enum Job {
     Fetch(Source),
     /// Install a skill a repository offers.
     Install(Box<Skill>, Source),
+    /// Install several skills a repository offers, one after another.
+    InstallAll(Vec<Skill>, Source),
     /// Remove an installed skill.
     Remove(String),
     /// Add a repository to look in.
@@ -362,6 +382,7 @@ pub fn run(job: Job) -> Report {
             let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
             match job {
                 Job::Install(skill, source) => library.install(&skill, &source).err(),
+                Job::InstallAll(skills, source) => library.install_all(&skills, &source).err(),
                 Job::Remove(name) => library.remove(&name).err(),
                 Job::AddRepository(source) => library.add_repository(source).err(),
                 Job::RemoveRepository(source) => library.remove_repository(&source).err(),
@@ -727,6 +748,25 @@ mod tests {
 
         library.remove("pdf").unwrap();
         assert!(library.skills().is_empty() && library.record().installed.is_empty());
+
+        // Several at once: each that can be is installed, and what could not be is said.
+        let csv_dir = repo.join("skills").join("csv");
+        fs::create_dir_all(&csv_dir).unwrap();
+        fs::write(csv_dir.join("SKILL.md"), "---\nname: csv\ndescription: Tables.\n---\nRead it.").unwrap();
+        let both = library.fetch(&source).unwrap();
+        let mut offered: Vec<Skill> = both.skills().cloned().collect();
+        assert_eq!(offered.len(), 2);
+        let lost = |name: &str| Skill { name: name.into(), dir: repo.join("skills").join(name), ..Skill::default() };
+        offered.insert(1, lost("gone"));
+        let problem = library.install_all(&offered, &source).unwrap_err();
+        assert!(problem.starts_with("Could not install gone") && !problem.contains("more"), "{problem}");
+        let names: Vec<String> = library.skills().into_iter().map(|skill| skill.name).collect();
+        assert_eq!(names, ["csv", "pdf"], "one that fails does not stop the rest");
+        assert_eq!(library.record().installed.len(), 2);
+        offered.push(lost("away"));
+        assert!(library.install_all(&offered, &source).unwrap_err().ends_with("1 more could not be installed either."));
+        assert!(library.install_all(&offered[..1], &source).is_ok());
+        assert!(library.install_all(&[], &source).is_ok());
         assert!(library.remove("../repo").is_err() && repo.exists(), "never outside the library");
         fs::remove_dir_all(base).unwrap();
     }
