@@ -659,18 +659,21 @@ fn count(spent: &mut Vec<Spent>, model: &str, usage: Usage) {
     }
 }
 
-/// What `now` counts beyond `before`, model by model; a model nothing was added for is left out. A
-/// count that fell was started over (another conversation, or totals the binary did not take up
-/// again): all of it is new.
-fn since(before: &[Spent], now: &[Spent]) -> Vec<Spent> {
+/// What `now` counts beyond `before`, model by model; a model nothing was added for is left out.
+/// `None` where a count fell: the two are not of one running count, and nothing is known by them.
+fn since(before: &[Spent], now: &[Spent]) -> Option<Vec<Spent>> {
     let fell = |was: &Usage, is: &Usage| {
         was.input_tokens > is.input_tokens
             || was.output_tokens > is.output_tokens
             || was.cached_tokens > is.cached_tokens
             || was.cache_write_tokens > is.cache_write_tokens
     };
+    let is = |model: &str| now.iter().find(|now| now.model == model).map_or(Usage::default(), |now| now.usage);
+    if before.iter().any(|was| fell(&was.usage, &is(&was.model))) {
+        return None;
+    }
     let added = now.iter().map(|now| {
-        let was = before.iter().find(|was| was.model == now.model).filter(|was| !fell(&was.usage, &now.usage));
+        let was = before.iter().find(|was| was.model == now.model);
         let (was, paid) = was.map_or((Usage::default(), 0.0), |was| (was.usage, was.cost));
         let usage = Usage {
             input_tokens: now.usage.input_tokens - was.input_tokens,
@@ -680,7 +683,26 @@ fn since(before: &[Spent], now: &[Spent]) -> Vec<Spent> {
         };
         Spent { model: now.model.clone(), usage, cost: (now.cost - paid).max(0.0) }
     });
-    added.filter(|spent| !spent.usage.is_empty() || spent.cost > 0.0).collect()
+    Some(added.filter(|spent| !spent.usage.is_empty() || spent.cost > 0.0).collect())
+}
+
+/// `turn`, whose requests are known but not what they cost, with the cost of each model's as the
+/// session's count of that model (`counted`) tells: the share of it that the turn's tokens are, each
+/// kind weighed as Anthropic prices them beside each other (the same for every model of theirs).
+fn priced(turn: Vec<Spent>, counted: &[Spent]) -> Vec<Spent> {
+    let weight = |usage: &Usage| {
+        let fresh = usage.input_tokens.saturating_sub(usage.cached_tokens).saturating_sub(usage.cache_write_tokens);
+        fresh as f64
+            + 0.1 * usage.cached_tokens as f64
+            + 1.25 * usage.cache_write_tokens as f64
+            + 5.0 * usage.output_tokens as f64
+    };
+    let price = |spent: Spent| {
+        let all = counted.iter().find(|all| all.model == spent.model).filter(|all| !all.usage.is_empty());
+        let cost = all.map_or(0.0, |all| all.cost * (weight(&spent.usage) / weight(&all.usage)).min(1.0));
+        Spent { cost, ..spent }
+    };
+    turn.into_iter().map(price).collect()
 }
 
 /// Turns the binary's events into the app's, keeping what a turn needs
@@ -763,11 +785,20 @@ impl Mapper {
     /// what was added since the count before it, the requests of its subagents and the binary's own
     /// among them. Where that count is not known, or the binary says none, the turn's `own` requests
     /// are all that is known of it, at `cost`, what the running total grew by.
+    ///
+    /// A binary that takes a conversation up again goes on from the count it last kept, which is not
+    /// always the last it said: one that was ended kept an older one. Its count is then lower than the
+    /// one before it, or grew by less than the turn's messages say. Neither is what the turn used (the
+    /// whole of a lower count is the session's, all over again): what its messages counted is.
     fn spent(&mut self, models: &[sdk::ModelUsage], own: sdk::Usage, cost: f64) -> (Vec<Spent>, Vec<Spent>, f64) {
         let counted: Vec<Spent> = models.iter().map(counted).collect();
         let before = self.metered.as_ref().filter(|_| !counted.is_empty());
+        let prompt = |turn: &[Spent]| turn.iter().map(|spent| spent.usage.input_tokens).sum::<u64>();
         let (turn, cost) = if let Some(before) = before {
-            let turn = since(before, &counted);
+            let seen = &self.spending.turn;
+            let turn = since(before, &counted)
+                .filter(|turn| prompt(turn) >= prompt(seen))
+                .unwrap_or_else(|| priced(seen.clone(), &counted));
             let summed: f64 = turn.iter().map(|spent| spent.cost).sum();
             (turn, if summed > 0.0 { summed } else { cost })
         } else {
@@ -2080,9 +2111,45 @@ mod tests {
         // A turn nothing was counted for (a command) used nothing, and says only the totals again.
         let idle = mapper.map(counting(&[("haiku", [2, 0, 21_339, 4], 0.25), ("opus", [6, 43_367, 40_106, 223], 1.0)]));
         assert_eq!(spent_of(&idle), (Vec::new(), 0.0, 2));
-        // Totals that fell were started over: all of them are the turn's.
-        let over = mapper.map(counting(&[("opus", [1, 10, 0, 3], 0.125)]));
-        assert_eq!(spent_of(&over), (vec![("opus".into(), [11, 10, 0, 3])], 0.125, 1));
+    }
+
+    #[test]
+    fn a_count_the_binary_took_up_from_an_older_one_is_not_counted_again() {
+        let kept = |input: u64| Spent { model: "opus".into(), usage: Usage::new(input, 1_000), cost: 300.0 };
+        let request = |id: &str, read: u64, wrote: u64| sdk::Event::Assistant {
+            id: id.into(),
+            uuid: String::new(),
+            blocks: Vec::new(),
+            model: "opus".into(),
+            parent_tool_use_id: None,
+            usage: sdk::Usage { cache_read_input_tokens: read, output_tokens: wrote, ..sdk::Usage::default() },
+            error: None,
+        };
+        let opus = |read: u64, wrote: u64| vec![("opus".to_owned(), [read, read, 0, wrote])];
+        // The app last heard 900 million; the binary that was started again goes on from 600 it had kept.
+        let mut mapper = Mapper { metered: Some(vec![kept(900_000_000)]), total: 300.0, ..Mapper::default() };
+        mapper.map(request("m1", 1_000_000, 20));
+        mapper.map(request("m2", 2_000_000, 30));
+        let first = mapper.map(counting(&[("opus", [0, 603_000_000, 0, 1_000], 201.0)]));
+        let (turn, cost, _) = spent_of(&first);
+        assert_eq!(turn, opus(3_000_000, 50), "the turn's requests, not the session's all over again");
+        assert!((0.9..1.1).contains(&cost), "about its share of the session's cost: {cost}");
+        // The turns after it are what was added to that count again.
+        mapper.map(request("m3", 1_000_000, 5));
+        let next = mapper.map(counting(&[("opus", [0, 604_500_000, 0, 1_010], 201.5)]));
+        assert_eq!(spent_of(&next), (opus(1_500_000, 10), 0.5, 1));
+
+        // A turn longer than what the binary had forgotten: the count grew, but by too little.
+        let mut mapper = Mapper { metered: Some(vec![kept(900_000_000)]), total: 300.0, ..Mapper::default() };
+        mapper.map(request("m1", 50_000_000, 400));
+        let long = mapper.map(counting(&[("opus", [900_000_000, 10_000_000, 0, 1_400], 303.0)]));
+        assert_eq!(spent_of(&long).0, opus(50_000_000, 400));
+
+        // A count that did start from nothing says what the messages say.
+        let mut mapper = Mapper { metered: Some(vec![kept(900_000_000)]), total: 300.0, ..Mapper::default() };
+        mapper.map(request("m1", 10, 3));
+        let over = mapper.map(counting(&[("opus", [0, 10, 0, 3], 0.125)]));
+        assert_eq!(spent_of(&over), (opus(10, 3), 0.125, 1));
     }
 
     #[test]
