@@ -251,8 +251,11 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
   `merge_pull_request`. `gh pr merge --auto`, `--web` and a dry run show nothing, since nothing happened
   yet; nor does a merge whose failure the rest of the command could have hidden (`gh pr merge 5 | tee
   log`, `gh pr merge 5; true`), unless what it printed says it went through. A merge that named no pull
-  request takes the one the conversation opened, when it opened only one in that repository; what the
-  call did not say (the title of a pull request merged by its number) is asked from `gh pr view` once.
+  request takes the one its own command opened just before (an agent that opens and merges in one go
+  cannot name it yet), or else the one the conversation opened, when it opened only one in that
+  repository; where neither says which it was, no card is shown, since it could say nothing and open
+  nothing. What the call did not say (the title of a pull request merged by its number or its branch) is
+  asked from `gh pr view` once; until then a card names the branch.
   That is asked only for a command that ran in the session's folder, where a number means that pull
   request, and for a page on GitHub itself (github.com, or a company's `*.ghe.com`): a command that went
   to another folder or named another repository keeps the card the call made. Without `gh` the card
