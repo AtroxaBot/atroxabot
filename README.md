@@ -663,6 +663,9 @@ server-side compaction on its own API, by a request of the app's elsewhere.
     *Update*. An update replaces the skill's folder, so a file its repository dropped goes with it, and
     a skill its repository renamed or moved is replaced by the new one rather than kept beside it. One
     its repository no longer has says so (*No longer in its repository*) and stays until you remove it.
+  - From two skills to install or update, a repository's page has *Install all* (*Update all* when
+    every one is an update; with a filter typed, *Install these*: only what the filter shows), and the
+    list of installed skills has *Update all*. One that fails does not stop the others.
   - A Claude account gets the library as a plugin for the session (`--plugin-dir`), so its skills are
     also listed as `library:<name>` there. An API agent gets a `skill` tool that lists them and loads one,
     and may read a skill's files. A change reaches an agent's next session (an API session keeps the

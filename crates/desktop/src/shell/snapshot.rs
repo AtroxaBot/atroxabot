@@ -779,6 +779,22 @@ fn snapshots() {
             shell.modal = Some(Modal::Settings(Box::new(settings)));
             shell
         };
+        // Both installed skills have an update: one button takes them all.
+        let mut behind = skilled(None);
+        if let Ok(mine) = Source::parse("acme/agent-skills") {
+            let newer = Skill {
+                name: "release-notes".into(),
+                path: "skills/release-notes".into(),
+                digest: "8".into(),
+                ..Skill::default()
+            };
+            let catalog = Catalog {
+                name: "acme-agent-skills".into(),
+                groups: vec![Group { skills: vec![newer], ..Group::default() }],
+                ..Catalog::default()
+            };
+            behind.skills.catalogs.insert(mine, Fetched::Ready(Box::new(catalog)));
+        }
         // The MCP servers, with what each Claude account brings: its connectors, connected or to connect.
         let mut connected = settings(Tab::Integrations);
         let server = |name: &str, status: &str, source: &str, tools: usize, error: &str| ClaudeMcpServer {
@@ -1118,6 +1134,7 @@ fn snapshots() {
             ("settings-integrations", connected),
             ("settings-skills", skilled(None)),
             ("skills-repository", skilled(Some(0))),
+            ("settings-skills-updates", behind),
             ("add-provider", adding(Tab::Providers, Adding::PickProvider)),
             ("add-provider-key", adding(Tab::Providers, Adding::Provider(1))),
             ("add-account", adding(Tab::Providers, Adding::Account(ConnectionKind::ClaudeAgent))),
