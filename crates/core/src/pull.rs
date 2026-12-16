@@ -20,8 +20,7 @@
 //! A card is a claim that something happened, so a call is only believed
 //! where it could not have gone well otherwise: `gh pr create` by the page
 //! it printed, `gh pr merge` and `gh pr close` (which print nothing) by the
-//! call's own success where their failure would have failed it (`set -e`
-//! counts), and by what was printed after it where a pipe, an `||` or a
+//! call's own success where their failure would have failed it, and by what was printed after it where a pipe, an `||` or a
 //! later command hid it ([`failed`]). It is still a
 //! reading of text: a command built to mislead it can (`false && gh pr
 //! merge 5; true` shows a merge), which costs a wrong card and nothing more.
@@ -365,9 +364,7 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
     let mut opened: Option<PullEvent> = None;
     // The repository `gh` was told to look in for every command after (`export GH_REPO=…`).
     let mut exported: Option<&str> = None;
-    // Whether the shell was told to stop at the first command that fails (`set -e`).
-    let mut strict = false;
-    for (index, Step { words, then }) in steps.iter().enumerate() {
+    for (index, Step { words, .. }) in steps.iter().enumerate() {
         // `FOO=bar gh …`, `/usr/bin/gh …`, `gh.exe …`.
         let Some(at) = words.iter().position(|word| !is_assignment(word)) else { continue };
         let program = words[at].rsplit(['/', '\\']).next().unwrap_or_default();
@@ -383,10 +380,6 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
             }
             "export" => {
                 exported = given("GH_REPO", &words[at + 1..]).or(exported);
-                continue;
-            }
-            "set" => {
-                strict = stops(&words[at + 1..]).unwrap_or(strict);
                 continue;
             }
             // Another branch may be checked out from here on.
@@ -406,10 +399,9 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
         if verb == "checkout" {
             opened = None;
         }
-        // Whether the call would have failed had this command: nothing after it hides how it ended,
-        // or the shell would have stopped right there.
-        let told =
-            (strict && *then == Then::Next) || steps[index..steps.len() - 1].iter().all(|step| step.then == Then::And);
+        // Whether the call would have failed had this command: nothing after it hides how it ended. `set -e`
+        // is no proof: Claude Code's own shell goes on after a failure all the same.
+        let told = steps[index..steps.len() - 1].iter().all(|step| step.then == Then::And);
         let repo = given("GH_REPO", &words[..at]).or(exported);
         let event = match verb.as_str() {
             "create" | "new" => created(args, output, repo),
@@ -438,33 +430,6 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
         found = Some(event);
     }
     found
-}
-
-/// Whether `set` with `args` has the shell stop at the first command that fails (`-e`, `-euo pipefail`,
-/// `-o errexit`), or no longer does (`+e`); `None` when it says neither.
-fn stops(args: &[String]) -> Option<bool> {
-    let mut stops = None;
-    let mut named = None;
-    for arg in args {
-        if let Some(on) = named.take() {
-            if arg == "errexit" {
-                stops = Some(on);
-            }
-            continue;
-        }
-        let (on, letters) = match (arg.strip_prefix('-'), arg.strip_prefix('+')) {
-            // What follows is no option.
-            (Some("-"), _) | (None, None) => break,
-            (Some(letters), _) => (true, letters),
-            (None, Some(letters)) => (false, letters),
-        };
-        if letters.contains('e') {
-            stops = Some(on);
-        }
-        // The name of an option is the next word, also after other letters (`-eo pipefail`).
-        named = letters.ends_with('o').then_some(on);
-    }
-    stops
 }
 
 /// Whether what a command printed says that `gh` did not do what it was asked. `gh` prints
@@ -1428,26 +1393,8 @@ mod tests {
         let refused = format!("{printed}X Pull request acme/rocket#31 is not mergeable: checks failed\n");
         assert_eq!(read(&ran(work, &refused)).unwrap().state, PullState::Open);
 
-        // `set -e` proves a merge only while it holds, and only of a command whose end it sees.
-        let state = |command: &str| read(&ran(command, "GraphQL: not allowed")).map(|event| event.state);
-        for proves in [
-            "set -e; gh pr merge 5; true",
-            "set -euo pipefail\ngh pr merge 5\ntrue",
-            "set -o errexit; gh pr merge 5; ls",
-        ] {
-            assert_eq!(state(proves), Some(PullState::Merged), "{proves}");
-        }
-        for hides in [
-            "set -e; gh pr merge 5 || true",
-            "set -e; gh pr merge 5 | tail -1",
-            "set -e; gh pr merge 5 && ls; true",
-            "set -e; set +e; gh pr merge 5; true",
-            "set -o pipefail; gh pr merge 5; true",
-            "set -- -e; gh pr merge 5; true",
-            "gh pr merge 5; set -e; true",
-        ] {
-            assert_eq!(state(hides), None, "{hides}");
-        }
+        // `set -e` is not taken for proof that it did: not every shell an agent is given keeps to it.
+        assert_eq!(read(&ran("set -e; gh pr merge 5; true", "GraphQL: not allowed")), None);
     }
 
     #[test]
