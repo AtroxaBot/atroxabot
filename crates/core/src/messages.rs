@@ -137,8 +137,8 @@ fn refuses_clearing(message: &str) -> bool {
 /// Anthropic says a prompt is too long only in words; the app knows it by its code.
 fn overflow(error: Error) -> Error {
     match error {
-        Error::Api { status: 400, message, retry_after, .. } if message.starts_with("prompt is too long") => {
-            Error::Api { status: 400, code: Some("context_length_exceeded".into()), message, retry_after }
+        Error::Api { status: 400, message, told, .. } if message.starts_with("prompt is too long") => {
+            Error::Api { status: 400, code: Some("context_length_exceeded".into()), message, told }
         }
         other => other,
     }
@@ -586,7 +586,7 @@ mod tests {
             status: 400,
             code: None,
             message: "prompt is too long: 1000001 tokens > 1000000 maximum".into(),
-            retry_after: None,
+            told: crate::error::Told::default(),
         };
         assert!(overflow(long).is_context_overflow());
         assert!(refuses_clearing("context_management.edits.0: Extra inputs are not permitted"));

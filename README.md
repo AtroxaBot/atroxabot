@@ -610,6 +610,10 @@ Anthropic's web search and fetch.
 - **Pictures.** `read` shows a picture (PNG, JPEG, GIF, WebP, up to 3.5 MB) to a model that takes
   pictures. It is kept with the session, so every later request sends the same bytes; a model whose
   provider refuses one is shown none from then on.
+- **A failed request** is sent again up to four times, as long as nothing of the reply was shown: after a
+  dropped connection, a rate limit, a conflict or a server's error, or not when the server says it is of no
+  use (`x-should-retry`). It waits as long as the server asks (at most ten minutes), else 2 to 30 seconds. A
+  server's error that stays is shown with the server's name for the request, which its support asks for.
 - **Each provider in its own way.**
   - Anthropic's API gets Messages: the prompt cache, Claude's thinking replayed unchanged, old tool
     results cleared once the context passes 100,000 tokens (at least 20,000 at a time, the latest eight

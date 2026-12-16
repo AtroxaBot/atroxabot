@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
-use ureq::http::Response;
+use ureq::http::{HeaderMap, Response};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Told};
 
 /// Longest a response body may take to arrive, streams included.
 const BODY_TIMEOUT: Duration = Duration::from_mins(30);
@@ -270,21 +270,64 @@ fn check_status(mut response: Response<ureq::Body>) -> Result<Response<ureq::Bod
     if status.is_success() {
         return Ok(response);
     }
-    let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(parse_retry_after);
+    let told = told(response.headers());
     let text = response.body_mut().read_to_string().unwrap_or_default();
     let (code, message) = parse_error_body(&text);
     Err(Error::Api {
         status: status.as_u16(),
         code,
         message: message.unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").to_owned()),
-        retry_after,
+        told,
     })
 }
 
-/// A `Retry-After` header in seconds, capped at [`MAX_RETRY_AFTER`]. HTTP
-/// dates are not worth a date parser here: they mean "use your default".
-fn parse_retry_after(value: &str) -> Option<Duration> {
-    value.trim().parse::<u64>().ok().map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
+/// What the headers of a failure say of it. A wait that is nothing, or
+/// nonsense, is none: the app's own waits are used then.
+fn told(headers: &HeaderMap) -> Told {
+    let said = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(str::trim);
+    let number = |name: &str| said(name).and_then(|value| value.parse::<f64>().ok());
+    // A date is measured against the answer's own, so a clock set wrong here does no harm.
+    let until = || {
+        let seconds = http_date(said("retry-after")?)?.checked_sub(http_date(said("date")?)?)?;
+        Some(seconds as f64)
+    };
+    let seconds = number("retry-after-ms").map(|ms| ms / 1000.0).or_else(|| number("retry-after")).or_else(until);
+    Told {
+        retry_after: seconds
+            .filter(|seconds| *seconds > 0.0)
+            .map(|seconds| Duration::from_secs_f64(seconds.min(MAX_RETRY_AFTER.as_secs_f64()))),
+        should_retry: match said("x-should-retry") {
+            Some("true") => Some(true),
+            Some("false") => Some(false),
+            _ => None,
+        },
+        // Anthropic's name for it, or everyone else's. It is shown, so it has to look like one.
+        request_id: said("request-id")
+            .or_else(|| said("x-request-id"))
+            .filter(|id| (1..=100).contains(&id.len()))
+            .filter(|id| id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+            .map(str::to_owned),
+    }
+}
+
+/// The seconds since the Unix epoch of a date as HTTP writes it
+/// (`Wed, 21 Oct 2026 07:28:00 GMT`); its two obsolete forms are not read.
+fn http_date(value: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let parts: Vec<&str> = value.split_once(", ")?.1.split(' ').collect();
+    let [day, month, year, time, "GMT"] = parts[..] else { return None };
+    let month = MONTHS.iter().position(|name| *name == month)? as u64;
+    let (day, year) = (day.parse::<u64>().ok()?, year.parse::<u64>().ok()?);
+    let clock: Vec<u64> = time.split(':').map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [hours, minutes, seconds] = clock[..] else { return None };
+    if !(1970..=9999).contains(&year) || !(1..=31).contains(&day) || hours > 23 || minutes > 59 || seconds > 60 {
+        return None;
+    }
+    // Howard Hinnant's `days_from_civil`: years begin in March, so a leap day is a year's last.
+    let year = if month < 2 { year - 1 } else { year };
+    let day_of_year = (153 * ((month + 10) % 12) + 2) / 5 + day - 1;
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
+    Some(days * 86_400 + hours * 3_600 + minutes * 60 + seconds)
 }
 
 /// Extracts `(code, message)` from an error body. Accepts both
@@ -305,7 +348,9 @@ pub(crate) fn parse_error_body(text: &str) -> (Option<String>, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Client, Model, parse_error_body, parse_retry_after};
+    use std::time::Duration;
+
+    use super::{Client, Model, http_date, parse_error_body, told};
     use crate::Usage;
 
     /// What is sent to a provider today can be kept and read once its key exchange is broken, so the
@@ -421,9 +466,51 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_headers() {
-        assert_eq!(parse_retry_after(" 7 "), Some(std::time::Duration::from_secs(7)));
-        assert_eq!(parse_retry_after("999999"), Some(super::MAX_RETRY_AFTER), "capped");
-        assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+    fn what_a_failure_is_told_with() {
+        let told = |headers: &[(&'static str, &str)]| {
+            let pairs = headers.iter().map(|(name, value)| {
+                (ureq::http::HeaderName::from_static(name), ureq::http::HeaderValue::from_str(value).unwrap())
+            });
+            told(&pairs.collect())
+        };
+        let wait = |value: &str| told(&[("retry-after", value)]).retry_after;
+        assert_eq!(wait(" 7 "), Some(Duration::from_secs(7)));
+        assert_eq!(wait("0.5"), Some(Duration::from_millis(500)));
+        for long in ["999999", "1e300", "inf"] {
+            assert_eq!(wait(long), Some(super::MAX_RETRY_AFTER), "{long} is capped");
+        }
+        for none in ["0", "-3", "NaN", "soon", "", "Wed, 21 Oct 2026 07:28:30 GMT"] {
+            assert_eq!(wait(none), None, "{none:?}");
+        }
+        assert_eq!(
+            told(&[("retry-after-ms", "1500"), ("retry-after", "2")]).retry_after,
+            Some(Duration::from_millis(1500)),
+            "the finer of the two"
+        );
+        let date = |now: &str| told(&[("retry-after", "Wed, 21 Oct 2026 07:28:30 GMT"), ("date", now)]).retry_after;
+        assert_eq!(date("Wed, 21 Oct 2026 07:28:00 GMT"), Some(Duration::from_secs(30)));
+        assert_eq!(date("Wed, 21 Oct 2026 07:29:00 GMT"), None, "gone by");
+
+        assert_eq!(told(&[("x-should-retry", "false")]).should_retry, Some(false));
+        assert_eq!(told(&[("x-should-retry", "true")]).should_retry, Some(true));
+        assert_eq!(told(&[("x-should-retry", "perhaps")]).should_retry, None);
+
+        let id = |name: &'static str, value: &str| told(&[(name, value)]).request_id;
+        assert_eq!(id("request-id", "req_011CSHoEeq").as_deref(), Some("req_011CSHoEeq"));
+        assert_eq!(id("x-request-id", "0f3a-11").as_deref(), Some("0f3a-11"));
+        assert_eq!(id("request-id", "see [this](http://x)"), None, "only what looks like one is shown");
+        assert_eq!(id("request-id", &"a".repeat(101)), None);
+    }
+
+    #[test]
+    fn dates_of_http() {
+        assert_eq!(http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(http_date("Thu, 29 Feb 2024 23:59:59 GMT"), Some(1_709_251_199));
+        assert_eq!(http_date("Fri, 01 Mar 2024 00:00:00 GMT"), Some(1_709_251_200));
+        for not in ["", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun, 06 Nov 1994 08:49 GMT", "Sun, 06 Nov 0 08:49:37 GMT"] {
+            assert_eq!(http_date(not), None, "{not:?}");
+        }
+        assert_eq!(http_date("Sun, 99999999999999999999 Nov 1994 08:49:37 GMT"), None);
     }
 }

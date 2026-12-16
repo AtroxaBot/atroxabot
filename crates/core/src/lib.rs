@@ -73,7 +73,7 @@ pub use codex::{
 };
 pub use config::{Config, Connection, ConnectionKind, McpServer, Notifications, VoiceSettings, lock_instance};
 pub use engine::{AgentEvent, ApiEngine, Ask, Control, DISMISSED, FollowUp, Inbox, LimitWindow, Limits, Verdict};
-pub use error::{Error, Result};
+pub use error::{Error, Result, Told};
 pub use grok::{GROK_INSTALL, connect_grok, find_grok, grok_install, grok_update};
 pub use mcp::{McpHub, claude_mcp_config};
 pub use responses::{
