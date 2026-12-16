@@ -20,8 +20,9 @@
 //! A card is a claim that something happened, so a call is only believed
 //! where it could not have gone well otherwise: `gh pr create` by the page
 //! it printed, `gh pr merge` and `gh pr close` (which print nothing) by the
-//! call's own success where their failure would have failed it, and by what
-//! was printed where a pipe or an `||` hid it ([`failed`]). It is still a
+//! call's own success where their failure would have failed it (`set -e`
+//! counts), and by what was printed after it where a pipe, an `||` or a
+//! later command hid it ([`failed`]). It is still a
 //! reading of text: a command built to mislead it can (`false && gh pr
 //! merge 5; true` shows a merge), which costs a wrong card and nothing more.
 
@@ -364,7 +365,9 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
     let mut opened: Option<PullEvent> = None;
     // The repository `gh` was told to look in for every command after (`export GH_REPO=…`).
     let mut exported: Option<&str> = None;
-    for (index, Step { words, .. }) in steps.iter().enumerate() {
+    // Whether the shell was told to stop at the first command that fails (`set -e`).
+    let mut strict = false;
+    for (index, Step { words, then }) in steps.iter().enumerate() {
         // `FOO=bar gh …`, `/usr/bin/gh …`, `gh.exe …`.
         let Some(at) = words.iter().position(|word| !is_assignment(word)) else { continue };
         let program = words[at].rsplit(['/', '\\']).next().unwrap_or_default();
@@ -380,6 +383,10 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
             }
             "export" => {
                 exported = given("GH_REPO", &words[at + 1..]).or(exported);
+                continue;
+            }
+            "set" => {
+                strict = stops(&words[at + 1..]).unwrap_or(strict);
                 continue;
             }
             // Another branch may be checked out from here on.
@@ -399,19 +406,29 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
         if verb == "checkout" {
             opened = None;
         }
-        // Whether the call would have failed had this command: nothing after it hides how it ended.
-        let told = steps[index..steps.len() - 1].iter().all(|step| step.then == Then::And);
+        // Whether the call would have failed had this command: nothing after it hides how it ended,
+        // or the shell would have stopped right there.
+        let told =
+            (strict && *then == Then::Next) || steps[index..steps.len() - 1].iter().all(|step| step.then == Then::And);
         let repo = given("GH_REPO", &words[..at]).or(exported);
         let event = match verb.as_str() {
             "create" | "new" => created(args, output, repo),
-            "merge" => settled(args, output, PullState::Merged, repo).filter(|_| told || !failed(output)),
-            "close" => settled(args, output, PullState::Closed, repo).filter(|_| told || !failed(output)),
+            "merge" => settled(args, output, PullState::Merged, repo),
+            "close" => settled(args, output, PullState::Closed, repo),
             _ => None,
         };
         let Some(mut event) = event else { continue };
         // Told which repository, it looked nowhere: only that name says which it was.
         if event.place != Place::Unknown {
             event.place = place.clone();
+        }
+        if !told && matches!(event.state, PullState::Merged | PullState::Closed) {
+            // What was printed before the page of the one it settles came before it: a test run, a push.
+            let page = opened.as_ref().filter(|open| event.settles(open)).map(|open| open.url.as_str());
+            let after = page.and_then(|page| output.split_once(page)).map_or(output, |(_, after)| after);
+            if failed(after) {
+                continue;
+            }
         }
         if matches!(event.state, PullState::Open | PullState::Draft) {
             opened = Some(event.clone());
@@ -421,6 +438,33 @@ fn from_steps(steps: &[Step], output: &str, mut place: Place, folder: &Path) -> 
         found = Some(event);
     }
     found
+}
+
+/// Whether `set` with `args` has the shell stop at the first command that fails (`-e`, `-euo pipefail`,
+/// `-o errexit`), or no longer does (`+e`); `None` when it says neither.
+fn stops(args: &[String]) -> Option<bool> {
+    let mut stops = None;
+    let mut named = None;
+    for arg in args {
+        if let Some(on) = named.take() {
+            if arg == "errexit" {
+                stops = Some(on);
+            }
+            continue;
+        }
+        let (on, letters) = match (arg.strip_prefix('-'), arg.strip_prefix('+')) {
+            // What follows is no option.
+            (Some("-"), _) | (None, None) => break,
+            (Some(letters), _) => (true, letters),
+            (None, Some(letters)) => (false, letters),
+        };
+        if letters.contains('e') {
+            stops = Some(on);
+        }
+        // The name of an option is the next word, also after other letters (`-eo pipefail`).
+        named = letters.ends_with('o').then_some(on);
+    }
+    stops
 }
 
 /// Whether what a command printed says that `gh` did not do what it was asked. `gh` prints
@@ -447,7 +491,8 @@ fn failed(output: &str) -> bool {
     if said(output).is_some() {
         return false;
     }
-    let printed = output.to_ascii_lowercase();
+    // A test run that went well counts its failures too.
+    let printed = output.to_ascii_lowercase().replace(" 0 failed", "");
     SIGNS.iter().any(|sign| printed.contains(sign))
 }
 
@@ -1360,6 +1405,48 @@ mod tests {
             assert_eq!(read(&ran(hidden, "")).map(|event| event.number), Some(5), "{hidden}");
             let told = "✓ Merged pull request acme/rocket#5 (Fix the error path)";
             assert_eq!(read(&ran(hidden, told)).map(|event| event.title), Some("Fix the error path".into()));
+        }
+    }
+
+    #[test]
+    fn a_merge_among_other_work_is_not_lost_to_what_that_printed() {
+        // As an agent released a change: it checked, opened, merged and went back to main in one call.
+        let page = "https://github.com/acme/rocket/pull/31";
+        let work = "cargo test | tail -3\ngit push -q -u origin fix\ngh pr create --title \"Ask less\" --body-file pr.md\n\
+                    gh pr merge --squash --delete-branch; git switch -q main; git pull -q --ff-only; gh run list -L 2";
+        let printed = format!(
+            "test errors_are_told ... ok\ntest result: ok. 68 passed; 0 failed; 2 ignored\n{page}\n\
+             Updating 1a3c9a6..5404976\n src/lib.rs | 2 +-\nqueued Ask less (#31)\n"
+        );
+        for command in [work.to_owned(), format!("cd {FOLDER}; set -eo pipefail\n{work}")] {
+            let merged = read(&ran(&command, &printed)).unwrap();
+            assert_eq!((merged.state, merged.number, merged.title.as_str()), (PullState::Merged, 31, "Ask less"));
+        }
+        assert!(read(&ran("gh pr merge 5 -s; cargo test", "test result: ok. 68 passed; 0 failed;")).is_some());
+
+        // A merge that did not happen leaves it open, as ever.
+        let refused = format!("{printed}X Pull request acme/rocket#31 is not mergeable: checks failed\n");
+        assert_eq!(read(&ran(work, &refused)).unwrap().state, PullState::Open);
+
+        // `set -e` proves a merge only while it holds, and only of a command whose end it sees.
+        let state = |command: &str| read(&ran(command, "GraphQL: not allowed")).map(|event| event.state);
+        for proves in [
+            "set -e; gh pr merge 5; true",
+            "set -euo pipefail\ngh pr merge 5\ntrue",
+            "set -o errexit; gh pr merge 5; ls",
+        ] {
+            assert_eq!(state(proves), Some(PullState::Merged), "{proves}");
+        }
+        for hides in [
+            "set -e; gh pr merge 5 || true",
+            "set -e; gh pr merge 5 | tail -1",
+            "set -e; gh pr merge 5 && ls; true",
+            "set -e; set +e; gh pr merge 5; true",
+            "set -o pipefail; gh pr merge 5; true",
+            "set -- -e; gh pr merge 5; true",
+            "gh pr merge 5; set -e; true",
+        ] {
+            assert_eq!(state(hides), None, "{hides}");
         }
     }
 

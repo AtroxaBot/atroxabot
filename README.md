@@ -427,7 +427,7 @@ page lists every worktree on disk, with what it holds and how much room it takes
   |---|---|---|
   | *Ask first* | Reads freely; asks before it changes files, runs a command or goes online. | Asks before any change or command. |
   | *Edit freely* | Also edits files in its folder without asking; still asks for commands. | Works freely in the folder, inside Codex's sandbox; asks for what reaches beyond it: other folders, the network, and what git keeps (`git add`, a commit). |
-  | *Auto* (a new agent's) | On a Claude account, Claude Code's auto mode: it asks only about what its classifier is unsure of. On an API, as *Edit freely*. | Works freely in the folder, as *Edit freely*; what reaches beyond it is decided by Codex's own review, not asked. What it refuses says *Not run*, with why. |
+  | *Auto* (a new agent's) | On a Claude account, Claude Code's auto mode: it asks only about what its classifier is unsure of. On an API, as *Edit freely*. | Works freely, without a sandbox. A command Codex takes for dangerous (deleting a folder by force, say) is decided by Codex's own review, not asked; what it refuses says *Not run*, with why. Not everything that loses work counts as dangerous: `git reset --hard` just runs. |
   | *Full autonomy* | Never asks. | Runs without sandbox or questions. |
   | *Read only* | Looks but never touches: what would need approval is refused. | Refuses what would change something. |
 
@@ -974,10 +974,11 @@ A Codex account is the Codex CLI you installed, used the way OpenAI documents fo
   instructions, on top of Codex's own; your `AGENTS.md` files are Codex's to read. The app's MCP servers
   and the skill library are given to Codex for the run (`-c mcp_servers.…`, `skills/extraRoots/set`):
   nothing is written to an account's own configuration.
-- **Approvals.** What Codex may do by itself is its sandbox's to hold, and who answers the rest is said
-  when the conversation opens (`approvalsReviewer`): you, or at *Auto* Codex's own review (`auto_review`), in
-  which another model weighs what the agent wants against what you asked for. That takes a few seconds each
-  time and uses the account a little more. Where Codex does not know the review, or your organisation does
+- **Approvals.** Who answers what Codex asks is said when the conversation opens (`approvalsReviewer`):
+  you, or at *Auto* Codex's own review (`auto_review`), in which another model weighs what the agent wants
+  against what you asked for. That takes a few seconds each time and uses the account a little more. *Auto*
+  has no sandbox: in one, every commit and every download fails first and is then reviewed. Without one
+  Codex asks only about the commands it takes for dangerous. Where Codex does not know the review, or your organisation does
   not allow it, you are asked.
 - **The sandbox on Windows.** Codex has none there until its configuration names one, and without one it
   quietly works read-only, so that every edit and every command is asked about. When the account's
