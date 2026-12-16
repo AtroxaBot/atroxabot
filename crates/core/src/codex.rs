@@ -468,8 +468,11 @@ fn options(
     let (approval, sandbox) = match agent.autonomy {
         // Whatever writes, runs or goes online is asked about.
         Autonomy::Ask => (sdk::Approval::Untrusted, sdk::Sandbox::ReadOnly),
-        // Its folder is its own; what reaches beyond it is asked about, or reviewed.
-        Autonomy::Edits | Autonomy::Auto => (sdk::Approval::OnRequest, sdk::Sandbox::WorkspaceWrite),
+        // Its folder is its own; what reaches beyond it is asked about.
+        Autonomy::Edits => (sdk::Approval::OnRequest, sdk::Sandbox::WorkspaceWrite),
+        // No sandbox, in which every commit and download fails first: Codex still holds back the commands it
+        // takes for dangerous, and its review decides on those.
+        Autonomy::Auto => (sdk::Approval::OnRequest, sdk::Sandbox::FullAccess),
         Autonomy::Full => (sdk::Approval::Never, sdk::Sandbox::FullAccess),
         // Nothing is asked, so what the sandbox refuses simply fails.
         Autonomy::ReadOnly => (sdk::Approval::Never, sdk::Sandbox::ReadOnly),
@@ -1718,6 +1721,10 @@ mod tests {
             let agent = Agent { autonomy: level, ..agent.clone() };
             let options = super::options(&agent, &own, &session, &[], String::new());
             assert_eq!(options.reviewer == sdk::Reviewer::Auto, level == Autonomy::Auto, "{level:?}");
+            // Nothing holds it back on auto but that review, which only sees what Codex asks.
+            let free = options.sandbox == sdk::Sandbox::FullAccess;
+            assert_eq!(free, matches!(level, Autonomy::Auto | Autonomy::Full), "{level:?}");
+            assert_eq!(options.approval == sdk::Approval::OnRequest, matches!(level, Autonomy::Edits | Autonomy::Auto));
         }
         assert!(options.env.is_empty() && options.config.is_empty(), "Codex's own account: its setup is left alone");
         assert!(options.instructions.as_deref().is_some_and(|text| text.starts_with("You are Scout.")));
