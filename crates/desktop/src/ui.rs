@@ -283,6 +283,8 @@ pub mod icon {
     pub const IMAGE: char = '\u{e0f6}';
     /// An eye: looking only.
     pub const EYE: char = '\u{e0ba}';
+    /// Kept off the screen.
+    pub const EYE_OFF: char = '\u{e0bb}';
     /// A server.
     pub const SERVER: char = '\u{e153}';
     /// A key: an API key.
@@ -600,6 +602,7 @@ mod tests {
             icon::X,
             icon::IMAGE,
             icon::EYE,
+            icon::EYE_OFF,
             icon::SERVER,
             icon::KEY,
             icon::REFRESH,

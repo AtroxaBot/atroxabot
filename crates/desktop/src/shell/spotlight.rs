@@ -11,7 +11,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use super::Shell;
-use super::widgets::{Scroll, line_field};
+use super::widgets::{Scroll, line_field, veiled};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::orb::{self, Mood};
@@ -55,6 +55,8 @@ pub(super) enum Target {
     Settings,
     /// Show or hide the side panel.
     Panel,
+    /// Turn streamer mode on or off.
+    Streamer,
 }
 
 /// How the spotlight was left.
@@ -88,6 +90,8 @@ pub(super) struct Spotlight {
     /// The search `hits` may come from; an earlier one's late answer is dropped.
     generation: u64,
     scroll: Scroll,
+    /// Whether the user typed, or moved to a row: until then the selected one is not their choice.
+    chosen: bool,
     /// Where the mouse was last frame: only a moving mouse selects.
     mouse: (f32, f32),
 }
@@ -103,7 +107,11 @@ impl Spotlight {
             glyph: icon::MESSAGE,
             agent: Some(agent.to_owned()),
             title: if title.is_empty() { "New session".to_owned() } else { title.to_owned() },
-            detail: if said.is_empty() { name(agent).to_owned() } else { format!("{} · {said}", name(agent)) },
+            detail: if said.is_empty() || shell.config.streamer {
+                name(agent).to_owned()
+            } else {
+                format!("{} · {said}", name(agent))
+            },
             kind: "Session",
         };
         let most = if needle.is_empty() { RECENT } else { MOST };
@@ -134,6 +142,11 @@ impl Spotlight {
             (Target::Stats, icon::CHART, "Usage statistics"),
             (Target::Settings, icon::SETTINGS, "Settings"),
             (Target::Panel, icon::PANEL, "Show or hide the side panel"),
+            if shell.config.streamer {
+                (Target::Streamer, icon::EYE, "Turn streamer mode off")
+            } else {
+                (Target::Streamer, icon::EYE_OFF, "Turn streamer mode on")
+            },
         ];
         entries.extend(actions.into_iter().filter(|(_, _, title)| fits(title)).map(|(target, glyph, title)| Entry {
             target,
@@ -157,6 +170,7 @@ impl Spotlight {
         self.generation = SEARCHES.fetch_add(1, Ordering::Relaxed) + 1;
         self.hits.clear();
         self.selected = 0;
+        self.chosen = true;
         self.scroll.reset();
         if query.chars().count() >= 2 {
             actions.push(Action::Search { query, generation: self.generation });
@@ -192,6 +206,7 @@ impl Spotlight {
                 return self.entries(shell).into_iter().nth(self.selected).map(|entry| Outcome::Run(entry.target));
             }
             Key::Named(key @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) => {
+                self.chosen = true;
                 let last = self.entries(shell).len().saturating_sub(1);
                 self.selected = if *key == NamedKey::ArrowUp {
                     self.selected.saturating_sub(1)
@@ -256,6 +271,7 @@ impl Spotlight {
             let hovered = !ui.held && row.contains(ui.mouse) && list.contains(ui.mouse);
             if hovered && moved {
                 self.selected = index;
+                self.chosen = true;
             }
             if index == self.selected {
                 p.rect(row, t.hover, theme::RADIUS_SM);
@@ -272,7 +288,14 @@ impl Spotlight {
             let room = row.w - 68.0 - kind.width();
             let mut title = p.layout(&entry.title, theme::SMALL, None);
             title.truncate(p.fonts, room);
-            if entry.detail.is_empty() {
+            // In streamer mode a session is named once the user is at it; the open one is on screen already.
+            let private = shell.config.streamer
+                && !(self.chosen && index == self.selected)
+                && matches!(&entry.target, Target::Session { session, .. } if shell.current.as_ref() != Some(session));
+            if private {
+                veiled(p, &title, (row.x + 44.0, row.y + 5.0), t.text);
+                p.label(&entry.detail, theme::TINY, row.x + 44.0, row.y + 24.0, t.text_faint);
+            } else if entry.detail.is_empty() {
                 p.text(&title, row.x + 44.0, mid - title.height() * 0.5, t.text);
             } else {
                 p.text(&title, row.x + 44.0, row.y + 5.0, t.text);
@@ -313,7 +336,9 @@ mod tests {
         let shell = Shell::new(Config::default(), vec![scout.clone(), press], vec![session.summary()]);
         let mut spotlight = Spotlight::default();
         let kinds = |spotlight: &Spotlight| spotlight.entries(&shell).iter().map(|e| e.kind).collect::<Vec<_>>();
-        assert_eq!(kinds(&spotlight), ["Session", "Agent", "Agent", "Action", "Action", "Action", "Action", "Action"]);
+        let nothing_typed = kinds(&spotlight);
+        assert_eq!(nothing_typed[..3], ["Session", "Agent", "Agent"]);
+        assert!(nothing_typed.len() == 9 && nothing_typed[3..].iter().all(|kind| *kind == "Action"));
 
         let mut actions = Vec::new();
         spotlight.insert("pars", &mut actions);

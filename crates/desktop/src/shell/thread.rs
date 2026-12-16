@@ -949,6 +949,15 @@ impl Thread {
         &mut self.cache.entry(key).or_insert_with(|| Cached { doc: Doc::default(), len: 0 }).doc
     }
 
+    /// Has what was laid out laid out again: the words show differently now (streamer mode). What is out of
+    /// view keeps its height until it is measured again, so the conversation stays where it is.
+    pub fn lay_out_again(&mut self) {
+        self.cache.clear();
+        for seen in &mut self.seen {
+            seen.fits = (0, 0);
+        }
+    }
+
     /// Whether this frame's time for measuring what is out of view is
     /// spent: the rest keeps what is known of it and follows in the next
     /// frames. Resizing the window, or opening a long conversation, then

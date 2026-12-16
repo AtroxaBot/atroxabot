@@ -102,6 +102,11 @@ impl Chart {
         }
     }
 
+    /// Has it laid out again: its words show differently now (streamer mode).
+    pub(super) fn lay_out_again(&mut self) {
+        self.laid = None;
+    }
+
     /// Draws it over `view`. Returns whether it was closed.
     pub(super) fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, actions: &mut Vec<Action>) -> bool {
         let t = p.theme;

@@ -14,8 +14,9 @@
 //! ponytail: no full shaping (no Arabic joining, Indic reordering or bidi).
 //! Those scripts render as isolated glyphs; `rustybuzz` is the upgrade path.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
@@ -351,6 +352,10 @@ pub struct Fonts {
     fallbacks: Vec<Fallback>,
     /// Resolution results for characters the requested face lacks.
     resolved: RefCell<HashMap<(FontId, char), (FontId, u16)>>,
+    /// Whether what is private in a text is laid out as dots (streamer mode).
+    veiled: Cell<bool>,
+    /// What the user is called on this computer, as their home folder is named.
+    own_name: Option<String>,
 }
 
 impl Fonts {
@@ -373,7 +378,20 @@ impl Fonts {
             ],
             fallbacks: system_fallbacks(),
             resolved: RefCell::default(),
+            veiled: Cell::new(false),
+            own_name: std::env::home_dir().and_then(|home| Some(home.file_name()?.to_string_lossy().into_owned())),
         }
+    }
+
+    /// Has every text laid out from now on show what is private in it as dots, or not. Returns whether
+    /// that changed: what was laid out before is then to be laid out again.
+    pub fn veil(&self, on: bool) -> bool {
+        self.veiled.replace(on) != on
+    }
+
+    /// The stretches of `text` to show as dots (see [`crate::veil`]): none unless they are asked for.
+    pub fn hidden(&self, text: &str) -> Vec<Range<usize>> {
+        if self.veiled.get() { crate::veil::hidden(text, self.own_name.as_deref()) } else { Vec::new() }
     }
 
     /// The face behind `id`. Ids only come from [`Fonts::resolve`], so a

@@ -35,6 +35,7 @@ mod tip;
 mod titlebar;
 mod tray;
 mod ui;
+mod veil;
 
 use std::process::ExitCode;
 use std::time::Duration;

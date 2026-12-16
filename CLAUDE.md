@@ -193,6 +193,12 @@ which platform a provider is. Never use one as the app's own branding.
   (`When::tells`). A notice is made of the few words it is given, never of a session read for it. On
   Windows the tray icon shows it, so the icon is in the tray while the window is hidden **or** a notice
   may still be answered (`App::end_notice`); never take it out from under a hidden window.
+- **Streamer mode** hides at one place: the text engine (`TextLayout::rich`, through `Fonts::hidden`) lays out
+  what `veil.rs` finds as dots, so a new surface that shows text needs nothing. What is private by what it is
+  and not by its shape (another session's name, a recent folder) is drawn with `widgets::veiled` until the
+  mouse is on it, and what leaves the app for the system to show quotes nothing. Never change the text itself:
+  copying and agents get the real one. A layout kept between frames is made again when the mode changes
+  (`lay_out_again`, from `Shell::draw`). A new shape to hide gets a line it finds and one it leaves in the tests.
 - What a tool call did to a pull request is a card in the conversation (`core/src/pull.rs`, read from the
   call once: `Thread::pull`), and what a card lacks is asked from `gh` once (`git::pull_named`, which
   takes a name only when it cannot be a flag). The text it reads is the agent's: it never panics on it

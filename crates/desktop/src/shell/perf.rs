@@ -350,6 +350,8 @@ const NOTHING: fn(&mut Rig, &mut Shell, usize) -> Duration = |_, _, _| Duration:
 fn one(shape: Shape, gpu: &mut Option<Offscreen>) {
     let before = live_mb();
     let mut shell = shell();
+    // What streamer mode adds: run with `ATROXABOT_STREAMER=1` and compare.
+    shell.config.streamer = std::env::var_os("ATROXABOT_STREAMER").is_some();
     let id = shell.current.clone().expect("an open session");
     fill(&mut shell, shape);
     let data = live_mb() - before;

@@ -347,7 +347,9 @@ impl Shell {
         }
         if tries > TRIES {
             let title = self.threads.get(session).map(|thread| thread.session.title.clone()).unwrap_or_default();
-            self.notify(format!("\"{title}\" kept running into usage limits, so it no longer goes on by itself."));
+            // Its name may be one that streamer mode keeps off the screen.
+            let title = if self.config.streamer { "A session".to_owned() } else { format!("\"{title}\"") };
+            self.notify(format!("{title} kept running into usage limits, so it no longer goes on by itself."));
             return;
         }
         if mode == OutOfLimits::Switch {
