@@ -21,9 +21,8 @@ pub enum Error {
         code: Option<String>,
         /// Human-readable description suitable for display.
         message: String,
-        /// How long the server asked us to wait before trying again
-        /// (`Retry-After`), when it said.
-        retry_after: Option<Duration>,
+        /// What the answer's headers said besides.
+        told: Told,
     },
     /// A streamed response failed after it started (`response.failed` or an
     /// `error` event). The server's codes: `server_error` and
@@ -49,6 +48,18 @@ pub enum Error {
     },
 }
 
+/// What a server says about a failure in the headers of its answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Told {
+    /// How long it asked us to wait before trying again (`Retry-After`).
+    pub retry_after: Option<Duration>,
+    /// Whether trying again can help (`x-should-retry`), which it knows
+    /// better than the status tells.
+    pub should_retry: Option<bool>,
+    /// Its name for the request, which its support asks for.
+    pub request_id: Option<String>,
+}
+
 impl Error {
     /// The machine-readable API error code, if any.
     #[must_use]
@@ -60,7 +71,8 @@ impl Error {
     }
 
     /// Whether trying the same request again later may succeed: network
-    /// failures, dropped connections, rate limits and server errors. TLS,
+    /// failures, dropped connections, rate limits, server errors, and
+    /// whatever the server itself says of it (`x-should-retry`). TLS,
     /// certificate, proxy and malformed-URL failures are final: retrying
     /// cannot fix them.
     #[must_use]
@@ -88,7 +100,9 @@ impl Error {
                     | ErrorKind::NetworkUnreachable
                     | ErrorKind::HostUnreachable
             ),
-            Self::Api { status, .. } => *status == 429 || *status >= 500,
+            Self::Api { status, told, .. } => {
+                told.should_retry.unwrap_or(matches!(status, 408 | 409 | 429) || *status >= 500)
+            }
             Self::Response { code, .. } => {
                 matches!(code.as_deref(), Some("server_error" | "rate_limit_exceeded") | None)
             }
@@ -100,8 +114,21 @@ impl Error {
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
-            Self::Api { retry_after, .. } => *retry_after,
+            Self::Api { told, .. } => told.retry_after,
             _ => None,
+        }
+    }
+
+    /// The failure as the user reads it once it is final: with the server's
+    /// name for the request where the fault is the server's, so that it can
+    /// be reported.
+    #[must_use]
+    pub fn report(&self) -> String {
+        match self {
+            Self::Api { status: status @ 500.., message, told: Told { request_id: Some(id), .. }, .. } => {
+                format!("{message} (HTTP {status}, request {id})")
+            }
+            _ => self.to_string(),
         }
     }
 
@@ -232,12 +259,12 @@ impl From<std::io::Error> for Error {
 
 #[cfg(test)]
 mod tests {
-    use super::Error;
+    use super::{Error, Told};
 
     #[test]
     fn classifies_failures() {
         let response = |code: &str| Error::Response { code: Some(code.into()), message: String::new() };
-        let api = |status| Error::Api { status, code: None, message: String::new(), retry_after: None };
+        let api = |status| Error::Api { status, code: None, message: String::new(), told: Told::default() };
         assert!(response("server_error").is_retryable() && response("rate_limit_exceeded").is_retryable());
         assert!(!response("invalid_request_error").is_retryable());
         assert!(
@@ -247,8 +274,19 @@ mod tests {
         assert!(
             api(503).is_retryable() && api(429).is_retryable() && !api(402).is_retryable() && !api(401).is_retryable()
         );
+        let told = |status, should_retry| Error::Api {
+            status,
+            code: None,
+            message: "Busy".into(),
+            told: Told { should_retry, request_id: Some("req_1".into()), ..Told::default() },
+        };
+        assert!(told(408, None).is_retryable() && told(409, None).is_retryable() && !told(400, None).is_retryable());
+        assert!(told(400, Some(true)).is_retryable() && !told(529, Some(false)).is_retryable(), "the server knows");
+        assert_eq!(told(529, None).report(), "Busy (HTTP 529, request req_1)");
+        assert_eq!(told(529, None).to_string(), "Busy (HTTP 529)");
+        assert_eq!(told(401, None).report(), "Busy (HTTP 401)", "the user's to mend, not the server's");
         let said =
-            |status, message: &str| Error::Api { status, code: None, message: message.into(), retry_after: None };
+            |status, message: &str| Error::Api { status, code: None, message: message.into(), told: Told::default() };
         for overflow in [
             said(400, "prompt is too long: 210000 tokens > 200000 maximum"),
             said(400, "This model's maximum context length is 131,072 tokens. However, you requested 140000 tokens."),

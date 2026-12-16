@@ -871,7 +871,7 @@ impl ApiEngine {
                     self.compact(session, inbox, emit)?;
                     continue;
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.report()),
             };
             may_compact = true;
             let problem = match completion.incomplete.as_deref() {
@@ -1276,7 +1276,7 @@ impl ApiEngine {
             // Only a reply that showed nothing yet is asked for again.
             let wait = RETRIES.get(failures).copied().filter(|_| error.is_retryable() && !written);
             let Some(wait) = wait else {
-                emit(session, ended(&error.to_string()));
+                emit(session, ended(&error.report()));
                 return Err(error);
             };
             failures += 1;
@@ -1961,8 +1961,12 @@ mod tests {
         assert!(replays_kept(&session));
         session.apply(&AgentEvent::ForgetReplays);
         assert!(!replays_kept(&session));
-        let refused =
-            |message: &str| Error::Api { status: 400, code: None, message: message.into(), retry_after: None };
+        let refused = |message: &str| Error::Api {
+            status: 400,
+            code: None,
+            message: message.into(),
+            told: crate::error::Told::default(),
+        };
         assert!(refuses_replay(&refused("messages.3.content.0: thinking block prefix binding mismatch")));
         assert!(!refuses_replay(&refused("max_tokens: must be less than 128000")));
     }
@@ -1980,8 +1984,12 @@ mod tests {
             is_error: false,
         });
         assert!(shows_pictures(&session));
-        let refused =
-            |status, message: &str| Error::Api { status, code: None, message: message.into(), retry_after: None };
+        let refused = |status, message: &str| Error::Api {
+            status,
+            code: None,
+            message: message.into(),
+            told: crate::error::Told::default(),
+        };
         for message in [
             "Failed to deserialize the JSON body: unknown variant `image_url`, expected `text`",
             "Invalid content type. image_url is only supported by certain models.",
@@ -2146,11 +2154,12 @@ mod tests {
                     reader.read_exact(&mut body).unwrap();
                     let request: Value = serde_json::from_slice(&body).unwrap();
                     let chunks = answer(&request);
-                    // A first chunk with a `status` is a refusal, its `body` the error.
+                    // A first chunk with a `status` is a refusal, its `body` the error and its `headers` lines of it.
                     let out = if let Some(status) = chunks.first().and_then(|chunk| chunk["status"].as_u64()) {
                         let body = chunks[0]["body"].to_string();
+                        let headers = chunks[0]["headers"].as_str().unwrap_or_default();
                         format!(
-                            "HTTP/1.1 {status} Refused\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            "HTTP/1.1 {status} Refused\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n{body}",
                             body.len()
                         )
                     } else {
@@ -2193,6 +2202,33 @@ mod tests {
             approved: Arc::default(),
             mcp: None,
         }
+    }
+
+    #[test]
+    fn a_failed_request_is_sent_again_as_the_server_says() {
+        use std::sync::atomic::AtomicUsize;
+        // How often the provider was asked, and how the turn ended, when it first refuses with `refusal`.
+        let turn = |refusal: Value| {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&asked);
+            let address = fake_provider(move |_| {
+                if count.fetch_add(1, Ordering::SeqCst) == 0 { vec![refusal.clone()] } else { says("Hello.") }
+            });
+            let engine = engine_in(&std::env::temp_dir(), Client::new(&address, None), Autonomy::Full);
+            let (_control, inbox) = Control::new();
+            let mut session = Session::new("a");
+            session.prompt("Hi", "");
+            let mut last = None;
+            engine.run(&mut session, &inbox, &mut |event| last = Some(event));
+            let Some(AgentEvent::TurnEnded { problem }) = last else { panic!("the turn ends: {last:?}") };
+            (asked.load(Ordering::SeqCst), problem)
+        };
+        let refusal = |status: u16, headers: &str| json!({ "status": status, "headers": headers, "body": { "error": { "message": "Busy" } } });
+        assert_eq!(turn(refusal(409, "retry-after-ms: 20\r\n")), (2, None));
+        assert_eq!(
+            turn(refusal(529, "x-should-retry: false\r\nrequest-id: req_1\r\n")),
+            (1, Some("Busy (HTTP 529, request req_1)".to_owned()))
+        );
     }
 
     #[test]
