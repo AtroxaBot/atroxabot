@@ -46,8 +46,8 @@ use atroxabot_core::notes;
 use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
-    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, SearchHit, Session,
-    SessionSummary, Verdict, unix_now,
+    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, Notifications,
+    SearchHit, Session, SessionSummary, Verdict, unix_now,
 };
 use atroxabot_voice::CallEvent;
 use winit::event::KeyEvent;
@@ -969,6 +969,7 @@ impl Shell {
                 self.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::General))));
             }
             Target::Panel => self.toggle_panel(actions),
+            Target::Streamer => self.toggle_streamer(actions),
         }
     }
 
@@ -1685,7 +1686,9 @@ impl Shell {
             return;
         }
         let Some(agent) = self.agents.iter().find(|agent| agent.id == thread.session.agent) else { return };
-        let notice = Notice::new(kind, (&agent.id, &agent.name), (session, &thread.session.title), said, settings);
+        // The system shows it over whatever is streamed: in streamer mode it quotes nothing.
+        let settings = Notifications { hide_text: settings.hide_text || self.config.streamer, ..settings.clone() };
+        let notice = Notice::new(kind, (&agent.id, &agent.name), (session, &thread.session.title), said, &settings);
         actions.push(Action::Notify(notice));
     }
 
@@ -1821,10 +1824,23 @@ impl Shell {
         theme::agent_color(&agent.name, &agent.color)
     }
 
+    /// Turns streamer mode on or off (see [`crate::veil`]).
+    fn toggle_streamer(&mut self, actions: &mut Vec<Action>) {
+        self.config.streamer = !self.config.streamer;
+        actions.push(Action::SaveConfig);
+    }
+
     /// Draws the whole interface into `view`.
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, scheme: Scheme, actions: &mut Vec<Action>) {
         let t = p.theme;
         self.mark_place();
+        // In streamer mode the text engine itself leaves out what is private, wherever it is drawn.
+        if p.fonts.veil(self.config.streamer) {
+            self.threads.values_mut().for_each(Thread::lay_out_again);
+            if let Some(Modal::Diagram(chart)) = &mut self.modal {
+                chart.lay_out_again();
+            }
+        }
         // The window itself is the panel's colour: the frame is cleared to it (`App::frame`).
         let body = Rect::new(view.x, view.y + theme::TITLE_HEIGHT, view.w, view.h - theme::TITLE_HEIGHT);
         let sidebar = Rect::new(body.x, body.y, theme::SIDEBAR_WIDTH.min(body.w * 0.4), body.h);
@@ -2207,6 +2223,17 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) {
         let primary = if cfg!(target_os = "macos") { mods.super_key() } else { mods.control_key() };
+        // Before everything else: it has to work whatever is open.
+        if primary
+            && mods.shift_key()
+            && !mods.alt_key()
+            && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("h"))
+        {
+            if event.state.is_pressed() && !event.repeat {
+                self.toggle_streamer(actions);
+            }
+            return;
+        }
         self.show_draft();
         if self.menu.is_some() {
             self.menu_key(event, mods, clipboard, actions);
@@ -2651,9 +2678,10 @@ fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// A folder as a chip shows it: its name, or "Home" for none.
+/// A folder as a chip shows it: its name, or "Home" for none and for the user's own, whose name is theirs.
 fn folder_label(folder: &str) -> &str {
-    if folder.is_empty() { "Home" } else { folder_name(folder) }
+    let home = || std::env::home_dir().is_some_and(|home| home == std::path::Path::new(folder));
+    if folder.is_empty() || home() { "Home" } else { folder_name(folder) }
 }
 
 #[cfg(test)]
@@ -3797,6 +3825,46 @@ mod tests {
         actions.iter().filter_map(said).collect()
     }
 
+    /// Streamer mode changes what is drawn, at once and in what was laid out already; never the text.
+    #[test]
+    fn streamer_mode_hides_what_is_drawn_and_leaves_what_is_said() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let said = "Mail somebody.with.a.long.name@example.com about it.";
+        shell.agent_event(&session, AgentEvent::Text(said.into()), &mut actions);
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let mut ui = Ui::default();
+        let mut glyphs = |shell: &mut Shell| {
+            let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
+            let mut instances = Vec::new();
+            for _ in 0..2 {
+                ui.begin(1.0, 1.0);
+                let mut p =
+                    Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+                shell.draw(&mut p, &mut ui, view, Scheme::Black, &mut Vec::new());
+                ui.end();
+            }
+            // Those of the conversation: what the sidebar shows changes too.
+            instances.iter().filter(|quad| (quad.params[3] - 1.0).abs() < 0.5 && quad.rect[0] > 400.0).count()
+        };
+        let open = glyphs(&mut shell);
+        shell.toggle_streamer(&mut actions);
+        assert!(actions.iter().any(|action| matches!(action, Action::SaveConfig)));
+        let hidden = "somebody.with.a.long.name@example.com".len() - crate::veil::DOTS;
+        assert_eq!(open - glyphs(&mut shell), hidden, "the address, laid out before, is dots now");
+        let written = shell.thread().and_then(|thread| thread.session.entries.last().cloned());
+        assert!(format!("{written:?}").contains(said), "the conversation itself is as it was");
+        // What the system shows goes over the stream too: it quotes nothing.
+        actions.clear();
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert_eq!(told(&actions), [("Scout is done".to_owned(), "Its reply is ready.".to_owned())]);
+        shell.toggle_streamer(&mut actions);
+        assert!(glyphs(&mut shell) >= open, "and it shows again");
+    }
+
     #[test]
     fn the_user_is_told_what_happened_in_the_conversations_own_words() {
         let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
@@ -4721,12 +4789,12 @@ mod tests {
         shell.codex_info(&account.id, Ok(info), &mut actions);
         assert_eq!(shell.provider_detail(&account), "me@example.com · Plus");
         // On a stream the address stays off the screen; the plan still shows.
-        shell.config.hide_emails = true;
+        shell.config.streamer = true;
         assert_eq!(shell.provider_detail(&account), "Signed in · Plus");
         self::signed_in(&mut shell);
         let claude = shell.config.connection(Connection::CLAUDE_AGENT).expect("built in");
         assert_eq!(shell.provider_detail(&claude), "Signed in");
-        shell.config.hide_emails = false;
+        shell.config.streamer = false;
         assert_eq!(shell.provider_detail(&claude), "me@example.com");
         assert!(actions.iter().any(|a| matches!(a, Action::SaveLimits(kept) if kept.contains_key(&account.id))));
         assert_eq!(shell.limits_account().as_deref(), Some(account.id.as_str()), "the panel shows its plan");

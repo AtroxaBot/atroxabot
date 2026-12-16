@@ -1250,7 +1250,13 @@ impl Shell {
             let left = counts(p, (commit.added, commit.removed), row.right() - 8.0, (&said, top));
             said.truncate(p.fonts, left - row.x - 34.0);
             p.text(&said, row.x + 26.0, top, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
-            ui.tip(id(("commit-tip", &commit.hash)), row, || commit_tip(commit, now));
+            ui.tip(id(("commit-tip", &commit.hash)), row, || {
+                let mut tip = commit_tip(commit, now);
+                if self.config.streamer {
+                    tip.rows.retain(|row| row.name != AUTHOR);
+                }
+                tip
+            });
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
@@ -1287,6 +1293,9 @@ fn subject(commit: &Commit) -> &str {
     if commit.subject.is_empty() { "No message" } else { &commit.subject }
 }
 
+/// What a commit's card calls who wrote it.
+const AUTHOR: &str = "Author";
+
 /// A commit as a card: the first line of its message in full, who wrote it, when, and how much
 /// it changed.
 fn commit_tip(commit: &Commit, now: u64) -> Tip {
@@ -1296,7 +1305,7 @@ fn commit_tip(commit: &Commit, now: u64) -> Tip {
     };
     let mut tip = Tip::card(format!("Commit {}", commit.short()), when);
     subject(commit).clone_into(&mut tip.text);
-    tip.rows.push(Row::new("Author", commit.author.as_str()));
+    tip.rows.push(Row::new(AUTHOR, commit.author.as_str()));
     // A merge lists no files of its own, and a picture has no lines.
     if commit.files > 0 {
         tip.rows.push(Row::new("Files", commit.files.to_string()));

@@ -538,15 +538,14 @@ impl Settings {
         }
         y += 58.0 + 34.0;
 
-        // For streaming or sharing the screen: no account's address shows anywhere.
+        // For streaming or sharing the screen: what is private shows nowhere.
         p.label("Privacy", theme::LABEL, x, y, t.text);
         y += 30.0;
         let rect = Rect::new(x, y, w, 58.0);
-        let about = "Accounts show their plan only, everywhere in the app: for streaming or sharing your screen.";
-        row(p, rect, (icon::EYE, None), "Hide email addresses", about, 70.0);
-        if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.config.hide_emails, "hide-emails") {
-            shell.config.hide_emails = !shell.config.hide_emails;
-            actions.push(Action::SaveConfig);
+        let about = "Hides email addresses, keys, your user name in paths, IP addresses and other sessions' names.";
+        row(p, rect, (icon::EYE_OFF, None), "Streamer mode", about, 70.0);
+        if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.config.streamer, "streamer") {
+            shell.toggle_streamer(actions);
         }
         y += 58.0 + 34.0;
 

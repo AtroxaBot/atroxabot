@@ -8,11 +8,13 @@ use winit::window::CursorIcon;
 
 use super::agent_form::AgentForm;
 use super::settings::{Settings, Tab};
+use super::widgets::veiled;
 use super::{Modal, Shell, ago};
 use crate::app::Action;
 use crate::orb::{self, Mood};
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::theme;
+use crate::tip::Tip;
 use crate::ui::{Ui, icon, icon_button, id};
 
 /// Height of an agent's row.
@@ -23,6 +25,8 @@ const SESSION_H: f32 = 30.0;
 const INSET: f32 = theme::GAP;
 /// How far a held session moves before it is dragged and not clicked.
 const DRAG_SLACK: f32 = 4.0;
+/// The keys that turn streamer mode on and off ([`Shell::key`]).
+const STREAMER_KEYS: &str = if cfg!(target_os = "macos") { "Cmd+Shift+H" } else { "Ctrl+Shift+H" };
 
 impl Shell {
     pub(super) fn draw_sidebar(&mut self, p: &mut Painter, ui: &mut Ui, area: Rect, actions: &mut Vec<Action>) {
@@ -44,6 +48,27 @@ impl Shell {
         }
         if icon_button(p, ui, Rect::new(settings.right() + 2.0, foot, 30.0, 30.0), icon::CHART, true) {
             self.open_stats(actions);
+        }
+        // Only while it is on: the user sees at a glance that it is, and a click ends it.
+        if self.config.streamer {
+            let label = p.layout("Streamer mode", theme::TINY, None);
+            let w = label.width() + 37.0;
+            let chip = Rect::new(area.right() - INSET - 1.0 - w, foot + 2.0, w, 26.0);
+            let hovered = ui.hovered(chip);
+            let hover = ui.anim(id("streamer-chip"), f32::from(u8::from(hovered)));
+            p.bordered(chip, mix(t.hover, t.active, hover), 13.0, 1.0, t.border_strong);
+            let ink = mix(t.text_muted, t.text, hover);
+            icon::draw(p, icon::EYE_OFF, (chip.x + 15.0, chip.y + 13.0), 13.0, ink);
+            p.text(&label, chip.x + 26.0, chip.y + (chip.h - label.height()) * 0.5, ink);
+            ui.tip(id("streamer-tip"), chip, || {
+                Tip::text(format!("Private things are hidden. Click to show them again ({STREAMER_KEYS})."))
+            });
+            if hovered {
+                ui.cursor = CursorIcon::Pointer;
+                if ui.clicked(chip) {
+                    self.toggle_streamer(actions);
+                }
+            }
         }
         let list = Rect::new(area.x, top + 32.0, area.w, foot - 6.0 - top - 32.0);
         self.draw_agents(p, ui, list, actions);
@@ -101,8 +126,11 @@ impl Shell {
                 let bright = if selected { 1.0 } else { 0.4 + 0.6 * hover };
                 p.text(&name, row.x + 52.0, row.y + 8.0, mix(t.text_muted, t.text, bright));
                 // Under the name: what was said last, or what the agent is for.
-                let about = latest.map(|s| s.preview.as_str()).filter(|preview| !preview.is_empty());
-                let about = about.unwrap_or(if agent.tagline.is_empty() { "No sessions yet" } else { &agent.tagline });
+                // In streamer mode always the latter: what was said is another session's.
+                let about = latest.map(|s| s.preview.as_str());
+                let about = about.filter(|preview| !preview.is_empty() && !self.config.streamer);
+                let idle = if latest.is_none() { "No sessions yet" } else { "" };
+                let about = about.unwrap_or(if agent.tagline.is_empty() { idle } else { &agent.tagline });
                 let mut about = p.layout(about, theme::TINY, None);
                 about.truncate(p.fonts, row.w - 62.0);
                 p.text(&about, row.x + 52.0, row.y + 28.0, t.text_faint);
@@ -216,7 +244,14 @@ impl Shell {
                         mix(t.text_faint, color, 0.35),
                     );
                 }
-                p.text(&title, row.x + 10.0 + lead, row.y + (row.h - title.height()) * 0.5, color);
+                let at = (row.x + 10.0 + lead, row.y + (row.h - title.height()) * 0.5);
+                // What else the user works on is theirs to show: by pointing at it, or opening it.
+                let shows = current || hovered || carried || confirming || session.title.is_empty();
+                if self.config.streamer && !shows {
+                    veiled(p, &title, at, color);
+                } else {
+                    p.text(&title, at.0, at.1, color);
+                }
                 if carried {
                     ui.cursor = CursorIcon::Grabbing;
                 } else if hovered {

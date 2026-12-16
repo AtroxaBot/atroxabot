@@ -260,6 +260,9 @@ impl TextLayout {
             prev: None,
         };
         let chars: Vec<(usize, char)> = text.char_indices().collect();
+        // What streamer mode hides, as dots that all stand where it starts: a place in the text stays one.
+        let hidden = fonts.hidden(text);
+        let mut veil = 0;
         let mut span = 0;
         let mut i = 0;
         while i < chars.len() {
@@ -279,6 +282,18 @@ impl TextLayout {
                 continue;
             }
             let glyph_px = px * run.size;
+            while hidden.get(veil).is_some_and(|range| range.end <= byte) {
+                veil += 1;
+            }
+            if let Some(range) = hidden.get(veil).filter(|range| range.start <= byte) {
+                if range.start == byte {
+                    let (font, index) = fonts.resolve(run.font, '•', None);
+                    for _ in 0..crate::veil::DOTS {
+                        b.push(font, index, run_index, glyph_px, byte, '•');
+                    }
+                }
+                continue;
+            }
             let next = chars.get(i).map(|&(_, c)| c);
             let (font, index) = fonts.resolve(run.font, if ch == '\t' { ' ' } else { ch }, next);
             if font != FontId::EMOJI {
@@ -742,6 +757,26 @@ mod tests {
 
     fn layout(text: &str, width: Option<f32>) -> TextLayout {
         TextLayout::new(&Fonts::load(), text, Style::regular(16.0), width, 1.0)
+    }
+
+    #[test]
+    fn what_is_private_is_laid_out_as_dots_and_the_text_stays_the_text() {
+        let fonts = Fonts::load();
+        let lay = |text: &str| TextLayout::new(&fonts, text, Style::regular(16.0), None, 1.0);
+        let (short, long) = ("to me@example.com now", "to somebody.else@mail.example.org now");
+        let open = lay(short);
+        assert!(fonts.veil(true) && !fonts.veil(true), "says once that it changed");
+        let veiled = lay(short);
+        assert!((veiled.width() - open.width()).abs() > 1.0);
+        assert!((veiled.width() - lay(long).width()).abs() < 0.01, "the dots do not tell how long it is");
+        // A place after it is still that place: the caret, a click and what is marked land right.
+        let after = short.len() - 3;
+        let (x, _) = veiled.caret(after);
+        assert_eq!(veiled.hit(x + 0.5, 2.0), after);
+        assert_eq!(veiled.line_spans().next().map(|(start, end, _)| (start, end)), Some((0, short.len())));
+        // Within it there is only its start to land on.
+        assert_eq!(veiled.hit(veiled.caret(3).0 + 1.0, 2.0), 3);
+        assert_eq!(lay("nothing private").width().to_bits(), layout("nothing private", None).width().to_bits());
     }
 
     #[test]

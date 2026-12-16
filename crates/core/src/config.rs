@@ -338,10 +338,11 @@ pub struct Config {
     /// Whether the side panel (the session's usage and its folder's git) is open.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub panel: bool,
-    /// Whether the accounts' email addresses are kept off the screen (for
-    /// streaming or sharing it): an account shows its plan only.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub hide_emails: bool,
+    /// Streamer mode: whether what is private is kept off the screen, for
+    /// streaming or sharing it. It was once only about email addresses, and
+    /// a file from then still turns it on.
+    #[serde(alias = "hide_emails", skip_serializing_if = "std::ops::Not::not")]
+    pub streamer: bool,
     /// Whether Claude accounts stop guessing, after a reply, what the user
     /// writes next (shown in the message box, taken with Tab). They guess
     /// unless this is set.
@@ -676,6 +677,15 @@ mod tests {
         // A file from before them, or with nonsense in them, still loads.
         let odd: Config = serde_json::from_str(r#"{"notifications":{"when":"sometimes","quiet":["x"]}}"#).unwrap();
         assert!(odd.notifications.says("finished") && !odd.notifications.off);
+    }
+
+    #[test]
+    fn streamer_mode_is_on_for_who_hid_email_addresses() {
+        let read = |text: &str| serde_json::from_str::<Config>(text).unwrap();
+        assert!(read(r#"{"hide_emails":true}"#).streamer && read(r#"{"streamer":true}"#).streamer);
+        assert!(!read("{}").streamer);
+        let written = serde_json::to_string(&read(r#"{"hide_emails":true}"#)).unwrap();
+        assert!(written.contains(r#""streamer":true"#) && !written.contains("hide_emails"), "{written}");
     }
 
     #[test]

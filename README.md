@@ -818,10 +818,20 @@ back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
   you can still put it to sleep yourself. It ends with the last turn, and with the app however it
   ends. Windows is asked directly (`SetThreadExecutionState`); macOS runs `caffeinate`, Linux
   `gnome-session-inhibit` on GNOME and `systemd-inhibit` elsewhere.
-- **Hiding email addresses** (Settings, General, *Privacy*). For streaming or sharing your screen: no
-  account's address shows anywhere in the app (the settings, the top bar's provider menu, the agent
-  editor, the statistics); an account shows its plan only, "Signed in · Claude Max". Signing in still
-  happens in Claude Code's or Codex's own terminal, which shows the address.
+- **Streamer mode** (Settings, General, *Privacy*; Ctrl+Shift+H from anywhere, or the spotlight). For
+  streaming or sharing your screen. While it is on, the sidebar's foot says so, and a click there ends it.
+  - Wherever the app shows text (replies, code, diffs, tool calls, tooltips, the message box), six dots stand
+    for email addresses, keys and tokens of well-known services, values given to names like `API_KEY` or
+    `"password"`, private keys, a user and password in an address, the user's name in the path of a home
+    folder, and public IP addresses (not `127.0.0.1` or your own network's).
+  - Other sessions' names, the folders you worked in lately and the list of worktrees are bars until the mouse
+    is on them; the session you have open keeps its name. An agent shows what it is for, not what it said last.
+  - An account shows its plan only ("Signed in · Claude Max"), a commit's card not who wrote it, and the
+    system's notifications quote nothing.
+  - Only what is drawn changes: copying gives the real text, and agents read and write as before.
+  - What it cannot know stays: a person's name in a sentence, a password that nothing calls one, what is in a
+    picture, agents' names, and other windows, such as the terminal an account signs in through. Text being
+    written can show the start of an address or a key for a moment, before it can be told for one.
 
 ## Keyboard shortcuts
 
@@ -848,6 +858,7 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | Enter / Esc on an approval | Allow / deny (with what is written in the message box as the reason) |
 | 1, 2, 3 … on a question | Pick that option |
 | Ctrl + / Ctrl - | Zoom |
+| Ctrl+Shift+H | Streamer mode on / off, whatever is open |
 | M / Esc on a call | Mute / hang up |
 | Ctrl+Q | Quit |
 
@@ -1277,6 +1288,7 @@ session and an API session the same way.
   theme's greys and its eight colours for parts (`Palette::chart`), as lines with round ends and convex
   shapes: two quad kinds of the one pipeline. Lines are never thinner than at the diagram's own size,
   however small it is shown.
+- `veil.rs`: what streamer mode hides in a text; `text.rs` lays it out as dots.
 - `paint.rs`, `ui.rs`: drawing and widgets. `tip.rs`: what shows when the mouse rests on something, a
   line or a card with a figure (a bar or a ring). `orb.rs`: the agents' faces.
 - `logo.rs`: the app's own mark (three bodies in a line) and the platforms' marks, from the outlines in
@@ -1328,7 +1340,7 @@ Everything lives in `~/.atroxabot/`:
 
 | Path | Holds |
 |---|---|
-| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether email addresses are hidden, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work. |
+| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work. |
 | `agents/<id>.json` | One file per agent. |
 | `memory/<id>/notes.md` | An agent's own notes, for every project. Removed with the agent. |
 | `memory/<id>/projects/<folder>-<hash>.md` | The agent's notes on one project: the folder's name, and a hash of its path. Removed with the agent's last session in that folder, and with the agent. |

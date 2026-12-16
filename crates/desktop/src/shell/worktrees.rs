@@ -22,6 +22,8 @@ use crate::ui::{ButtonStyle, Ui, button, icon, icon_button};
 
 /// How often, at most, coming back to the window has the worktrees looked at.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
+/// What streamer mode shows of a worktree until the mouse is on it.
+const UNNAMED: (&str, &str) = ("Worktree", "Point at it to see which");
 
 /// When an unused worktree is cleaned up: what the settings store, what the
 /// list calls it, and a line about it.
@@ -363,6 +365,8 @@ pub(super) fn page(
     let mut open = None;
     for (session, path, title, detail) in &listed {
         let rect = Rect::new(x, y, w, 58.0);
+        let (title, detail) =
+            if shell.config.streamer && !ui.hovered(rect) { UNNAMED } else { (title.as_str(), detail.as_str()) };
         row(p, rect, (icon::BRANCH, None), title, detail, 130.0);
         if let Some(size) = shell.sizes.get(path) {
             let size = p.layout(&bytes(*size), theme::SMALL, None);
@@ -387,7 +391,12 @@ pub(super) fn page(
         } else {
             format!("No session · {what}")
         };
-        row(p, rect, (icon::FOLDER, None), folder_name(&orphan.path), &detail, 130.0);
+        let (title, detail) = if shell.config.streamer && !confirming && !ui.hovered(rect) {
+            UNNAMED
+        } else {
+            (folder_name(&orphan.path), detail.as_str())
+        };
+        row(p, rect, (icon::FOLDER, None), title, detail, 130.0);
         if let Some(size) = shell.sizes.get(&orphan.path) {
             let size = p.layout(&bytes(*size), theme::SMALL, None);
             p.text(&size, rect.right() - 50.0 - size.width(), rect.y + 20.0, t.text_muted);

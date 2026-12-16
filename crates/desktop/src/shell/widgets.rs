@@ -7,7 +7,7 @@ use winit::window::CursorIcon;
 use crate::editor::Editor;
 use crate::logo::Logo;
 use crate::paint::{Color, Painter, Rect, fade, mix};
-use crate::text::Style;
+use crate::text::{Style, TextLayout};
 use crate::theme;
 use crate::ui::{Ui, icon, id};
 
@@ -309,6 +309,13 @@ pub(super) fn field_label(p: &mut Painter, glyph: char, text: &str, x: f32, y: f
     let t = p.theme;
     icon::draw(p, glyph, (x + 7.0, y + 8.0), 13.0, t.text_faint);
     p.label(text, theme::CAPTION, x + 20.0, y, t.text_muted);
+}
+
+/// A bar in the place of `words` at `(x, y)`, which would be drawn in `color`: in streamer mode, a name that
+/// shows once the mouse is on it.
+pub(super) fn veiled(p: &mut Painter, words: &TextLayout, (x, y): (f32, f32), color: Color) {
+    let h = (words.height() * 0.42).round();
+    p.rect(Rect::new(x, y + ((words.height() - h) * 0.5).round(), words.width(), h), fade(color, 0.22), h * 0.5);
 }
 
 /// A button that shows a choice and opens a list: `label` with an optional

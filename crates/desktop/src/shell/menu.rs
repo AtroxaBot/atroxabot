@@ -12,8 +12,8 @@ use winit::window::CursorIcon;
 use super::agent_form::{VOICES, autonomy_hint};
 use super::limits::OutOfLimits;
 use super::settings::{Settings, Tab};
-use super::widgets::{Scroll, chip, logo_badge, toggle};
-use super::{Account, AcpAccount, Cli, CodexAccount, INSTALLING, Modal, Models, Shell};
+use super::widgets::{Scroll, chip, logo_badge, toggle, veiled};
+use super::{Account, AcpAccount, Cli, CodexAccount, INSTALLING, Modal, Models, Shell, folder_label};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::image::Lookup;
@@ -98,6 +98,8 @@ struct Item {
     selected: bool,
     /// A note rather than a choice (the list is loading).
     inert: bool,
+    /// Says what else the user works on: in streamer mode it shows only under the mouse.
+    private: bool,
     /// Set apart from the choices above it by a line.
     apart: bool,
     /// The choices a row opens to the right with (`More models`): none for a choice itself.
@@ -325,9 +327,9 @@ impl Shell {
     }
 
     /// Who an account is signed in as, on one line: its email address (unless
-    /// the settings keep those off the screen) and its plan.
+    /// streamer mode keeps those off the screen) and its plan.
     fn signed_in_as(&self, email: &str, plan: &str) -> String {
-        let email = if self.config.hide_emails { "" } else { email };
+        let email = if self.config.streamer { "" } else { email };
         match (email.is_empty(), plan.is_empty()) {
             (true, true) => "Signed in".to_owned(),
             (true, false) => format!("Signed in · {plan}"),
@@ -688,8 +690,9 @@ impl Shell {
                     .map(|folder| Item {
                         value: folder.clone(),
                         glyph: Some(icon::FOLDER),
-                        label: folder_name(folder).to_owned(),
+                        label: folder_label(folder).to_owned(),
                         detail: folder.clone(),
+                        private: true,
                         selected: *folder == current,
                         ..Item::default()
                     })
@@ -923,7 +926,9 @@ impl Shell {
         let mut label = p.layout(&item.label, theme::SMALL, None);
         label.truncate(p.fonts, room);
         let color = if item.inert { t.text_faint } else { t.text };
-        if item.detail.is_empty() {
+        if item.private && self.config.streamer && !hovered && !item.selected {
+            veiled(p, &label, (left, row.y + (row.h - label.height()) * 0.5), color);
+        } else if item.detail.is_empty() {
             p.text(&label, left, row.y + (row.h - label.height()) * 0.5, color);
         } else {
             p.text(&label, left, row.y + 6.0, color);

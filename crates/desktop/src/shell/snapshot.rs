@@ -691,10 +691,36 @@ fn snapshots() {
         closing.open_menu(Menu::Close, Rect::new(905.0, 432.0, 240.0, 40.0));
         // Streaming: the accounts show their plans and no addresses, in the settings and the top bar's menu.
         let mut private = settings(Tab::Providers);
-        private.config.hide_emails = true;
+        private.config.streamer = true;
         let mut private_menu = shell();
-        private_menu.config.hide_emails = true;
+        private_menu.config.streamer = true;
         private_menu.open_menu(Menu::Provider, Rect::new(1152.0, 47.0, 96.0, 30.0));
+        // A conversation full of what should not be streamed, as it is and with streamer mode on: other sessions'
+        // names are bars, and what the window finds and the folders it lists are too.
+        let streamed = |on: bool| {
+            let mut shell = shell();
+            shell.config.streamer = on;
+            if let Some(thread) = shell.thread_mut() {
+                let key = format!("sk-ant-api03-{}", "a1B2c3D4e5".repeat(4));
+                let said = format!(
+                    "Deployed as **ada@example.com** from `C:\\Users\\ada\\code\\parser` to 93.184.216.34.\n\n\
+                     ```sh\nexport ANTHROPIC_API_KEY={key}\nexport PORT=8080\ncd /home/ada/parser\n\
+                     psql postgres://ada:hunter2@db/app\n```\n\n| Who | Where |\n|---|---|\n\
+                     | bob@example.org | `/Users/bob/parser` |\n\nThe dev server stays on 127.0.0.1:3000."
+                );
+                thread.session.prompt("Deploy it, and mail ada@example.com when it is up.", "");
+                for event in [AgentEvent::ReplyStarted, AgentEvent::Text(said)] {
+                    thread.session.apply(&event);
+                }
+            }
+            shell
+        };
+        let mut streamed_folders = streamed(true);
+        streamed_folders.open_menu(Menu::Folder, Rect::new(1000.0, 47.0, 96.0, 30.0));
+        let mut streamed_search = streamed(true);
+        streamed_search.modal = Some(Modal::Spotlight(Box::default()));
+        let mut streamed_settings = streamed(true);
+        streamed_settings.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::General))));
         let adding = |tab: Tab, what: Adding| {
             let mut shell = shell();
             let mut settings = Settings::new(tab);
@@ -1135,6 +1161,11 @@ fn snapshots() {
             ("settings-general-missing", foot(uninstalled(Tab::General))),
             ("settings-general-installing", installing),
             ("menu-provider-private", private_menu),
+            ("streamer-off", streamed(false)),
+            ("streamer-on", streamed(true)),
+            ("streamer-folders", streamed_folders),
+            ("streamer-spotlight", streamed_search),
+            ("streamer-settings", streamed_settings),
             ("settings-voice", settings(Tab::Voice)),
             ("settings-notifications", settings(Tab::Notifications)),
             ("menu-notify-when", notify_when),
