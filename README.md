@@ -407,7 +407,10 @@ page lists every worktree on disk, with what it holds and how much room it takes
 - **Approvals.** A call that needs your approval waits on a card above the message box: Enter allows it,
   Esc denies it, *Always allow* stops asking for the session. *Always allow* shows only where it can: Claude
   Code offers a rule to save only when that rule would allow the call again, and without one it would be a
-  second *Allow*. To say why not, write it in the message box first: *Deny with reason* (or Esc) then gives
+  second *Allow*. On a Codex account the button says what it covers where that is more than the very same
+  command: *Always allow git add* stands for every `git add` until Codex is started again (Codex itself
+  would ask again for the next file). That is for one plain command of a program whose first words say what
+  it does (`git`, `cargo`, `npm`, `gh` and the like); anything strung together or redirected is asked about. To say why not, write it in the message box first: *Deny with reason* (or Esc) then gives
   the agent your words with the no, so it knows what to do instead, and the box is empty again. Codex takes
   no words with a no; there they follow it as a message. A call you denied says *Not run* in the
   conversation, not that it failed; so does one Claude Code turned down itself (a rule, *Read only*, or
@@ -423,8 +426,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   | Level | Claude account and API | Codex account |
   |---|---|---|
   | *Ask first* | Reads freely; asks before it changes files, runs a command or goes online. | Asks before any change or command. |
-  | *Edit freely* | Also edits files in its folder without asking; still asks for commands. | Works freely in the folder, inside Codex's sandbox; asks for what reaches beyond it. |
-  | *Auto* (a new agent's) | On a Claude account, Claude Code's auto mode: it asks only about what its classifier is unsure of. On an API, as *Edit freely*. | As *Edit freely*. |
+  | *Edit freely* | Also edits files in its folder without asking; still asks for commands. | Works freely in the folder, inside Codex's sandbox; asks for what reaches beyond it: other folders, the network, and what git keeps (`git add`, a commit). |
+  | *Auto* (a new agent's) | On a Claude account, Claude Code's auto mode: it asks only about what its classifier is unsure of. On an API, as *Edit freely*. | Works freely in the folder, as *Edit freely*; what reaches beyond it is decided by Codex's own review, not asked. What it refuses says *Not run*, with why. |
   | *Full autonomy* | Never asks. | Runs without sandbox or questions. |
   | *Read only* | Looks but never touches: what would need approval is refused. | Refuses what would change something. |
 
@@ -971,6 +974,17 @@ A Codex account is the Codex CLI you installed, used the way OpenAI documents fo
   instructions, on top of Codex's own; your `AGENTS.md` files are Codex's to read. The app's MCP servers
   and the skill library are given to Codex for the run (`-c mcp_servers.…`, `skills/extraRoots/set`):
   nothing is written to an account's own configuration.
+- **Approvals.** What Codex may do by itself is its sandbox's to hold, and who answers the rest is said
+  when the conversation opens (`approvalsReviewer`): you, or at *Auto* Codex's own review (`auto_review`), in
+  which another model weighs what the agent wants against what you asked for. That takes a few seconds each
+  time and uses the account a little more. Where Codex does not know the review, or your organisation does
+  not allow it, you are asked.
+- **The sandbox on Windows.** Codex has none there until its configuration names one, and without one it
+  quietly works read-only, so that every edit and every command is asked about. When the account's
+  configuration names none (`windowsSandbox/readiness`), AtroxaBot names one for the session: Windows' own
+  (`mxc`), which needs no administrator and changes nothing on disk, or where Windows or Codex is too old for
+  it `unelevated`, which adds an entry to the permissions of the folders the agent may write in. A sandbox
+  you chose in Codex's configuration is left as it is, and nothing is written there.
 - A message sent while Codex works is put into the running turn (`turn/steer`), where it reads it at its
   next step; one it does not take in is sent again as the next message. *Send now* stops the turn and
   sends it right after.
@@ -982,8 +996,10 @@ yourself before distributing the app.
 
 `crates/codex` is the transport. What it sends and reads was checked against Codex CLI 0.167.1 **signed
 out** (the handshake, models, threads, resuming, a turn that fails for want of a sign-in, steering,
-interrupting, compaction); replies, tool calls, approvals, questions, plans, usage, limits and sub-agents
-are written from Codex's own protocol types and were not run against a signed-in account.
+interrupting, compaction). Replies, commands, approvals, the review letting things through, usage and limits
+were run against a signed-in account with 0.178.0 on Windows
+(`cargo test -p atroxabot-core live_codex_asks_little -- --ignored`, which spends a little of it). A review
+that refuses, questions, plans and sub-agents are written from Codex's own protocol types and were not.
 
 ## Antigravity accounts
 
@@ -1430,8 +1446,8 @@ To build the installer on your own computer: install [Inno Setup 6](https://jrso
 
 Deliberate, for now.
 
-- **Codex accounts**: not run against a signed-in account yet (see [Codex accounts](#codex-accounts)).
-  `/compact` is not sent to Codex (it summarises by itself), the context's breakdown and a reply's cost
+- **Codex accounts**: not everything was run against a signed-in account yet (see
+  [Codex accounts](#codex-accounts)). `/compact` is not sent to Codex (it summarises by itself), the context's breakdown and a reply's cost
   are not known for it, and its sign-in status is read when the app starts and when you come back to the
   settings.
 - **Antigravity accounts**: not run against the real binary yet, and what Google's terms allow an app

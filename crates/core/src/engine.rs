@@ -331,6 +331,8 @@ pub struct Ask {
     /// Whether "always allow" can stop the engine asking about this kind of call again. Claude Code says
     /// so by offering a rule to save, and offers none where saving one would not allow the call again.
     pub always: bool,
+    /// What "always allow" covers, when it is more than this very call: `git add`. Empty otherwise.
+    pub scope: String,
     /// Who asks, when it is not the agent: the MCP server whose question this is. Its words (`reason`,
     /// the questions) are that server's, not the agent's.
     pub from: String,

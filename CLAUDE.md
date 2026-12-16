@@ -40,8 +40,10 @@ cargo fmt --all --check
   terminal the user sees, installing is OpenAI's own installer (`CODEX_INSTALL`) and updating its own
   `codex update`, the same way. The app
   sets `CODEX_HOME` to select an extra account's folder and never looks
-  inside it. What the app gives Codex (MCP servers, the skill library) is for the run only: nothing is
-  written to an account's configuration.
+  inside it. What the app gives Codex (MCP servers, the skill library, a Windows sandbox where the account
+  names none) is for the run only: nothing is written to an account's configuration. Who answers an approval
+  is always said (`Reviewer`: Codex's own review only at *Auto*), and what "always allow" covers
+  (`command_kind`) is never wider than the button says.
 - **Antigravity accounts, by Google's terms**, which are not Anthropic's: the README's "What Google's
   terms allow" is the reference, with the pages it was read from. Read them again before changing how
   the binary is started, how it signs in, or what a session does by itself, and never take a rule over

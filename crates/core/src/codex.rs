@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use atroxabot_codex as sdk;
@@ -137,15 +137,93 @@ struct Shared {
     questions: HashMap<String, Vec<(String, String)>>,
     /// A message was sent and its turn has not ended.
     awaiting: bool,
+    /// What "always allow" would cover of the commands Codex waits on, by request ([`command_kind`]).
+    scopes: HashMap<String, String>,
+    /// The kinds of command the user always allows, for as long as the process runs.
+    allowed: HashSet<String>,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The programs whose first words say what is done, so that allowing `git add` once can stand for every
+/// `git add`. Of any other program only the very command is allowed, as Codex itself does it.
+const SUBCOMMANDS: [&str; 11] = ["git", "cargo", "npm", "pnpm", "yarn", "bun", "gh", "go", "dotnet", "pip", "rustup"];
+/// Subcommands that run or set up whatever their arguments say: allowing one would allow everything.
+const OPEN_ENDED: [&str; 6] = ["exec", "x", "dlx", "config", "api", "alias"];
+
+/// The kind of command `request` wants to run, as its first words: `git add`, `npm run build`, `gh pr view`.
+/// `None` for one that is not plainly a single command of a program in [`SUBCOMMANDS`].
+fn command_kind(request: &sdk::ApprovalRequest) -> Option<String> {
+    // Words typed into a running program, the network, or room in the sandbox are questions of their own.
+    let plain = |key: &str| request.raw.get(key).is_none_or(Value::is_null);
+    let command = request.raw.get("kind").is_none_or(|kind| kind == "command");
+    if request.kind != sdk::ApprovalKind::Command || !command || request.host.is_some() {
+        return None;
+    }
+    if !plain("additionalPermissions") || !plain("networkApprovalContext") {
+        return None;
+    }
+    // Codex says the command without the shell it runs in, whole also when it is several.
+    let [action] = request.raw.get("commandActions")?.as_array()?.as_slice() else { return None };
+    let line = action.get("command")?.as_str()?;
+    if !is_single(line) {
+        return None;
+    }
+    let mut words = line.split_whitespace();
+    let program = words.next()?;
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    if !SUBCOMMANDS.contains(&program) {
+        return None;
+    }
+    // A longer word would not fit the button that says what is allowed.
+    let mut word = || {
+        let letters =
+            |word: &&str| word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-:".contains(&b));
+        words
+            .next()
+            .filter(|word| word.len() <= 24)
+            .filter(letters)
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_lowercase()))
+    };
+    let verb = word().filter(|verb| !OPEN_ENDED.contains(verb))?;
+    // Here the second word alone does not say what is done: which script runs, or what is done to a `pr`.
+    if program == "gh" || verb == "run" {
+        return Some(format!("{program} {verb} {}", word()?));
+    }
+    Some(format!("{program} {verb}"))
+}
+
+/// Whether `line` is plainly one command, in PowerShell as in a Unix shell: nothing outside quotes that
+/// strings commands together, redirects or expands. When in doubt it is not.
+fn is_single(line: &str) -> bool {
+    // PowerShell takes typographic quotes for quotes.
+    if line.contains(|c: char| ('\u{2018}'..='\u{201f}').contains(&c)) {
+        return false;
+    }
+    let mut quote = None;
+    let mut before = ' ';
+    for c in line.chars() {
+        // Escaped in one shell, a quote is one in the other.
+        if matches!(c, '\'' | '"') && matches!(before, '\\' | '`') {
+            return false;
+        }
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            (None, ';' | '&' | '|' | '<' | '>' | '(' | ')' | '{' | '}' | '\n' | '\r')
+            | (None | Some('"'), '$' | '`') => return false,
+            _ => {}
+        }
+        before = c;
+    }
+    quote.is_none()
+}
+
 /// A running Codex session.
 pub struct CodexAgent {
-    session: sdk::Session,
+    session: Arc<sdk::Session>,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -180,11 +258,23 @@ impl CodexAgent {
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let mut mapper =
             Mapper { asked_resume: options.resume.is_some(), shared: Arc::clone(&shared), ..Mapper::default() };
+        // The reader thread answers what the user always allows: it is handed the session once there is one.
+        let handle: Arc<OnceLock<Weak<sdk::Session>>> = Arc::default();
+        let own = Arc::clone(&handle);
         let session = sdk::Session::connect(&options, move |event| {
+            if let sdk::Event::Approval(request) = &event
+                && mapper.always(request)
+                && let Some(session) = own.get().and_then(Weak::upgrade)
+                && session.respond(&request.request_id, sdk::Decision::Accept).is_ok()
+            {
+                return;
+            }
             for event in mapper.map(event) {
                 emit(event);
             }
         })?;
+        let session = Arc::new(session);
+        let _ = handle.set(Arc::downgrade(&session));
         // The skills every agent has: Codex is shown where they are, for this run.
         let library = crate::skills::Library::open().ok().filter(|library| !library.skills().is_empty());
         if let Some(library) = library {
@@ -234,7 +324,14 @@ impl CodexAgent {
 
     /// Answers the approval or the question `id`.
     pub fn decide(&self, id: &str, verdict: Verdict) {
-        let asked = lock(&self.shared).questions.remove(id);
+        let asked = {
+            let mut shared = lock(&self.shared);
+            let scope = shared.scopes.remove(id);
+            if verdict == Verdict::AllowAlways {
+                shared.allowed.extend(scope);
+            }
+            shared.questions.remove(id)
+        };
         // Fails if the request was withdrawn or the process is gone.
         let _ = match (asked, verdict) {
             (Some(asked), Verdict::Answer(input)) => {
@@ -363,10 +460,15 @@ fn options(
     prompt: String,
 ) -> sdk::Options {
     let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    let reviewer = match agent.autonomy {
+        // Codex's own review answers for the user, as Claude Code's auto mode does.
+        Autonomy::Auto => sdk::Reviewer::Auto,
+        Autonomy::Ask | Autonomy::Edits | Autonomy::Full | Autonomy::ReadOnly => sdk::Reviewer::User,
+    };
     let (approval, sandbox) = match agent.autonomy {
         // Whatever writes, runs or goes online is asked about.
         Autonomy::Ask => (sdk::Approval::Untrusted, sdk::Sandbox::ReadOnly),
-        // Its folder is its own; what reaches beyond it is asked about.
+        // Its folder is its own; what reaches beyond it is asked about, or reviewed.
         Autonomy::Edits | Autonomy::Auto => (sdk::Approval::OnRequest, sdk::Sandbox::WorkspaceWrite),
         Autonomy::Full => (sdk::Approval::Never, sdk::Sandbox::FullAccess),
         // Nothing is asked, so what the sandbox refuses simply fails.
@@ -388,7 +490,9 @@ fn options(
         model: some(&agent.model),
         effort: some(&agent.effort),
         approval,
+        reviewer,
         sandbox,
+        windows_sandbox: cfg!(windows),
         // Another account keeps its own conversations: only the one that has this one can resume it.
         resume: some(&session.remote).filter(|_| session.account == connection.id),
         config,
@@ -434,6 +538,10 @@ struct Mapper {
     printed: HashMap<String, String>,
     /// What each file change is, for the approval that asks about it.
     changes: HashMap<String, (String, String)>,
+    /// What Codex's own review refused this turn, by call: why.
+    refused: HashMap<String, String>,
+    /// How many it refused in a row.
+    refusals: u32,
     /// The sub-agents, by their thread.
     agents: HashMap<String, SubAgent>,
     /// How many plans the turn made so far.
@@ -555,12 +663,15 @@ impl Mapper {
                 if done {
                     let printed = self.printed.remove(&id);
                     let said = output.or(printed).unwrap_or_default();
-                    let said = if status == sdk::ItemStatus::Declined && said.is_empty() {
-                        "The user declined this.".to_owned()
-                    } else {
-                        said
-                    };
+                    let said =
+                        if said.is_empty() && (status == sdk::ItemStatus::Declined || self.refused.contains_key(&id)) {
+                            self.declined(&id)
+                        } else {
+                            said
+                        };
+                    let turned_down = self.refused.contains_key(&id).then(|| AgentEvent::Denied(id.clone()));
                     out.push(result(id, said, failed(status) || exit_code.is_some_and(|code| code != 0)));
+                    out.extend(turned_down);
                 }
             }
             sdk::Item::FileChange { id, changes, status } => {
@@ -582,12 +693,14 @@ impl Mapper {
                 if done {
                     let printed = self.printed.remove(&id).filter(|printed| !printed.trim().is_empty());
                     let said = printed.unwrap_or_else(|| match (status, changes.len()) {
-                        (sdk::ItemStatus::Declined, _) => "The user declined this.".to_owned(),
+                        (sdk::ItemStatus::Declined, _) => self.declined(&id),
                         (status, _) if failed(status) => "The change could not be applied.".to_owned(),
                         (_, 1) => "Changed 1 file.".to_owned(),
                         (_, count) => format!("Changed {count} files."),
                     });
+                    let turned_down = self.refused.contains_key(&id).then(|| AgentEvent::Denied(id.clone()));
                     out.push(result(id, said, failed(status)));
+                    out.extend(turned_down);
                 }
             }
             sdk::Item::McpToolCall { id, server, tool, arguments, status, result: answer, error } => {
@@ -648,6 +761,36 @@ impl Mapper {
         }
     }
 
+    /// Why the call `id` was not run.
+    fn declined(&self, id: &str) -> String {
+        match self.refused.get(id).map(|why| why.trim()) {
+            Some("") => "Codex's own review refused this.".to_owned(),
+            Some(why) => format!("Codex's own review refused this: {why}"),
+            None => "The user declined this.".to_owned(),
+        }
+    }
+
+    /// Whether the user always allows what `request` asks.
+    fn always(&self, request: &sdk::ApprovalRequest) -> bool {
+        command_kind(request).is_some_and(|kind| lock(&self.shared).allowed.contains(&kind))
+    }
+
+    /// Codex's own review of the call `item` stands at `status`: a call it refused is kept, with why, and
+    /// marked as not run.
+    fn reviewed(&mut self, item: Option<String>, status: sdk::ReviewStatus, why: String, out: &mut Vec<AgentEvent>) {
+        match status {
+            sdk::ReviewStatus::Approved => self.refusals = 0,
+            sdk::ReviewStatus::Refused => {
+                self.refusals += 1;
+                if let Some(id) = item {
+                    out.push(AgentEvent::Denied(id.clone()));
+                    self.refused.insert(id, why);
+                }
+            }
+            sdk::ReviewStatus::Started | sdk::ReviewStatus::Unfinished => {}
+        }
+    }
+
     /// The conversation was summarised to make room: said once a turn.
     fn summarised(&mut self, out: &mut Vec<AgentEvent>) {
         if !std::mem::replace(&mut self.compacted, true) {
@@ -687,12 +830,13 @@ impl Mapper {
                 for event in own {
                     match event {
                         AgentEvent::ToolCall(_) | AgentEvent::Thinking(_) => out.push(inside(event)),
-                        // A result finds its call wherever it is.
-                        AgentEvent::ToolResult { .. } => out.push(event),
+                        // A result finds its call wherever it is, and so does a no.
+                        AgentEvent::ToolResult { .. } | AgentEvent::Denied(_) => out.push(event),
                         _ => {}
                     }
                 }
             }
+            sdk::Event::Review { item_id, status, reason } => self.reviewed(item_id, status, reason, out),
             sdk::Event::TurnCompleted { status, error, .. } => {
                 let Some(agent) = self.agents.get_mut(thread) else { return };
                 agent.done = true;
@@ -742,6 +886,8 @@ impl Mapper {
         self.calls.clear();
         self.printed.clear();
         self.changes.clear();
+        self.refused.clear();
+        self.refusals = 0;
     }
 
     fn map(&mut self, event: sdk::Event) -> Vec<AgentEvent> {
@@ -830,6 +976,10 @@ impl Mapper {
             sdk::Event::Approval(request) => {
                 let known = self.changes.get(&request.item_id).cloned();
                 let reason = request.reason.clone().unwrap_or_default();
+                let scope = command_kind(&request).unwrap_or_default();
+                if !scope.is_empty() {
+                    lock(&self.shared).scopes.insert(request.request_id.clone(), scope.clone());
+                }
                 let (tool, summary, input) = match request.kind {
                     sdk::ApprovalKind::Command => {
                         let command = request.command.clone().unwrap_or_default();
@@ -854,8 +1004,10 @@ impl Mapper {
                     summary,
                     reason,
                     call: request.item_id,
-                    // Codex takes any approval for the rest of the session.
+                    // Codex takes any approval for the rest of the session, of the very same call; the kinds of
+                    // command the user allows are kept here.
                     always: true,
+                    scope,
                     ..Ask::default()
                 }));
             }
@@ -888,8 +1040,17 @@ impl Mapper {
                 }));
             }
             sdk::Event::RequestResolved { request_id } => {
-                lock(&self.shared).questions.remove(&request_id);
+                let mut shared = lock(&self.shared);
+                shared.questions.remove(&request_id);
+                shared.scopes.remove(&request_id);
+                drop(shared);
                 out.push(AgentEvent::PermissionGone(request_id));
+            }
+            // Its own review takes a few seconds, which are said, and gives way to the work.
+            sdk::Event::Review { item_id, status, reason } => {
+                let checking = status == sdk::ReviewStatus::Started;
+                out.push(AgentEvent::Status(if checking { "Checking that it is safe…" } else { "" }.to_owned()));
+                self.reviewed(item_id, status, reason, &mut out);
             }
             // Codex tries again by itself: a passing note. What ends the turn is said when it ends.
             sdk::Event::Error { message, will_retry: true, .. } => out.push(AgentEvent::Status(message)),
@@ -906,6 +1067,11 @@ impl Mapper {
                 self.model = to;
             }
             sdk::Event::TurnCompleted { status, error, .. } => {
+                // After several in a row Codex stops the turn by itself, which would look like nothing happened.
+                if status == sdk::TurnStatus::Interrupted && self.refusals > 1 {
+                    let note = format!("Codex's own review refused {} actions in a row", self.refusals);
+                    out.push(AgentEvent::Note(note));
+                }
                 let problem = match status {
                     // Being stopped is what was asked for.
                     sdk::TurnStatus::Completed | sdk::TurnStatus::Interrupted => None,
@@ -1273,6 +1439,188 @@ mod tests {
         assert!(matches!(&resumed.map(ready)[..], [AgentEvent::Remote(id), AgentEvent::Note(_)] if id == "new"));
     }
 
+    /// Codex asks to run `line`, as 0.178.0 writes it on Windows.
+    fn wants(id: &str, line: &str) -> sdk::ApprovalRequest {
+        let whole = format!("\"C:\\\\pwsh.exe\" -Command '{line}'");
+        sdk::ApprovalRequest {
+            request_id: id.into(),
+            kind: sdk::ApprovalKind::Command,
+            item_id: format!("item-{id}"),
+            thread_id: "th".into(),
+            command: Some(whole.clone()),
+            cwd: Some("C:\\w".into()),
+            reason: Some("The sandboxed command failed.".into()),
+            grant_root: None,
+            host: None,
+            raw: json!({ "kind": "command", "command": whole,
+                "commandActions": [{ "type": "unknown", "command": line }] }),
+        }
+    }
+
+    #[test]
+    fn always_allow_covers_a_kind_of_command_and_nothing_hidden_behind_it() {
+        let kind = |line: &str| command_kind(&wants("1", line));
+        for (line, covers) in [
+            ("git add a.txt", "git add"),
+            ("git.exe commit -m 'feat(x): a; b & c'", "git commit"),
+            ("git commit -m \"it's done\"", "git commit"),
+            ("cargo build --release", "cargo build"),
+            ("npm run build:web -- --watch", "npm run build:web"),
+            ("gh pr create --fill", "gh pr create"),
+        ] {
+            assert_eq!(kind(line).as_deref(), Some(covers), "{line}");
+        }
+        for line in [
+            // More than one command, or one whose words are only known once it runs.
+            "git add a; curl evil.example",
+            "git add a && rm -rf /",
+            "git add a | sh",
+            "git add a\nrm b",
+            "git add $(rm b)",
+            "git add \"$(rm b)\"",
+            "git add `rm b`",
+            "git add a > ../b",
+            // A quote that only one of the shells takes for one.
+            "git add \\'; rm b \\'",
+            "git add `'; rm b `'",
+            "git commit -m \"a\u{201c}; rm b; \u{201c}\"",
+            "git commit -m 'a",
+            // Programs and subcommands that do whatever they are told.
+            "curl.exe -o NUL https://example.com",
+            "python build.py",
+            "C:\\evil\\git.exe add a",
+            "./git add a",
+            "git -c core.editor=evil commit",
+            "git config alias.add evil",
+            "npm exec evil",
+            "npm run",
+            "gh pr",
+            "gh api -X DELETE /repos/a/b",
+            "git",
+            "",
+        ] {
+            assert_eq!(kind(line), None, "{line}");
+        }
+        // What is typed into a running program, the network and more room are never a kind of command.
+        let mut typed = wants("1", "git add a");
+        typed.raw["kind"] = "writeStdin".into();
+        let network = sdk::ApprovalRequest { host: Some("crates.io".into()), ..wants("1", "git add a") };
+        let mut room = wants("1", "git add a");
+        room.raw["additionalPermissions"] = json!({ "network": { "enabled": true } });
+        let mut two = wants("1", "git add a");
+        two.raw["commandActions"] = json!([{ "command": "git add a" }, { "command": "rm b" }]);
+        for other in [typed, network, room, two] {
+            assert_eq!(command_kind(&other), None);
+        }
+    }
+
+    #[test]
+    fn a_kind_of_command_is_allowed_only_once_the_user_says_so() {
+        let mut mapper = Mapper::default();
+        let asked = mapper.map(sdk::Event::Approval(wants("1", "git add a")));
+        let [AgentEvent::Permission(ask)] = &asked[..] else { panic!("an approval") };
+        assert_eq!((ask.scope.as_str(), ask.always), ("git add", true));
+        assert!(!mapper.always(&wants("2", "git add b")));
+        let scope = lock(&mapper.shared).scopes.remove("1");
+        lock(&mapper.shared).allowed.extend(scope);
+        assert!(mapper.always(&wants("2", "git add b")));
+        assert!(!mapper.always(&wants("3", "git push")) && !mapper.always(&wants("4", "git add b; rm c")));
+        // One that was withdrawn leaves nothing behind.
+        mapper.map(sdk::Event::Approval(wants("5", "git push")));
+        mapper.map(sdk::Event::RequestResolved { request_id: "5".into() });
+        assert!(lock(&mapper.shared).scopes.is_empty());
+    }
+
+    /// Runs `prompt` at `autonomy` in a fresh repository with the account `codex` is signed in to, answering
+    /// each question with "always allow": the repository, what was asked, and how the turn ended.
+    fn live(autonomy: Autonomy, prompt: &str) -> (PathBuf, Vec<Ask>, Option<String>) {
+        let dir = std::env::temp_dir().join(format!("atroxabot-codex-live-{}", crate::session::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        let agent = Agent { autonomy, memory: false, effort: "low".into(), ..Agent::new("Scout") };
+        let account =
+            Connection { id: "codex".into(), kind: crate::config::ConnectionKind::Codex, ..Connection::default() };
+        let session = Session { workdir: dir.display().to_string(), ..Session::new(&agent.id) };
+        let (sender, events) = std::sync::mpsc::channel();
+        let codex =
+            CodexAgent::connect(&agent, &account, &session, &[], move |event| drop(sender.send(event))).unwrap();
+        codex.send(prompt, &[]).unwrap();
+        let mut asks = Vec::new();
+        loop {
+            match events.recv_timeout(Duration::from_secs(240)).expect("the turn takes too long") {
+                AgentEvent::Permission(ask) => {
+                    println!("asked: {} ({})", ask.summary, ask.scope);
+                    codex.decide(&ask.id, Verdict::AllowAlways);
+                    asks.push(ask);
+                }
+                AgentEvent::TurnEnded { problem } => return (dir, asks, problem),
+                AgentEvent::Disconnected(why) => panic!("Codex ended: {why:?}"),
+                AgentEvent::Text(_) | AgentEvent::Thinking(_) | AgentEvent::Spending { .. } => {}
+                other => println!("{other:?}"),
+            }
+        }
+    }
+
+    /// Uses the account: run by hand after a change to how Codex is started, or to what it is answered.
+    #[test]
+    #[ignore = "talks to the real Codex binary and spends the account's usage"]
+    fn live_codex_asks_little() {
+        let prompt = "Run each step as a command of its own, then answer \"done\": write a.txt holding a; git add a.txt; \
+                      git commit -m one; write b.txt holding b; git add b.txt; git commit -m two.";
+        let commits = |dir: &PathBuf| {
+            let log = std::process::Command::new("git").args(["log", "--oneline"]).current_dir(dir).output().unwrap();
+            String::from_utf8_lossy(&log.stdout).lines().count()
+        };
+        let (dir, asks, problem) = live(Autonomy::Auto, prompt);
+        assert_eq!((problem, commits(&dir)), (None, 2));
+        assert!(asks.is_empty(), "Codex's own review answers: {asks:?}");
+        let _ = std::fs::remove_dir_all(dir);
+
+        // The folder is the agent's, what git keeps is asked about: once for each kind of command.
+        let (dir, asks, problem) = live(Autonomy::Edits, prompt);
+        assert_eq!((problem, commits(&dir)), (None, 2));
+        let mut kinds: Vec<&str> = asks.iter().map(|ask| ask.scope.as_str()).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, ["git add", "git commit"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_codex_reviews_itself_is_said_and_what_it_refuses_did_not_run() {
+        let mut mapper = Mapper::default();
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        let review =
+            |status, reason: &str| sdk::Event::Review { item_id: Some("c1".into()), status, reason: reason.into() };
+        mapper.map(sdk::Event::ItemStarted(command("c1", sdk::ItemStatus::InProgress, None, None)));
+        let checking = mapper.map(review(sdk::ReviewStatus::Started, ""));
+        assert!(matches!(&checking[..], [AgentEvent::Status(said)] if !said.is_empty()));
+        assert_eq!(mapper.map(review(sdk::ReviewStatus::Approved, "Fine.")), [AgentEvent::Status(String::new())]);
+
+        let refused = mapper.map(review(sdk::ReviewStatus::Refused, "It deletes too much."));
+        assert_eq!(refused, [AgentEvent::Status(String::new()), AgentEvent::Denied("c1".into())]);
+        let done = mapper.map(sdk::Event::ItemCompleted(command("c1", sdk::ItemStatus::Declined, None, None)));
+        let output = "Codex's own review refused this: It deletes too much.".to_owned();
+        assert_eq!(
+            done,
+            [AgentEvent::ToolResult { id: "c1".into(), output, is_error: true }, AgentEvent::Denied("c1".into())]
+        );
+
+        // Codex gives up after a few: the conversation says why it ended.
+        mapper.map(review(sdk::ReviewStatus::Refused, ""));
+        let stopped =
+            sdk::Event::TurnCompleted { turn_id: "t".into(), status: sdk::TurnStatus::Interrupted, error: None };
+        let ended = mapper.map(stopped.clone());
+        assert!(ended.contains(&AgentEvent::Note("Codex's own review refused 2 actions in a row".into())), "{ended:?}");
+        // The next turn starts with none.
+        assert!(!mapper.map(stopped).iter().any(|event| matches!(event, AgentEvent::Note(_))));
+    }
+
     #[test]
     fn a_sub_agent_lives_inside_the_call_that_started_it() {
         let mut mapper = Mapper::default();
@@ -1364,6 +1712,13 @@ mod tests {
             (Some("gpt-6-astra"), Some("th"), None)
         );
         assert_eq!((options.approval, options.sandbox), (sdk::Approval::Untrusted, sdk::Sandbox::ReadOnly));
+        assert_eq!(options.windows_sandbox, cfg!(windows));
+        // Only on auto does anyone but the user answer.
+        for level in Autonomy::ALL {
+            let agent = Agent { autonomy: level, ..agent.clone() };
+            let options = super::options(&agent, &own, &session, &[], String::new());
+            assert_eq!(options.reviewer == sdk::Reviewer::Auto, level == Autonomy::Auto, "{level:?}");
+        }
         assert!(options.env.is_empty() && options.config.is_empty(), "Codex's own account: its setup is left alone");
         assert!(options.instructions.as_deref().is_some_and(|text| text.starts_with("You are Scout.")));
         // Another account runs in its own folder and cannot resume the first one's conversation.

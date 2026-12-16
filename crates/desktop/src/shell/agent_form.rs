@@ -365,8 +365,12 @@ pub(super) fn autonomy_hint(level: Autonomy, connection: Option<&Connection>) ->
         (Autonomy::Ask, Some(ConnectionKind::Codex)) => {
             "Reads freely; asks before it changes a file or runs a command."
         }
-        (Autonomy::Edits | Autonomy::Auto, Some(ConnectionKind::Codex)) => {
-            "Works freely in its folder, in Codex's sandbox; asks for what reaches beyond it."
+        (Autonomy::Edits, Some(ConnectionKind::Codex)) => {
+            "Works freely in its folder, in Codex's sandbox; asks for what reaches beyond it, git commits and \
+             the network included."
+        }
+        (Autonomy::Auto, Some(ConnectionKind::Codex)) => {
+            "Works freely in its folder, in Codex's sandbox; Codex's own review decides on what reaches beyond it."
         }
         // Antigravity and Grok ask about what they do, and the app answers what the level settles.
         (Autonomy::Ask, Some(ConnectionKind::Antigravity | ConnectionKind::Grok)) => {

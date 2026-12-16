@@ -8,7 +8,7 @@ use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Map, Value, json};
 
 use crate::parse::{self, Asked, Incoming, Refusal, Reply, field, opt_text, text};
-use crate::{Decision, Error, Event, Input, Options, TurnStatus};
+use crate::{Decision, Error, Event, Input, Options, Reviewer, Sandbox, TurnStatus};
 
 /// What the user sends: the `input` of a turn and the id the caller knows it by.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +65,8 @@ pub(crate) struct Output {
 enum Awaiting {
     /// The answer to `initialize`.
     Initialize,
+    /// The answer to `windowsSandbox/readiness`: whether the account's configuration names a sandbox.
+    Readiness,
     /// The answer to `thread/resume`.
     Resume,
     /// The answer to `thread/start`.
@@ -80,6 +82,11 @@ enum Awaiting {
     /// The answer to a request of the caller's; a refusal is reported under this name.
     Call(String),
 }
+
+/// The Windows sandboxes a session is given when its account names none, best first. `mxc` is Windows' own:
+/// it needs no administrator and leaves no mark on the folders. Where Windows or Codex is too old for it,
+/// `unelevated` does the same by giving the session's folders an entry of their own in their permissions.
+const WINDOWS_SANDBOXES: [&str; 2] = ["mxc", "unelevated"];
 
 /// Whether the running turn is being stopped. Messages wait meanwhile, for the turn after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +104,8 @@ enum Stop {
 pub(crate) struct Machine {
     /// What threads and turns are started with.
     options: Options,
+    /// Those of [`WINDOWS_SANDBOXES`] left to try, the one in use first; empty leaves it to the account.
+    sandboxes: &'static [&'static str],
     next_id: u64,
     /// Our requests not yet answered.
     awaiting: HashMap<u64, Awaiting>,
@@ -130,6 +139,7 @@ impl Machine {
     pub(crate) fn new(options: &Options) -> Self {
         Self {
             options: options.clone(),
+            sandboxes: &[],
             next_id: 1,
             awaiting: HashMap::new(),
             version: String::new(),
@@ -346,27 +356,35 @@ impl Machine {
             (Awaiting::Initialize, Ok(result)) => {
                 self.version = parse::version_of(&text(&result, "userAgent"));
                 out.lines.push(json!({"method": "initialized"}));
-                let mut params = thread_params(&self.options);
-                let line = match filled(self.options.resume.as_ref()) {
-                    Some(thread) => {
-                        params.insert("threadId".into(), thread.into());
-                        // The earlier turns are the caller's to keep; the whole history would make a huge line.
-                        params.insert("excludeTurns".into(), true.into());
-                        self.request("thread/resume", params.into(), Awaiting::Resume)
-                    }
-                    None => self.request("thread/start", params.into(), Awaiting::Start),
+                let line = if self.options.windows_sandbox && self.options.sandbox != Sandbox::FullAccess {
+                    self.request("windowsSandbox/readiness", Value::Null, Awaiting::Readiness)
+                } else {
+                    self.open()
                 };
+                out.lines.push(line);
+            }
+            (Awaiting::Readiness, outcome) => {
+                // Refused, it is a Codex that does not know the question: it is left to its own ways.
+                if outcome.is_ok_and(|result| field(&result, "status") == "notConfigured") {
+                    self.sandboxes = &WINDOWS_SANDBOXES;
+                }
+                let line = self.open();
                 out.lines.push(line);
             }
             (Awaiting::Initialize, Err(refusal)) => {
                 self.fail(format!("Codex refused to start: {}", refusal.message), out);
             }
             (Awaiting::Resume, Ok(result)) => self.opened(&result, true, out),
+            (Awaiting::Resume | Awaiting::Start, Err(refusal)) if self.yields(&refusal.message) => {
+                let line = self.open();
+                out.lines.push(line);
+            }
             (Awaiting::Resume, Err(refusal)) => {
                 let warning = format!("The earlier conversation could not be resumed: {}", refusal.message);
                 out.events.push(Event::Warning(warning));
-                let params = thread_params(&self.options);
-                out.lines.push(self.request("thread/start", params.into(), Awaiting::Start));
+                self.options.resume = None;
+                let line = self.open();
+                out.lines.push(line);
             }
             (Awaiting::Start, Ok(result)) => self.opened(&result, false, out),
             (Awaiting::Start, Err(refusal)) => {
@@ -436,6 +454,39 @@ impl Machine {
             // A steer that is not tried again: taken, the message shows as a user message; refused, it is gone.
             (Awaiting::Steered, _) | (Awaiting::Steer(_) | Awaiting::Interrupt | Awaiting::Call(_), Ok(_)) => {}
         }
+    }
+
+    /// The request that opens the session's thread: the one to resume, or a new one.
+    fn open(&mut self) -> Value {
+        let mut params = thread_params(&self.options);
+        if let Some(sandbox) = self.sandboxes.first() {
+            params.insert("config".into(), json!({"windows.sandbox": sandbox}));
+        }
+        match filled(self.options.resume.as_ref()) {
+            Some(thread) => {
+                params.insert("threadId".into(), thread.into());
+                // The earlier turns are the caller's to keep; the whole history would make a huge line.
+                params.insert("excludeTurns".into(), true.into());
+                self.request("thread/resume", params.into(), Awaiting::Resume)
+            }
+            None => self.request("thread/start", params.into(), Awaiting::Start),
+        }
+    }
+
+    /// Codex refused to open the thread, saying `why`. Whether that was over something the session can do
+    /// without (a sandbox this Windows lacks, a review this Codex does not know or the user's organisation
+    /// does not allow), which is then given up, towards more questions and never fewer. Each is given up
+    /// once, so this ends.
+    fn yields(&mut self, why: &str) -> bool {
+        let why = why.to_ascii_lowercase();
+        if why.contains("sandbox")
+            && let [_, rest @ ..] = self.sandboxes
+        {
+            self.sandboxes = rest;
+            return true;
+        }
+        let review = why.contains("reviewer") || why.contains("auto_review");
+        review && std::mem::replace(&mut self.options.reviewer, Reviewer::User) == Reviewer::Auto
     }
 
     /// The thread is open: says so, and sends what waited for it.
@@ -565,6 +616,8 @@ fn thread_params(options: &Options) -> Map<String, Value> {
         params.insert("cwd".into(), cwd.to_string_lossy().into());
     }
     params.insert("approvalPolicy".into(), options.approval.as_str().into());
+    // Always said: left out, Codex may choose its own review for an account.
+    params.insert("approvalsReviewer".into(), options.reviewer.as_str().into());
     params.insert("sandbox".into(), options.sandbox.as_str().into());
     if let Some(instructions) = filled(options.instructions.as_ref()) {
         params.insert("developerInstructions".into(), instructions.into());
@@ -597,7 +650,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::{Approval, ApprovalKind, Sandbox};
+    use crate::{Approval, ApprovalKind};
 
     const THREAD: &str = "01a1cb92-b7b0-75c2-8488-611c6d419a4a";
     const TURN: &str = "01a1cb92-b7d1-7f63-afd5-752fc44d7bdf";
@@ -683,7 +736,7 @@ mod tests {
         let out =
             ok(&mut machine, 1, &json!({"userAgent": USER_AGENT, "codexHome": "C:\\home", "platformOs": "windows"}));
         let start = json!({"method": "thread/start", "id": 2, "params": {
-            "cwd": "work", "approvalPolicy": "untrusted", "sandbox": "read-only",
+            "cwd": "work", "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "read-only",
             "developerInstructions": "You are Scout.", "model": "gpt-6.1-sol",
         }});
         assert_eq!(out, Output { lines: vec![json!({"method": "initialized"}), start], ..Output::default() });
@@ -705,7 +758,7 @@ mod tests {
         let mut machine = Machine::new(&Options::default());
         assert_eq!(machine.hello()["params"]["clientInfo"]["version"], env!("CARGO_PKG_VERSION"));
         let out = ok(&mut machine, 1, &json!({}));
-        let params = json!({"approvalPolicy": "on-request", "sandbox": "workspace-write"});
+        let params = json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write"});
         assert_eq!(out.lines[1], json!({"method": "thread/start", "id": 2, "params": params}));
         assert_eq!(Sandbox::FullAccess.as_str(), "danger-full-access");
         assert_eq!(Approval::Never.as_str(), "never");
@@ -718,7 +771,7 @@ mod tests {
         machine.hello();
         let out = ok(&mut machine, 1, &json!({"userAgent": USER_AGENT}));
         let params = json!({"threadId": THREAD, "excludeTurns": true, "approvalPolicy": "on-request",
-            "sandbox": "workspace-write"});
+            "approvalsReviewer": "user", "sandbox": "workspace-write"});
         assert_eq!(out.lines[1], json!({"method": "thread/resume", "id": 2, "params": params}));
         let out = ok(&mut machine, 2, &thread_result(THREAD));
         assert!(matches!(&out.events[..], [Event::Ready { resumed: true, thread_id, .. }] if thread_id == THREAD));
@@ -733,13 +786,78 @@ mod tests {
         let out = refuse(&mut machine, 2, "no rollout found for thread id gone");
         let warning = "The earlier conversation could not be resumed: no rollout found for thread id gone";
         assert_eq!(out.events, [Event::Warning(warning.into())]);
-        let params = json!({"approvalPolicy": "on-request", "sandbox": "workspace-write"});
+        let params = json!({"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write"});
         assert_eq!(out.lines, [json!({"method": "thread/start", "id": 3, "params": params})]);
         assert_eq!(out.fatal, None);
         let out = ok(&mut machine, 3, &thread_result("new-thread"));
         assert!(
             matches!(&out.events[..], [Event::Ready { resumed: false, thread_id, .. }] if thread_id == "new-thread")
         );
+    }
+
+    /// A session on Windows that Codex reviews itself, its handshake answered: what it asks next.
+    fn on_windows(options: Options) -> (Machine, Output) {
+        let mut machine = Machine::new(&Options { windows_sandbox: true, reviewer: Reviewer::Auto, ..options });
+        machine.hello();
+        let out = ok(&mut machine, 1, &json!({"userAgent": USER_AGENT}));
+        (machine, out)
+    }
+
+    #[test]
+    fn a_windows_session_is_given_a_sandbox_only_where_the_account_names_none() {
+        let (mut machine, out) = on_windows(Options::default());
+        assert_eq!(out.lines[1], json!({"method": "windowsSandbox/readiness", "id": 2}));
+        let out = ok(&mut machine, 2, &json!({"status": "notConfigured"}));
+        let params = json!({"approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
+            "sandbox": "workspace-write", "config": {"windows.sandbox": "mxc"}});
+        assert_eq!(out.lines, [json!({"method": "thread/start", "id": 3, "params": params})]);
+
+        // The account's own choice stands, also one that still has to be set up; and an older Codex, which
+        // does not know the question, is started as it always was.
+        for status in ["ready", "updateRequired"] {
+            let (mut machine, _) = on_windows(Options::default());
+            let out = ok(&mut machine, 2, &json!({"status": status}));
+            assert_eq!(
+                (&out.lines[0]["method"], &out.lines[0]["params"]["config"]),
+                (&json!("thread/start"), &Value::Null)
+            );
+        }
+        let (mut machine, _) = on_windows(Options::default());
+        let out = refuse(&mut machine, 2, "unknown method");
+        assert_eq!(
+            (&out.lines[0]["method"], &out.lines[0]["params"]["config"]),
+            (&json!("thread/start"), &Value::Null)
+        );
+        assert!(out.events.is_empty() && out.fatal.is_none());
+
+        // Without a sandbox to run in there is none to name.
+        let (_, out) = on_windows(Options { sandbox: Sandbox::FullAccess, ..Options::default() });
+        assert_eq!(out.lines[1]["method"], "thread/start");
+    }
+
+    #[test]
+    fn what_codex_cannot_do_is_given_up_and_the_conversation_kept() {
+        let (mut machine, _) = on_windows(Options { resume: Some(THREAD.into()), ..Options::default() });
+        let out = ok(&mut machine, 2, &json!({"status": "notConfigured"}));
+        assert_eq!(out.lines[0]["params"]["config"], json!({"windows.sandbox": "mxc"}));
+        let out =
+            refuse(&mut machine, 3, "unknown variant `mxc`, expected `elevated` or `unelevated` in `windows.sandbox`");
+        assert_eq!(out.lines[0]["method"], "thread/resume", "the same conversation, asked for again");
+        assert_eq!(out.lines[0]["params"]["config"], json!({"windows.sandbox": "unelevated"}));
+        assert!(out.events.is_empty());
+        let out = refuse(&mut machine, 4, "unknown variant `auto_review`");
+        assert_eq!(out.lines[0]["params"]["approvalsReviewer"], "user", "the user decides, rather than nobody");
+        assert_eq!(out.lines[0]["params"]["threadId"], THREAD);
+        let out = refuse(&mut machine, 5, "no sandbox here");
+        assert_eq!(out.lines[0]["params"]["config"], Value::Null);
+        // Nothing is left to give up: from here a refusal is one.
+        let out = refuse(&mut machine, 6, "no sandbox here, and no reviewer");
+        assert!(matches!(&out.events[..], [Event::Warning(_)]));
+        assert_eq!(
+            (&out.lines[0]["method"], &out.lines[0]["params"]["threadId"]),
+            (&json!("thread/start"), &Value::Null)
+        );
+        assert!(refuse(&mut machine, 7, "no sandbox here").fatal.is_some());
     }
 
     #[test]

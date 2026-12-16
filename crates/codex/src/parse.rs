@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     Account, ApprovalKind, ApprovalRequest, ChangeKind, Event, FileChange, Item, ItemStatus, Model, PlanStatus,
-    PlanStep, Question, QuestionRequest, RateLimits, RateWindow, TokenUsage, TurnStatus,
+    PlanStep, Question, QuestionRequest, RateLimits, RateWindow, ReviewStatus, TokenUsage, TurnStatus,
 };
 
 /// What a line of output is.
@@ -222,6 +222,21 @@ pub(crate) fn notification(method: &str, mut params: Value) -> Option<(Option<St
                 will_retry: flag(&params, "willRetry"),
             }
         }
+        "item/autoApprovalReview/started" | "item/autoApprovalReview/completed" => {
+            let review = field(&params, "review");
+            Event::Review {
+                item_id: opt_text(&params, "targetItemId").filter(|id| !id.is_empty()),
+                status: match field(review, "status").as_str() {
+                    Some("inProgress") => ReviewStatus::Started,
+                    Some("approved") => ReviewStatus::Approved,
+                    Some("denied") => ReviewStatus::Refused,
+                    _ => ReviewStatus::Unfinished,
+                },
+                reason: text(review, "rationale"),
+            }
+        }
+        // Every review is said a second time, as a warning in words.
+        "guardianWarning" if text(&params, "message").starts_with("Automatic approval review ") => return None,
         "warning" | "guardianWarning" => Event::Warning(text(&params, "message")),
         "configWarning" => Event::Warning(match (text(&params, "summary"), opt_text(&params, "details")) {
             (summary, Some(details)) if !details.is_empty() => format!("{summary}: {details}"),
@@ -595,6 +610,9 @@ mod tests {
             "error",
             "warning",
             "configWarning",
+            "guardianWarning",
+            "item/autoApprovalReview/started",
+            "item/autoApprovalReview/completed",
             "thread/compacted",
             "model/rerouted",
             "serverRequest/resolved",
@@ -612,6 +630,7 @@ mod tests {
             json!({"item": {"type": "mcpToolCall", "result": {"content": "x"}, "error": "y", "arguments": [[]]}}),
             json!({"error": {"codexErrorInfo": {"x": {"httpStatusCode": 99999}}}, "plan": [1, {"status": 2}]}),
             json!({"error": {"codexErrorInfo": {}}, "rateLimits": {"primary": {"usedPercent": "a"}}}),
+            json!({"review": [], "targetItemId": 4, "message": {}}),
         ];
         for method in methods {
             for shape in &shapes {
@@ -625,6 +644,37 @@ mod tests {
             }
             let _ = (item(shape.clone()), account(&shape), models(&shape), rate_limits(&shape), refusal(&shape));
         }
+    }
+
+    #[test]
+    fn what_codex_reviews_itself() {
+        // As Codex 0.178.0 wrote them, shortened.
+        let review = |method: &str, status: &str, rationale: Value| {
+            let params = json!({"threadId": "t1", "turnId": "u1", "startedAtMs": 1, "reviewId": "r", "targetItemId": "c1",
+                "review": {"status": status, "riskLevel": "low", "userAuthorization": "high", "rationale": rationale},
+                "action": {"type": "command", "source": "unifiedExec", "command": "git add a", "cwd": "C:\\w"}});
+            notification(method, params)
+        };
+        let told = |status, reason: &str| {
+            Some((Some("t1".into()), Event::Review { item_id: Some("c1".into()), status, reason: reason.into() }))
+        };
+        let done = "item/autoApprovalReview/completed";
+        assert_eq!(
+            review("item/autoApprovalReview/started", "inProgress", Value::Null),
+            told(ReviewStatus::Started, "")
+        );
+        assert_eq!(
+            review(done, "approved", json!("It was asked for.")),
+            told(ReviewStatus::Approved, "It was asked for.")
+        );
+        assert_eq!(review(done, "denied", json!("Too much.")), told(ReviewStatus::Refused, "Too much."));
+        // Whatever else ends one is never taken for a yes.
+        for status in ["timedOut", "aborted", "something new"] {
+            assert_eq!(review(done, status, Value::Null), told(ReviewStatus::Unfinished, ""));
+        }
+        let words = |message: &str| notification("guardianWarning", json!({"threadId": "t1", "message": message}));
+        assert_eq!(words("Automatic approval review approved (risk: low, authorization: high): Fine."), None);
+        assert_eq!(words("Something else"), Some((Some("t1".into()), Event::Warning("Something else".into()))));
     }
 
     #[test]
