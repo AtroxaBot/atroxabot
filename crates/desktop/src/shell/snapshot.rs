@@ -89,6 +89,13 @@ fn snapshots() {
             asking.composer.editor.insert(written);
             asking
         };
+        // Codex asks, with a kind of command that can always be allowed.
+        let mut codex_asks = approval("");
+        if let Some(ask) = codex_asks.thread_mut().and_then(|thread| thread.asks.first_mut()) {
+            ask.summary = "git commit -m \"Parse unknown escapes\"".into();
+            ask.reason = "The sandboxed command failed. Allow git commit outside the sandbox?".into();
+            ask.scope = "git commit".into();
+        }
         let mut model = shell();
         model.open_menu(Menu::Model, Rect::new(474.0, 836.0, 150.0, 30.0));
         // An account with every model: the current ones, then the earlier versions under a line.
@@ -1109,6 +1116,7 @@ fn snapshots() {
                 finding
             }),
             ("approval", approval("")),
+            ("approval-kind", codex_asks),
             ("approval-reason", approval("Only the parser crate: the rest takes ten minutes")),
             ("menu-model", model),
             ("menu-model-every", every_models()),

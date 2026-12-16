@@ -942,7 +942,12 @@ impl Shell {
         let mut right = card.right() - 16.0;
         let mut verdict = None;
         // "Always allow" only where it can stop the asking; elsewhere it would be a second "Allow".
-        let always = ask.always.then_some(("Always allow", 112.0, ButtonStyle::Secondary, Verdict::AllowAlways));
+        // What it covers is said where that is more than this very call.
+        let label =
+            if ask.scope.is_empty() { "Always allow".to_owned() } else { format!("Always allow {}", ask.scope) };
+        let wide = p.layout(&label, theme::LABEL, None).width() + 32.0;
+        let always =
+            ask.always.then_some((label.as_str(), wide.max(112.0), ButtonStyle::Secondary, Verdict::AllowAlways));
         let yes = if ask.link.is_empty() { ("Allow  ↵", 92.0) } else { ("Open  ↵", 92.0) };
         for (label, w, style, answer) in
             std::iter::once((yes.0, yes.1, ButtonStyle::Primary, Verdict::Allow)).chain(always)

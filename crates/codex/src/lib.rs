@@ -40,8 +40,15 @@ pub struct Options {
     pub effort: Option<String>,
     /// When Codex asks before it acts.
     pub approval: Approval,
+    /// Who answers what Codex asks.
+    pub reviewer: Reviewer,
     /// What commands may touch without asking.
     pub sandbox: Sandbox,
+    /// On Windows, name a sandbox for this session when the account's own configuration names none. Without
+    /// one Codex has no way to hold a command to a folder there, and quietly works read-only whatever
+    /// [`Options::sandbox`] says: every edit and every command is then asked about. What the account's
+    /// configuration does name is left as it is, and nothing is written to it.
+    pub windows_sandbox: bool,
     /// Instructions for the agent, sent as the thread's `developerInstructions`.
     pub instructions: Option<String>,
     /// A thread id to continue (`thread/resume`); `None` starts a new thread. When the thread cannot be
@@ -74,6 +81,28 @@ impl Approval {
             Self::Untrusted => "untrusted",
             Self::OnRequest => "on-request",
             Self::Never => "never",
+        }
+    }
+}
+
+/// Who answers an approval Codex asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Reviewer {
+    /// The user: each arrives as an [`Event::Approval`].
+    #[default]
+    User,
+    /// Codex's own review: another model weighs what is asked against what the user wanted, and lets it
+    /// through or refuses it ([`Event::Review`]). It uses the account a little more.
+    Auto,
+}
+
+impl Reviewer {
+    /// Codex's spelling of the reviewer.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Auto => "auto_review",
         }
     }
 }
@@ -274,6 +303,15 @@ pub enum Event {
     RateLimits(RateLimits),
     /// Codex asks whether something may happen. Answer with [`Session::respond`].
     Approval(ApprovalRequest),
+    /// Codex's own review ([`Reviewer::Auto`]) of something the agent wants to do began or ended.
+    Review {
+        /// The item it is about; `None` for one about the network.
+        item_id: Option<String>,
+        /// How it stands.
+        status: ReviewStatus,
+        /// Why it was decided so; empty while it runs and when not said.
+        reason: String,
+    },
     /// The agent asks the user something. Answer with [`Session::answer`].
     Question(QuestionRequest),
     /// A request to the client was settled: answered here or elsewhere, or withdrawn. It may name a request
@@ -561,6 +599,19 @@ pub enum TurnStatus {
     Interrupted,
     /// It failed.
     Failed,
+}
+
+/// How an [`Event::Review`] stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReviewStatus {
+    /// It runs.
+    Started,
+    /// It let the action through.
+    Approved,
+    /// It refused the action.
+    Refused,
+    /// It ended without a verdict (it took too long, or was stopped): the action does not run.
+    Unfinished,
 }
 
 /// What an [`ApprovalRequest`] asks for.
