@@ -3,6 +3,12 @@
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# why: the speech engine (`transcribe-cpp`) is C++ that CMake builds. Its C runtime has to be the static
+# one the line above chooses, and it must not be tuned to the computer it is built on, or a release made
+# on a newer processor stops on an older one. (It needs AVX2 then: `hear::able` says so where it is missing.)
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_NATIVE=OFF"
+
 # why: a dependency is never held back by the Rust version `Cargo.toml` names. Cargo would otherwise
 # keep an older version of it without saying so; this way `cargo update` takes the newest, and a
 # toolchain too old for it is told to update when it builds.

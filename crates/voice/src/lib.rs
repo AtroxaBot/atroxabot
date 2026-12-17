@@ -13,6 +13,7 @@
 mod audio;
 mod call;
 mod dsp;
+pub mod hear;
 mod provider;
 mod textfilter;
 mod turn;

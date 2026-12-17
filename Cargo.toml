@@ -40,6 +40,10 @@ flate2 = "1.1.11"
 # why: microphone capture and speaker playback for voice calls; WASAPI, CoreAudio
 # and ALSA are three large unsafe FFI surfaces we cannot reasonably write by hand.
 cpal = "0.18.2"
+# why: speech to text on this computer (dictation, and what a call hears): sixteen families of models on
+# the graphics card, with the processor as fallback. An inference engine is not written by hand. Compiles
+# its C++ itself, which is why a build needs CMake (and, on Windows and Linux, the Vulkan SDK).
+transcribe-cpp = { version = "0.6.0", default-features = false }
 # why: an update is believed by its Ed25519 signature and its SHA-256, and cryptography is not
 # written by hand. Already built for `ureq`'s TLS (where it agrees on a key with X25519 and
 # ML-KEM-768 together), so it adds nothing new to the tree. `prebuilt-nasm`: Windows builds it
