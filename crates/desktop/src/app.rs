@@ -24,7 +24,8 @@ use atroxabot_core::worktree;
 use atroxabot_core::{
     AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, ClaudeAgent, ClaudeError, ClaudeInfo, ClaudeMcpServer,
     Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error, FollowUp, Kept,
-    Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore, SessionSummary, Verdict,
+    KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore,
+    SessionSummary, Verdict,
 };
 use atroxabot_voice::{Call, CallEvent, CallOptions, VoiceConfig};
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -349,6 +350,8 @@ pub enum Action {
     LogUsage(Box<Record>),
     /// Keep the accounts' plan limits for the next start.
     SaveLimits(HashMap<String, Limits>),
+    /// Keep what models the accounts offer for the next start.
+    SaveModels(KnownModels),
     /// Have git do something in a folder.
     Git {
         /// The folder.
@@ -681,6 +684,7 @@ impl App {
         app.ui.focused = true;
         app.shell.set_icons(provider_icons());
         app.shell.set_limits(stats::load_limits());
+        app.shell.set_models(atroxabot_core::load_models());
         // What the sessions used so far starts the usage log, once.
         app.writer.send(Job::StartUsageLog);
         let mut actions = Vec::new();
@@ -1070,18 +1074,21 @@ impl App {
                     log::error(format!("Claude Code could not be asked about an account: {e}"));
                 }
                 self.shell.claude_info(&connection, result);
+                self.shell.keep_models(&connection, &mut actions);
             }
             WorkerEvent::CodexInfo { connection, result } => {
                 if let Err(e) = &result {
                     log::error(format!("Codex could not be asked about an account: {e}"));
                 }
                 self.shell.codex_info(&connection, result, &mut actions);
+                self.shell.keep_models(&connection, &mut actions);
             }
             WorkerEvent::AcpInfo { connection, result } => {
                 if let Err(e) = &result {
                     log::error(format!("An account of Antigravity or Grok Build could not be asked about: {e}"));
                 }
                 self.shell.acp_info(&connection, result);
+                self.shell.keep_models(&connection, &mut actions);
             }
             WorkerEvent::LimitsChecked { connection, result } => {
                 match &result {
@@ -1350,6 +1357,7 @@ impl App {
             }
             Action::LogUsage(record) => self.writer.send(Job::LogUsage(record)),
             Action::SaveLimits(limits) => self.writer.send(Job::SaveLimits(limits)),
+            Action::SaveModels(models) => self.writer.send(Job::SaveModels(models)),
             Action::Git { folder, job } => {
                 self.spawn(move || WorkerEvent::Git { report: git::run(std::path::Path::new(&folder), job), folder });
             }
@@ -2257,6 +2265,8 @@ enum Job {
     LogUsage(Box<Record>),
     /// Keep the accounts' plan limits.
     SaveLimits(HashMap<String, Limits>),
+    /// Keep what models the accounts offer.
+    SaveModels(KnownModels),
     /// List the saved sessions and send them back, with how many files
     /// could not be read.
     ListSessions(mpsc::Sender<(Vec<SessionSummary>, usize)>),
@@ -2282,7 +2292,8 @@ impl Job {
             | Self::DeleteAgent(..)
             | Self::ForgetNotes(..)
             | Self::LogUsage(_)
-            | Self::SaveLimits(_) => false,
+            | Self::SaveLimits(_)
+            | Self::SaveModels(_) => false,
         }
     }
 
@@ -2333,6 +2344,9 @@ impl Job {
                 Ledger::path().and_then(|path| Ledger::append(&path, &record)).map_err(|e| ("log what was used", e))
             }
             (Self::SaveLimits(limits), _) => stats::save_limits(&limits).map_err(|e| ("keep the plan limits", e)),
+            (Self::SaveModels(models), _) => {
+                atroxabot_core::save_models(&models).map_err(|e| ("keep the list of models", e))
+            }
             (Self::Written(done), _) => {
                 // Whoever waited is gone only if the app is closing.
                 let _ = done.send(());

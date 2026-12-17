@@ -1373,6 +1373,7 @@ Everything lives in `~/.atroxabot/`:
 | `sessions/.index.json` | What the sidebar and an opening session need: titles, each session's provider, model and effort, and the folder it was given (which says whose project notes go with it). |
 | `usage.jsonl` | What every reply used (when, which agent and session, the provider its turn ran on with its name and mark then, the model, its tokens, cost and tool calls), a line each; where the requests of a turn were counted by model, a line for each model. The statistics are counted from it; it is started once from the saved sessions and only added to after that. |
 | `limits.json` | Each account's plan limits as last reported or checked, with the model a week of its own counts. |
+| `models.json` | The models each account offered the last time it said so, with their names and efforts: what a session's model is called until its account answers. |
 | `icons/` | Your own pictures of providers (see *Provider marks*). The app only reads it. |
 | `attachments/` | Pictures you pasted into a message, one PNG each. |
 | `library/` | The installed skills (`skills/<name>/`), laid out as a Claude Code plugin (`.claude-plugin/plugin.json`), and `library.json`: the repositories you look in and where each skill came from. A skill folder you put in `skills/` yourself works too. |

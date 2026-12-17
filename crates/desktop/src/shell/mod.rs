@@ -46,8 +46,8 @@ use atroxabot_core::notes;
 use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
-    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, Notifications,
-    SearchHit, Session, SessionSummary, Verdict, unix_now,
+    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, KnownModels, LimitWindow, Limits, Model,
+    Notifications, SearchHit, Session, SessionSummary, Verdict, unix_now,
 };
 use atroxabot_voice::CallEvent;
 use winit::event::KeyEvent;
@@ -227,6 +227,9 @@ pub struct Shell {
     icons: HashMap<String, String>,
     /// Where each Claude account's plan limits stand, as last reported, by connection id.
     limits: HashMap<String, Limits>,
+    /// The models each account offered the last time it said so, by connection id: what a session's
+    /// model is called until its account answers.
+    known_models: KnownModels,
     /// How asking each account where its plan limits stand goes, by connection id (`plan.rs`).
     checks: HashMap<String, plan::Check>,
     /// The answers being given to the question the agent asks.
@@ -310,6 +313,7 @@ impl Shell {
             renaming: None,
             icons: HashMap::new(),
             limits: HashMap::new(),
+            known_models: KnownModels::new(),
             checks: HashMap::new(),
             question: None,
             confirm_delete: None,
@@ -361,6 +365,11 @@ impl Shell {
     /// The accounts' plan limits as they were last reported, kept from earlier runs.
     pub fn set_limits(&mut self, limits: HashMap<String, Limits>) {
         self.limits = limits;
+    }
+
+    /// The models the accounts offered when the app last ran.
+    pub fn set_models(&mut self, models: KnownModels) {
+        self.known_models = models;
     }
 
     /// Asks Claude Code (or Codex, Antigravity, Grok Build) what the account `connection` offers.
@@ -1572,6 +1581,7 @@ impl Shell {
                     if !version.is_empty() {
                         known.version = version;
                     }
+                    self.keep_models(&account, actions);
                 }
             }
             // Only between turns: one that started since makes it stale.
