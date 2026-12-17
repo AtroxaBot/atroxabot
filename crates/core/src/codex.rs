@@ -893,7 +893,40 @@ impl Mapper {
         self.refusals = 0;
     }
 
+    /// What a turn that ended still says: a command it left running in the background reports when it
+    /// ends, which may be minutes after the turn. It is no new reply: the result goes to the call the
+    /// ended reply holds, and the rest is dropped. A turn's end said again (an interrupt with nothing to
+    /// stop) ends nothing.
+    fn late(&mut self, event: sdk::Event) -> Vec<AgentEvent> {
+        let sdk::Event::ItemCompleted(item) = event else { return Vec::new() };
+        let mut out = Vec::new();
+        self.item(item, true, &mut out);
+        // Reporting it began a reply and kept what a turn keeps: none runs.
+        self.replying = false;
+        self.text_of = None;
+        self.calls.clear();
+        self.printed.clear();
+        self.changes.clear();
+        out.retain(|event| matches!(event, AgentEvent::ToolResult { .. }));
+        out
+    }
+
     fn map(&mut self, event: sdk::Event) -> Vec<AgentEvent> {
+        let between_turns = || !self.replying && !lock(&self.shared).awaiting;
+        let of_a_turn = matches!(
+            event,
+            sdk::Event::TextDelta { .. }
+                | sdk::Event::ReasoningDelta { .. }
+                | sdk::Event::ReasoningBreak { .. }
+                | sdk::Event::OutputDelta { .. }
+                | sdk::Event::ItemStarted(_)
+                | sdk::Event::ItemCompleted(_)
+                | sdk::Event::Plan { .. }
+                | sdk::Event::TurnCompleted { .. }
+        );
+        if of_a_turn && between_turns() {
+            return self.late(event);
+        }
         let mut out = Vec::new();
         match event {
             sdk::Event::Ready { thread_id, model, resumed, .. } => {
@@ -1404,9 +1437,11 @@ mod tests {
         let problem = "Codex is not signed in. Sign in under Settings, Providers.";
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: Some(problem.into()) }));
         assert!(lock(&mapper.shared).follow_ups.is_empty(), "what was not taken in goes again from the app");
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t2".into() });
         let ended = mapper.map(completed(sdk::TurnStatus::Failed, None));
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: Some("The turn failed.".into()) }));
         // The plan's limit ends the turn: the app is told, to wait for it or go on elsewhere.
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t3".into() });
         let spent = sdk::Event::Error {
             message: "You've hit your usage limit.".into(),
             details: None,
@@ -1458,6 +1493,65 @@ mod tests {
             raw: json!({ "kind": "command", "command": whole,
                 "commandActions": [{ "type": "unknown", "command": line }] }),
         }
+    }
+
+    /// A turn stopped by the usage limit while a build it started ran in the background: the build ended
+    /// later, and its report was taken for a new reply that nothing would ever end, nor stop.
+    #[test]
+    fn what_a_turn_that_ended_still_says_is_no_new_reply() {
+        let mut mapper = Mapper::default();
+        lock(&mapper.shared).awaiting = true;
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        let build = |status, output: Option<&str>| sdk::Item::Command {
+            id: "build".into(),
+            command: "build.ps1".into(),
+            cwd: "/work".into(),
+            status,
+            output: output.map(str::to_owned),
+            exit_code: output.map(|_| 0),
+        };
+        let started = mapper.map(sdk::Event::ItemStarted(build(sdk::ItemStatus::InProgress, None)));
+        assert!(matches!(&started[..], [AgentEvent::ToolCall(call)] if call.id == "build"));
+        mapper.map(sdk::Event::Error {
+            message: "You've hit your usage limit.".into(),
+            details: None,
+            kind: "usageLimitExceeded".into(),
+            http_status: Some(429),
+            will_retry: false,
+        });
+        let ended = mapper.map(completed(sdk::TurnStatus::Failed, None));
+        assert!(matches!(ended.last(), Some(AgentEvent::TurnEnded { problem: Some(_) })));
+
+        // Minutes later the build ends: its result goes to the call the ended reply holds, and nothing begins.
+        mapper.map(sdk::Event::OutputDelta { item_id: "build".into(), text: "[1/4] Compile".into() });
+        let late = mapper.map(sdk::Event::ItemCompleted(build(sdk::ItemStatus::Completed, Some("Built."))));
+        let result = AgentEvent::ToolResult { id: "build".into(), output: "Built.".into(), is_error: false };
+        assert_eq!(late, [result]);
+        assert!(mapper.map(delta("m", "more")).is_empty(), "words of no turn");
+        // Stopped when nothing runs, Codex's transport says the turn ended: there is no reply to end.
+        assert!(
+            mapper
+                .map(sdk::Event::TurnCompleted {
+                    turn_id: String::new(),
+                    status: sdk::TurnStatus::Interrupted,
+                    error: None
+                })
+                .is_empty()
+        );
+
+        // The next message's turn is one reply again, with nothing left of the one before.
+        lock(&mapper.shared).awaiting = true;
+        let begun = mapper.map(sdk::Event::TurnStarted { turn_id: "t2".into() });
+        assert_eq!(begun, [AgentEvent::Working, AgentEvent::ReplyStarted]);
+        let again = mapper.map(sdk::Event::ItemStarted(build(sdk::ItemStatus::InProgress, None)));
+        assert!(matches!(&again[..], [AgentEvent::ToolCall(_)]), "a call of its own: {again:?}");
+        let ended = mapper.map(completed(sdk::TurnStatus::Completed, None));
+        assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }));
+
+        // A message that is sent but whose turn is not announced yet still gets its end.
+        lock(&mapper.shared).awaiting = true;
+        let refused = mapper.map(completed(sdk::TurnStatus::Failed, Some("refused")));
+        assert_eq!(refused.last(), Some(&AgentEvent::TurnEnded { problem: Some("refused".into()) }));
     }
 
     #[test]

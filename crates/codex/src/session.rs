@@ -162,8 +162,11 @@ impl Session {
     }
 
     /// Asks the binary to stop the running turn, which still ends with an [`Event::TurnCompleted`]. A turn
-    /// that is only just being started is stopped as soon as Codex announces it. Does nothing when no turn
-    /// runs.
+    /// that is only just being started is stopped as soon as Codex announces it. When no turn runs, an
+    /// [`Event::TurnCompleted`] with an empty `turn_id` and [`TurnStatus::Interrupted`] says so at once, on
+    /// this thread.
+    ///
+    /// [`TurnStatus::Interrupted`]: crate::TurnStatus::Interrupted
     ///
     /// # Errors
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
@@ -249,8 +252,16 @@ impl Shared {
         if self.closed.load(Ordering::Relaxed) {
             return Err(Error::Closed);
         }
-        let mut machine = lock(&self.machine);
-        machine.command(command).iter().try_for_each(|line| self.write(line))
+        let (written, news) = {
+            let mut machine = lock(&self.machine);
+            let written = machine.command(command).iter().try_for_each(|line| self.write(line));
+            (written, machine.news())
+        };
+        // Outside the machine's lock, as the reader thread reports.
+        for event in news {
+            self.emit(event);
+        }
+        written
     }
 
     /// Writes the answer to a request of the binary, as `answer` makes it.

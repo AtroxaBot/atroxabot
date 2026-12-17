@@ -77,8 +77,8 @@ enum Awaiting {
     Steer(Message),
     /// The answer to a `turn/steer` that is not tried again: refused, the message is dropped.
     Steered,
-    /// The answer to `turn/interrupt`; a refusal says the turn had ended already.
-    Interrupt,
+    /// The answer to `turn/interrupt` of this turn; a refusal says the turn had ended already.
+    Interrupt(String),
     /// The answer to a request of the caller's; a refusal is reported under this name.
     Call(String),
 }
@@ -133,6 +133,8 @@ pub(crate) struct Machine {
     /// The binary's requests the caller has not answered yet, by their key: the id to echo and the kind of
     /// answer expected.
     asked: HashMap<String, (Value, Reply)>,
+    /// Events a command brought about, for the caller: taken with [`Machine::news`].
+    news: Vec<Event>,
 }
 
 impl Machine {
@@ -153,7 +155,13 @@ impl Machine {
             stop: Stop::No,
             held: Vec::new(),
             asked: HashMap::new(),
+            news: Vec::new(),
         }
+    }
+
+    /// What the commands since the last call brought about, in order.
+    pub(crate) fn news(&mut self) -> Vec<Event> {
+        mem::take(&mut self.news)
     }
 
     /// The `initialize` request that opens the conversation with the binary.
@@ -178,6 +186,8 @@ impl Machine {
             Incoming::Notification { method, params } => self.notified(&method, params, &mut out),
             Incoming::Request { id, method, params } => self.requested(id, &method, params, &mut out),
         }
+        // What waited for this line may have been an interrupt with nothing to stop.
+        out.events.append(&mut self.news);
         out
     }
 
@@ -334,19 +344,25 @@ impl Machine {
         lines.push(self.request("turn/start", params.into(), Awaiting::TurnStart(message)));
     }
 
-    /// Stops the running turn, now or as soon as it can be. With no turn running there is nothing to stop.
+    /// Stops the running turn, now or as soon as it can be. With no turn running there is nothing to stop,
+    /// which is said at once as a turn that ended interrupted: whoever asked waits for no end that will not
+    /// come (a command a turn left running reports after the turn, and may look like more of it).
     fn interrupt(&mut self, lines: &mut Vec<Value>) {
         match self.active.clone() {
             Some(turn) if self.announced => {
                 if self.stop != Stop::Asked {
                     self.stop = Stop::Asked;
                     let params = json!({"threadId": self.thread, "turnId": turn});
-                    lines.push(self.request("turn/interrupt", params, Awaiting::Interrupt));
+                    lines.push(self.request("turn/interrupt", params, Awaiting::Interrupt(turn)));
                 }
             }
             Some(_) => self.stop = Stop::Wanted,
             None if self.starting => self.stop = Stop::Wanted,
-            None => {}
+            None => self.news.push(Event::TurnCompleted {
+                turn_id: String::new(),
+                status: TurnStatus::Interrupted,
+                error: None,
+            }),
         }
     }
 
@@ -443,16 +459,25 @@ impl Machine {
                     self.start_turn(message, &mut out.lines);
                 }
             }
-            (Awaiting::Interrupt, Err(_)) => {
+            (Awaiting::Interrupt(turn), Err(_)) => {
                 // There was nothing to stop: what waited for the turn's end need not wait any longer.
                 self.stop = Stop::No;
+                // Codex has no such turn, yet never said its end: it is ended here, or nothing ever would.
+                if self.active.as_ref() == Some(&turn) {
+                    self.active = None;
+                    self.announced = false;
+                    self.unsteerable = false;
+                    self.ended = Some(turn.clone());
+                    let status = TurnStatus::Interrupted;
+                    out.events.push(Event::TurnCompleted { turn_id: turn, status, error: None });
+                }
                 self.flush(&mut out.lines);
             }
             (Awaiting::Call(method), Err(refusal)) => {
                 out.events.push(Event::Warning(format!("{method} failed: {}", refusal.message)));
             }
             // A steer that is not tried again: taken, the message shows as a user message; refused, it is gone.
-            (Awaiting::Steered, _) | (Awaiting::Steer(_) | Awaiting::Interrupt | Awaiting::Call(_), Ok(_)) => {}
+            (Awaiting::Steered, _) | (Awaiting::Steer(_) | Awaiting::Interrupt(_) | Awaiting::Call(_), Ok(_)) => {}
         }
     }
 
@@ -1052,9 +1077,12 @@ mod tests {
 
     #[test]
     fn interrupting() {
-        // Nothing runs: nothing to stop.
+        // Nothing runs: nothing to stop, which is said at once, so that whoever asked waits for nothing.
         let mut machine = ready();
         assert!(machine.command(Command::Interrupt).is_empty());
+        let nothing = Event::TurnCompleted { turn_id: String::new(), status: TurnStatus::Interrupted, error: None };
+        assert_eq!(machine.news(), std::slice::from_ref(&nothing));
+        assert!(machine.news().is_empty(), "said once");
 
         // Codex refuses to interrupt a turn it has not announced yet: the interrupt waits for `turn/started`.
         machine.command(text_message("ping", None));
@@ -1070,6 +1098,7 @@ mod tests {
         assert!(matches!(out.events[..], [Event::TurnCompleted { status: TurnStatus::Interrupted, .. }]));
         assert!(out.lines.is_empty());
         assert!(machine.command(Command::Interrupt).is_empty());
+        assert_eq!(machine.news(), [nothing]);
 
         // A turn that runs is stopped at once.
         let mut machine = running();
@@ -1131,13 +1160,28 @@ mod tests {
         let out = notify(&mut machine, "turn/completed", &turn(TURN, "interrupted"));
         assert_eq!((&out.lines[0]["method"], &out.lines[0]["params"]["input"]), (&json!("turn/start"), &input("more")));
 
-        // An interrupt that finds nothing to stop keeps nothing waiting.
+        // An interrupt that finds nothing to stop keeps nothing waiting. Codex never said that turn's end, and
+        // will not: it ends here, and the message starts the next one.
         let mut machine = running();
         machine.command(Command::Interrupt);
         assert!(machine.command(text_message("instead", None)).is_empty());
         let out = refuse(&mut machine, 4, "no active turn to interrupt");
-        assert!(out.events.is_empty());
-        assert_eq!(out.lines[0]["method"], "turn/steer");
+        let ended = Event::TurnCompleted { turn_id: TURN.into(), status: TurnStatus::Interrupted, error: None };
+        assert_eq!(out.events, [ended]);
+        assert_eq!(
+            (&out.lines[0]["method"], &out.lines[0]["params"]["input"]),
+            (&json!("turn/start"), &input("instead"))
+        );
+        // Its end said after all is no other turn's.
+        let out = notify(&mut machine, "turn/completed", &turn(TURN, "interrupted"));
+        assert!(out.lines.is_empty());
+
+        // Refused after the turn ended, it ends nothing more.
+        let mut machine = running();
+        machine.command(Command::Interrupt);
+        notify(&mut machine, "turn/completed", &turn(TURN, "completed"));
+        let out = refuse(&mut machine, 4, "no active turn to interrupt");
+        assert_eq!(out, Output::default());
     }
 
     #[test]

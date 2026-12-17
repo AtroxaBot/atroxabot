@@ -1005,6 +1005,9 @@ interrupting, compaction). Replies, commands, approvals, the review letting thin
 were run against a signed-in account with 0.178.0 on Windows
 (`cargo test -p atroxabot-core live_codex_asks_little -- --ignored`, which spends a little of it). A review
 that refuses, questions, plans and sub-agents are written from Codex's own protocol types and were not.
+A command a turn leaves running in the background reports its end after the turn has ended (seen with
+0.178.0, a build that outlived a turn the usage limit stopped): its result goes to the call in the ended reply,
+and starts nothing. Stop with no turn running at Codex ends the turn in the app at once.
 
 ## Antigravity accounts
 
