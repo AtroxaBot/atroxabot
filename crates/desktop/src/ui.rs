@@ -186,6 +186,12 @@ impl Ui {
         }
     }
 
+    /// Whether the tooltip of `key` shows this frame.
+    #[must_use]
+    pub fn tells(&self, key: u64) -> bool {
+        self.tip.as_ref().is_some_and(|(shown, ..)| *shown == key)
+    }
+
     /// The tooltip offered this frame, taken to be drawn: what it is of (its key and where it is),
     /// what it says, and for how many seconds it has shown.
     pub fn take_tip(&mut self) -> Option<(u64, Rect, Tip, f32)> {

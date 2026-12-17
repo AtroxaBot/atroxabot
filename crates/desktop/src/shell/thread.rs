@@ -428,6 +428,8 @@ pub(super) struct Thread {
     pub more: u64,
     /// The turn is being stopped so that the agent reads them at once.
     pub hurry: bool,
+    /// How many tokens the context held when its engine was last asked, during a turn, what it holds.
+    pub context_asked: u64,
     /// When the running turn started.
     pub started: Option<Instant>,
     /// The user stopped the running turn: how it ends is not a problem.
@@ -566,6 +568,7 @@ impl Thread {
             follow_ups: Vec::new(),
             more: 0,
             hurry: false,
+            context_asked: 0,
             started: None,
             stopping: false,
             sub: None,

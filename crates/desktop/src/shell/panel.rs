@@ -653,6 +653,17 @@ impl Shell {
         cache_note(thread.session.context_tokens(), until, now).filter(|(_, over)| !over).map(|_| until)
     }
 
+    /// The user looks at what the context holds while a turn fills it: its engine is asked anew, once for
+    /// each time it grew by a little, as it says so by itself only when the turn ends.
+    fn ask_context_again(&mut self, actions: &mut Vec<Action>) {
+        let Some(thread) = self.thread_mut().filter(|thread| thread.busy) else { return };
+        let now = thread.session.context_tokens();
+        if now.abs_diff(thread.context_asked) > 2_000.max(now / 50) {
+            thread.context_asked = now;
+            actions.push(Action::AskContext(thread.session.id.clone()));
+        }
+    }
+
     /// What the open session used, as rows of a name and a number. Resting
     /// the mouse on one opens what it is made of beside the panel: what the
     /// context holds, where the tokens went, which tools were called, which
@@ -681,7 +692,7 @@ impl Shell {
         let filled = if window > 0 { format!("{} of {}", compact(context), compact(window)) } else { compact(context) };
 
         let row = usage_row(p, ui, (x, y, w), ("Context", &filled), if window > 0 { 38.0 } else { 24.0 });
-        ui.tip(id("context"), row, || context_tip(&thread.session.context, window));
+        ui.tip(id("context"), row, || context_tip(&context_now(&thread.session.context, context), window));
         y += 24.0;
         if window > 0 {
             let full = (context as f32 / window as f32).clamp(0.0, 1.0);
@@ -1042,6 +1053,9 @@ impl Shell {
         let (x, w) = (rect.x + 16.0, rect.w - 32.0);
         field_label(p, icon::LAYERS, "SESSION", x, top + 20.0);
         let (used, compacting) = self.draw_usage(p, ui, (x, top + 48.0, w));
+        if ui.tells(id("context")) {
+            self.ask_context_again(actions);
+        }
         if compacting {
             self.send("/compact", false, Vec::new(), actions);
         }
@@ -1341,6 +1355,25 @@ fn pull_line(pull: &PullRequest) -> String {
     }
 }
 
+/// `parts`, what the context held when its engine last said so, brought to the `now` tokens it holds: that is
+/// said at the end of a turn, and the turn under way has added to it since. What grows is the conversation.
+fn context_now(parts: &[ContextPart], now: u64) -> Vec<ContextPart> {
+    let mut parts = parts.to_vec();
+    let others = |part: &&ContextPart| !part.reserved && part.name != "Messages";
+    let others: u64 = parts.iter().filter(others).map(|part| part.tokens).sum();
+    let Some(messages) = parts.iter_mut().find(|part| part.name == "Messages").filter(|_| now > others) else {
+        return parts;
+    };
+    let then = std::mem::replace(&mut messages.tokens, now - others);
+    if messages.tokens < then {
+        // Summarised since: what it was made of is gone.
+        messages.parts.clear();
+    } else if messages.tokens - then > then / 20 {
+        messages.parts.push(ContextPart::new("This turn so far", messages.tokens - then));
+    }
+    parts
+}
+
 /// What the context holds, as a card: a ring that stands for a `window` of that many tokens (0
 /// when unknown: then for what is held) and fills from its top, with how full it is in its
 /// middle; under it each kind with its tokens and its share, what the larger ones are made of,
@@ -1632,6 +1665,37 @@ mod tests {
             ("0%".into(), "<1%".into(), "33%".into(), "500%".into())
         );
         assert_eq!(shades(&[5, 9, 9, 1]), [SHADES[2], SHADES[0], SHADES[1], SHADES[3]]);
+    }
+
+    #[test]
+    fn the_context_card_says_what_the_row_says_while_a_turn_goes_on() {
+        let inner = vec![ContextPart::new("Attachments", 8_000)];
+        let parts = [
+            ContextPart::new("System tools", 20_000),
+            ContextPart { parts: inner, ..ContextPart::new("Messages", 10_000) },
+            ContextPart { reserved: true, ..ContextPart::new("Autocompact buffer", 33_000) },
+        ];
+        let tip = context_tip(&context_now(&parts, 326_300), 1_000_000);
+        let Figure::Ring { middle, beside, .. } = &tip.figure else { panic!("no ring") };
+        assert_eq!((middle.as_str(), beside[0].1.as_str()), ("33%", "326.3k"), "a long turn after a short one");
+        assert!(rows(&tip).contains(&("Messages", "306.3k · 31%", false)));
+        assert!(rows(&tip).contains(&("This turn so far", "296.3k", true)));
+        // Counted a little differently, there is nothing to tell; summarised, the old parts are gone.
+        assert_eq!(context_now(&parts, 30_100)[1].parts.len(), 1);
+        assert!(context_now(&parts, 22_000)[1].parts.is_empty());
+        // Looked at during the turn, its engine is asked for the rest, and not again at every frame.
+        let agent = atroxabot_core::Agent::new("Scout");
+        let mut shell = Shell::new(atroxabot_core::Config::default(), vec![agent], Vec::new());
+        let mut actions = Vec::new();
+        shell.send("Hello", false, Vec::new(), &mut actions);
+        shell.thread_mut().unwrap().session.spending.context.input_tokens = 326_300;
+        actions.clear();
+        shell.ask_context_again(&mut actions);
+        shell.ask_context_again(&mut actions);
+        assert!(matches!(&actions[..], [Action::AskContext(_)]), "{}", actions.len());
+        // Nothing counted, or nothing known: as it was.
+        assert_eq!(context_now(&parts, 0), parts);
+        assert!(context_now(&[], 5_000).is_empty());
     }
 
     #[test]
