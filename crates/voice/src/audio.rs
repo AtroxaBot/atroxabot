@@ -68,7 +68,14 @@ fn list(input: bool) -> Vec<Device> {
 fn find(host: &cpal::Host, wanted: Option<&str>, input: bool) -> Result<cpal::Device, Error> {
     let kind = if input { "input" } else { "output" };
     let Some(wanted) = wanted else {
-        return default_device(host, input).ok_or_else(|| Error::Device(format!("there is no {kind} device")));
+        let default = default_device(host, input).ok_or_else(|| Error::Device(format!("there is no {kind} device")))?;
+        // The default's handle follows the system's choice, and a stream on it ends when that changes: the
+        // device it stands for is opened itself, where it is listed.
+        let listed = default
+            .id()
+            .ok()
+            .and_then(|id| all(host, input).ok()?.find(|device| device.id().is_ok_and(|listed| listed == id)));
+        return Ok(listed.unwrap_or(default));
     };
     all(host, input)
         .map_err(|error| device_error(&error))?
@@ -144,6 +151,47 @@ macro_rules! with_sample_type {
             other => Err(Error::Device(format!("the sample format {other} is not supported"))),
         }
     };
+}
+
+/// A running microphone. Dropping it stops it; it must stay on the thread that opened it.
+pub(crate) struct Microphone {
+    _stream: cpal::Stream,
+    pub(crate) rate: u32,
+}
+
+/// Opens and starts only the microphone, which fills [`Io::capture`]. `on_lost` is called (from a device
+/// thread) when it stops working.
+pub(crate) fn open_microphone(
+    io: &Arc<Io>,
+    name: Option<&str>,
+    on_lost: impl Fn(String) + Send + Clone + 'static,
+) -> Result<Microphone, Error> {
+    let host = cpal::default_host();
+    let device = find(&host, name, true)?;
+    let usual = device.default_input_config().map_err(|error| device_error(&error));
+    // Some drivers name a format they do not take after all: the others they list are tried then.
+    let others = || {
+        let listed = device.supported_input_configs().into_iter().flatten();
+        listed.filter_map(|range| range.try_with_sample_rate(48_000).or_else(|| range.try_with_sample_rate(16_000)))
+    };
+    let mut first = None;
+    for config in usual.as_ref().ok().copied().into_iter().chain(others()) {
+        let rate = config.sample_rate();
+        let mut capture = lock(&io.capture);
+        capture.clear();
+        capture.reserve_exact(rate as usize * CAPTURE_SECONDS);
+        drop(capture);
+        let stream = with_sample_type!(
+            config.sample_format(),
+            input_stream(&device, config.config(), Arc::clone(io), error_callback(on_lost.clone()))
+        )
+        .and_then(|stream| stream.play().map(|()| stream).map_err(|error| device_error(&error)));
+        match stream {
+            Ok(stream) => return Ok(Microphone { _stream: stream, rate }),
+            Err(error) => first = first.or(Some(error)),
+        }
+    }
+    Err(first.or(usual.err()).unwrap_or_else(|| Error::Device("the microphone has no format that works".into())))
 }
 
 /// Opens and starts the microphone and the speakers in their native formats.

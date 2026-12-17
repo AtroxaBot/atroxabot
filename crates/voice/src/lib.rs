@@ -12,6 +12,7 @@
 
 mod audio;
 mod call;
+mod dictation;
 mod dsp;
 pub mod hear;
 mod provider;
@@ -23,6 +24,7 @@ use std::fmt;
 
 pub use audio::{Device, input_devices, output_devices};
 pub use call::{Call, CallEvent, CallOptions, CallState};
+pub use dictation::{Dictation, DictationEvent, Setup};
 pub use provider::{PLAYBACK_RATE, synthesize, transcribe};
 
 /// A speech provider.
