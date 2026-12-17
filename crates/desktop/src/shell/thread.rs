@@ -35,7 +35,7 @@ use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
 use crate::theme;
 use crate::tip::{self, Tip};
-use crate::ui::{Ui, icon, id};
+use crate::ui::{DRAG_SCROLL, Ui, icon, id, past};
 
 /// Where a fork takes a conversation up to: the entry whose fork button was clicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,8 +278,7 @@ fn agent_brief(call: &ToolUse) -> (String, String, String) {
 /// How far a selection dragged past the top or bottom of `area` moves the
 /// view this frame: faster the further past it the mouse is.
 fn drag_past(ui: &Ui, area: Rect) -> f32 {
-    let past = (ui.mouse.1 - area.bottom()).max(0.0) - (area.y - ui.mouse.1).max(0.0);
-    past * ui.dt * 14.0
+    past(ui.mouse.1, area.y, area.bottom()) * ui.dt * DRAG_SCROLL
 }
 
 /// A dot circling `at`: still running. Held at the top for less motion.
@@ -1180,6 +1179,10 @@ impl Thread {
             && (0.0..size.1).contains(&height)
             && let Some(pos) = doc.hit(at.0, height)
         {
+            // Past the side of a code block that scrolls, it scrolls on; what is marked follows it.
+            if doc.drag_code(pos, at.0, ui.dt) {
+                ui.animating = true;
+            }
             marked.to = (rank, key, pos);
             self.selection = Some(marked);
         }

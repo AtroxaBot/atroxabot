@@ -453,10 +453,31 @@ impl Doc {
         let rect = |piece: &TextPiece| piece.rect(self.scroll_of(piece));
         let (index, piece) =
             self.texts.iter().enumerate().min_by(|a, b| distance(rect(a.1)).total_cmp(&distance(rect(b.1))))?;
+        // Code scrolled out of sight at either side is not what the mouse is beside: what shows at that edge is.
+        let x = match piece.code {
+            Some((_, window)) => x.clamp(piece.x, piece.x + (window - 2.0 * CODE_PAD).max(0.0)),
+            None => x,
+        };
         let byte = piece
             .layout
             .hit(x - piece.x + self.scroll_of(piece), (y - piece.y).clamp(0.0, piece.layout.height() - 0.01));
         Some((index, byte))
+    }
+
+    /// While a drag marks text into the piece at `pos`, the mouse at `x` (document coordinates): when that is
+    /// a code block that scrolls and the mouse is past the side of what shows, the block scrolls on, faster
+    /// the further past, `dt` seconds' worth. Returns whether it moved.
+    pub fn drag_code(&mut self, pos: DocPos, x: f32, dt: f32) -> bool {
+        let Some(piece) = self.texts.get(pos.0) else { return false };
+        let Some((index, window)) = piece.code else { return false };
+        let shown = (window - 2.0 * CODE_PAD).max(0.0);
+        let most = (piece.layout.width() - shown).max(0.0);
+        let beyond = crate::ui::past(x, piece.x, piece.x + shown);
+        let Some(scroll) = self.code_scroll.get_mut(index) else { return false };
+        let to = (*scroll + beyond * dt * crate::ui::DRAG_SCROLL).clamp(0.0, most);
+        let moved = (to - *scroll).abs() > f32::EPSILON;
+        *scroll = to;
+        moved
     }
 
     /// The word (or single other character) around a position.
@@ -1578,6 +1599,41 @@ mod tests {
         // A streamed rebuild keeps the scroll.
         let next = markdown(&fonts, &format!("{src}\n\nmore"), 400.0, Some(d));
         assert!((next.code_scroll[0] - 200.0).abs() < f32::EPSILON);
+    }
+
+    /// A drag that marks text in a code block wider than its frame: past the side of what shows it marks to
+    /// the letter at that edge (never one scrolled out of sight), and the block scrolls on under it.
+    #[test]
+    fn a_drag_past_a_code_blocks_side_scrolls_it() {
+        let fonts = Fonts::load();
+        let src = format!("```\n{}\n```\n\nAfter it.", "x".repeat(300));
+        let mut d = markdown(&fonts, &src, 400.0, None);
+        let piece = &d.texts[0];
+        let (left, y, shown) = (piece.x, piece.y + 2.0, 400.0 - 2.0 * CODE_PAD);
+        let most = piece.layout.width() - shown;
+        let at_edge = d.hit(left + shown, y).unwrap();
+        assert_eq!(d.hit(left + shown + 300.0, y), Some(at_edge), "far past the edge is the edge");
+        assert_eq!(d.hit(left - 50.0, y), Some((0, 0)), "before the start is the start");
+
+        // Held still past the right, it goes on frame after frame, faster further out, as far as the end.
+        assert!(!d.drag_code(at_edge, left + shown - 1.0, 0.016), "within what shows it stays");
+        assert!(d.drag_code(at_edge, left + shown + 20.0, 0.016));
+        let near = d.code_scroll[0];
+        assert!(d.drag_code(at_edge, left + shown + 80.0, 0.016));
+        assert!(d.code_scroll[0] - near > near, "further past, faster");
+        assert!(d.hit(left + shown + 80.0, y).unwrap().1 > at_edge.1, "what is marked follows");
+        for _ in 0..1_000 {
+            d.drag_code(at_edge, left + shown + 80.0, 0.016);
+        }
+        assert!((d.code_scroll[0] - most).abs() < 0.01, "to its end and no further");
+        assert_eq!(d.hit(left + shown + 80.0, y).unwrap().1, 300, "the last letter");
+        // Back past the left, back to the start.
+        for _ in 0..1_000 {
+            d.drag_code(at_edge, left - 80.0, 0.016);
+        }
+        assert!(d.code_scroll[0].abs() < f32::EPSILON);
+        // Text that is no code block has nothing to scroll.
+        assert!(!d.drag_code((1, 0), left + 2_000.0, 0.016));
     }
 
     #[test]

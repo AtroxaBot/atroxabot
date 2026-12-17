@@ -1,4 +1,5 @@
-//! Text-editing state for input fields, independent of rendering.
+//! Text-editing state for input fields, independent of rendering: of how it is drawn only the slide of a
+//! one-line field is kept here, so that the text stays where it is from one frame to the next.
 //!
 //! Positions are byte offsets that always sit on `char` boundaries.
 //! ponytail: movement is per `char`, not per grapheme cluster; combined
@@ -22,6 +23,9 @@ pub struct Editor {
     filter: Option<fn(char) -> bool>,
     /// What it held before each change, for undo and redo.
     past: Past,
+    /// How far a field that shows it on one line slid it to the left, as last drawn: kept, so that the
+    /// text moves only as far as the caret needs and not under a click.
+    slide: f32,
 }
 
 /// How many changes can be taken back.
@@ -304,13 +308,34 @@ impl Editor {
             max_chars: self.max_chars,
             filter: self.filter,
             past: Past::default(),
+            slide: self.slide,
         }
     }
 
-    /// Takes the caret and the selection of `shown`, the [`Editor::masked`] copy the mouse was let at.
+    /// Takes the caret, the selection and the slide of `shown`, the [`Editor::masked`] copy the mouse was let at.
     pub fn follow(&mut self, shown: &Self) {
         self.set_cursor(shown.anchor, false);
         self.set_cursor(shown.cursor, true);
+        self.slide = shown.slide;
+    }
+
+    /// How far its one line is slid to the left where it is drawn.
+    #[must_use]
+    pub fn slide(&self) -> f32 {
+        self.slide
+    }
+
+    /// Slides its one line, `width` wide in a box that shows `shown` of it, as little as shows the caret
+    /// at `caret` (and never so far that the box shows nothing past the text's end). Returns the slide.
+    pub fn slide_to(&mut self, caret: f32, width: f32, shown: f32) -> f32 {
+        let most = (width - shown).max(0.0);
+        self.slide = self.slide.min(most).max(caret - shown).min(caret).max(0.0);
+        self.slide
+    }
+
+    /// Slides its one line `by` more (a drag held past the box's edge), within the same bounds.
+    pub fn slide_by(&mut self, by: f32, width: f32, shown: f32) {
+        self.slide = (self.slide + by).clamp(0.0, (width - shown).max(0.0));
     }
 
     fn delete_selection(&mut self) {
@@ -600,6 +625,35 @@ mod tests {
         e.follow(&shown);
         assert_eq!((e.selected_text(), e.cursor()), ("ä55 w", 7));
         assert_eq!(e.text(), "pä55 word", "the text itself is as typed");
+    }
+
+    /// A one-line field slides its text only as far as the caret needs: a click inside what shows moves
+    /// nothing, the caret past either side brings just that much into view, and shorter text slides back.
+    #[test]
+    fn a_long_line_slides_no_further_than_the_caret_needs() {
+        let mut editor = Editor::default();
+        // A line 500 wide in a box that shows 100 of it, the caret at its end.
+        assert!((editor.slide_to(500.0, 500.0, 100.0) - 400.0).abs() < f32::EPSILON);
+        // A click in what shows: the text stays put under the mouse.
+        assert!((editor.slide_to(450.0, 500.0, 100.0) - 400.0).abs() < f32::EPSILON);
+        assert!((editor.slide_to(401.0, 500.0, 100.0) - 400.0).abs() < f32::EPSILON);
+        // Home, or the caret just past the left: only that far.
+        assert!((editor.slide_to(380.0, 500.0, 100.0) - 380.0).abs() < f32::EPSILON);
+        assert!(editor.slide_to(0.0, 500.0, 100.0).abs() < f32::EPSILON);
+        // A drag held past the right slides on, as far as the end and no further.
+        editor.slide_by(150.0, 500.0, 100.0);
+        assert!((editor.slide() - 150.0).abs() < f32::EPSILON);
+        editor.slide_by(10_000.0, 500.0, 100.0);
+        assert!((editor.slide() - 400.0).abs() < f32::EPSILON);
+        // Most of it deleted: no blank box past the text's end.
+        assert!((editor.slide_to(120.0, 120.0, 100.0) - 20.0).abs() < f32::EPSILON);
+        assert!(editor.slide_to(40.0, 60.0, 100.0).abs() < f32::EPSILON, "short text does not slide");
+        // A field that hides its text slides its stars the same way.
+        editor.slide_to(500.0, 500.0, 100.0);
+        let mut shown = editor.masked();
+        shown.slide_by(-50.0, 500.0, 100.0);
+        editor.follow(&shown);
+        assert!((editor.slide() - 350.0).abs() < f32::EPSILON);
     }
 
     #[test]
