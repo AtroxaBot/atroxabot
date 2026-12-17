@@ -199,6 +199,8 @@ struct Engine {
     most: usize,
     /// How it takes words to expect.
     words: Words,
+    /// The languages it can be told are spoken, by the names it has for them.
+    languages: Vec<String>,
     /// What it runs on, by name.
     device: String,
     /// It runs on a graphics card.
@@ -281,6 +283,7 @@ impl Engine {
             guessing: Arc::default(),
             most: if asked == 0 { most } else { most.min(asked) },
             words,
+            languages: can.languages,
             device: if used.description.is_empty() { used.name } else { used.description },
             graphics,
             last: Instant::now(),
@@ -469,10 +472,7 @@ impl Engine {
 
     /// How the model is run for `begin`.
     fn options(&self, begin: &Begin) -> RunOptions {
-        let mut options = RunOptions {
-            language: Some(begin.language.clone()).filter(|language| !language.is_empty()),
-            ..RunOptions::default()
-        };
+        let mut options = RunOptions { language: known_as(&begin.language, &self.languages), ..RunOptions::default() };
         match self.words {
             Words::Listed(most) => options.vocabulary = begin.words.iter().take(most).cloned().collect(),
             Words::Prompt if !begin.words.is_empty() => {
@@ -491,6 +491,24 @@ impl Engine {
         }
         options
     }
+}
+
+/// What a model that can be told of `languages` calls `language`. `None` when it cannot be told of it, and
+/// finds out: naming one it does not know is an error to it.
+fn known_as(language: &str, languages: &[String]) -> Option<String> {
+    let other = match language {
+        "" => return None,
+        "no" => "nb",
+        "fil" => "tl",
+        "he" => "iw",
+        "jv" => "jw",
+        same => same,
+    };
+    let find = |wanted: &str| {
+        let region = |known: &&String| known.split(['-', '_']).next() == Some(wanted);
+        languages.iter().find(|known| *known == wanted).or_else(|| languages.iter().find(region)).cloned()
+    };
+    find(language).or_else(|| find(other))
 }
 
 /// What is said in `clip`.
@@ -573,5 +591,21 @@ impl Recording {
     /// Whether anything was said, now that it is over.
     fn spoken(&self) -> bool {
         self.heard() && !clip::silent(&self.clip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_is_told_the_language_by_the_name_it_knows() {
+        let known = ["en-US", "en-GB", "nl", "tl", "nb-NO"].map(str::to_owned);
+        assert_eq!(known_as("nl", &known).as_deref(), Some("nl"));
+        assert_eq!(known_as("en", &known).as_deref(), Some("en-US"));
+        assert_eq!(known_as("no", &known).as_deref(), Some("nb-NO"));
+        assert_eq!(known_as("fil", &known).as_deref(), Some("tl"));
+        assert_eq!(known_as("de", &known), None, "it finds out by itself");
+        assert_eq!(known_as("", &known), None);
     }
 }

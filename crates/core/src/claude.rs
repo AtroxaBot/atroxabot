@@ -223,7 +223,7 @@ pub fn claude_login(connection: &Connection) -> Option<TerminalCommand> {
 /// Code's own default, and otherwise `CLAUDE_CONFIG_DIR`, the folder
 /// Anthropic documents for keeping several accounts apart. It names where
 /// Claude Code keeps an account; what is in it is Claude Code's business.
-fn account_env(connection: &Connection) -> Vec<(String, String)> {
+pub(crate) fn account_env(connection: &Connection) -> Vec<(String, String)> {
     if connection.config_dir.is_empty() {
         Vec::new()
     } else {

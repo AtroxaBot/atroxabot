@@ -44,6 +44,7 @@ pub mod pull;
 mod responses;
 mod session;
 pub mod skills;
+pub mod speech;
 mod sse;
 pub mod stats;
 pub mod tools;
