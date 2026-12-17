@@ -1543,8 +1543,9 @@ impl Shell {
                     actions.push(Action::ProbeAcp { connection: Box::new(connection), fresh: false });
                 }
             }
-            // Claude Code says what its context holds after the turn, which saved the session already.
-            AgentEvent::Context(_) if !thread.busy => {
+            // Claude Code says what its context holds after the turn, which saved the session already; a
+            // command a turn left running says its result after the turn, into the reply that holds it.
+            AgentEvent::Context(_) | AgentEvent::ToolResult { .. } if !thread.busy => {
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
             }
             // Taken in: it is in the conversation now.
@@ -3814,6 +3815,32 @@ mod tests {
         paint(&mut shell, &mut ui);
         paint(&mut shell, &mut ui);
         assert_eq!(shell.thread().expect("open").sub_progress(), Some(1.0), "at its end, not its start");
+    }
+
+    /// A command the turn left running ends after the turn: its result goes into the reply that holds it,
+    /// which is saved, and nothing starts that a Stop would have to end.
+    #[test]
+    fn a_result_after_the_turn_is_kept_and_starts_nothing() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        let call = atroxabot_core::ToolUse {
+            id: "build".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "build.ps1" }).to_string(),
+            ..atroxabot_core::ToolUse::default()
+        };
+        shell.agent_event(&session, AgentEvent::ToolCall(call), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        actions.clear();
+        let built = AgentEvent::ToolResult { id: "build".into(), output: "Built.".into(), is_error: false };
+        shell.agent_event(&session, built, &mut actions);
+        let thread = shell.thread_mut().expect("open");
+        assert!(!thread.busy, "no turn began");
+        let output = thread.session.find_tool("build").and_then(|call| call.output.clone());
+        assert_eq!(output.as_deref(), Some("Built."));
+        assert!(actions.iter().any(|action| matches!(action, Action::SaveSession(_))), "kept on disk");
     }
 
     /// What `actions` ask the system to tell the user: each notice's title and what it says.
