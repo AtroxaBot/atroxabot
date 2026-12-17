@@ -13,7 +13,7 @@ use crate::editor::{Editor, stars};
 use crate::paint::{Painter, Rect, mix};
 use crate::text::TextLayout;
 use crate::theme;
-use crate::ui::{Ui, edit_key, edit_secret, id, move_line};
+use crate::ui::{DRAG_SCROLL, Ui, edit_key, edit_secret, id, move_line, past};
 
 /// Space between a field's border and its text.
 pub const FIELD_PAD: (f32, f32) = (12.0, 10.0);
@@ -150,12 +150,24 @@ impl Fields {
         interactive: bool,
     ) {
         let t = p.theme;
-        // A single line longer than its box slides, so the caret stays in view.
+        // A single line longer than its box slides, so the caret stays in view; held past either end of the
+        // box while marking, it slides on under the mouse.
         let inner = rect.w - 2.0 * FIELD_PAD.0;
-        let slide =
-            if self.multiline[index] { 0.0 } else { (layout.caret(self.editors[index].cursor()).0 - inner).max(0.0) };
-        let origin = (rect.x + FIELD_PAD.0 - slide, rect.y + FIELD_PAD.1);
-        let byte_at = |ui: &Ui| layout.hit(ui.mouse.0 - origin.0, ui.mouse.1 - origin.1);
+        // The text is as wide as its end, blanks there too.
+        let width = layout.caret(self.editors[index].text().len()).0.max(layout.width());
+        let (single, left) = (!self.multiline[index], rect.x + FIELD_PAD.0);
+        let beyond = past(ui.mouse.0, left, left + inner);
+        if single && self.selecting == Some(index) && !ui.pressed && ui.down && ui.clicks < 2 && beyond != 0.0 {
+            self.editors[index].slide_by(beyond * ui.dt * DRAG_SCROLL, width, inner);
+            ui.animating = true;
+        }
+        let slide = if single { self.editors[index].slide() } else { 0.0 };
+        let origin = (left - slide, rect.y + FIELD_PAD.1);
+        // At the box's edge when the mouse is past it: what shows there is what is marked.
+        let byte_at = |ui: &Ui| {
+            let x = if single { ui.mouse.0.clamp(left, left + inner) } else { ui.mouse.0 };
+            layout.hit(x - origin.0, ui.mouse.1 - origin.1)
+        };
         let hovered = interactive && ui.hovered(rect);
         if hovered {
             ui.cursor = CursorIcon::Text;
@@ -179,6 +191,14 @@ impl Fields {
                 self.selecting = None;
             }
         }
+        // Drawn slid as far as the caret, wherever the mouse or the keys took it, needs.
+        let slide = if single {
+            let caret = layout.caret(self.editors[index].cursor()).0;
+            self.editors[index].slide_to(caret, width, inner)
+        } else {
+            0.0
+        };
+        let origin = (left - slide, origin.1);
 
         let focused = self.focus == index;
         let focus = ui.anim(id(("field", rect.x.to_bits(), index)), f32::from(u8::from(focused)));

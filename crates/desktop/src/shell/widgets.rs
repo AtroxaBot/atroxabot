@@ -9,7 +9,7 @@ use crate::logo::Logo;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
 use crate::theme;
-use crate::ui::{Ui, icon, id};
+use crate::ui::{DRAG_SCROLL, Ui, icon, id, past};
 
 /// How fast a view catches up with where the wheel sent it.
 const EASE: f32 = 22.0;
@@ -276,20 +276,28 @@ pub(super) fn line_field(
         p.set_clip(clip);
     }
     let layout = p.layout(editor.text(), style, None);
-    let slide = |editor: &Editor| (layout.caret(editor.cursor()).0 - rect.w + 2.0).max(0.0);
-    // Where the mouse is in the text as it was last drawn.
-    let under = layout.hit(ui.mouse.0 - rect.x + slide(editor), 0.0);
+    // Room for the caret after the last letter; the text is as wide as its end, blanks there too.
+    let (shown, width) = (rect.w - 2.0, layout.caret(editor.text().len()).0.max(layout.width()));
+    let marking = !ui.pressed && ui.down && ui.clicks < 2 && rect.contains(ui.press_pos) && ui.mouse != ui.press_pos;
+    // Held past either end of the box, the text slides on under the mouse.
+    let beyond = past(ui.mouse.0, rect.x, rect.x + shown);
+    if marking && beyond != 0.0 {
+        editor.slide_by(beyond * ui.dt * DRAG_SCROLL, width, shown);
+        ui.animating = true;
+    }
+    // Where the mouse is in the text as it was last drawn: at the box's edge when it is past it.
+    let under = layout.hit(ui.mouse.0.clamp(rect.x, rect.x + shown) - rect.x + editor.slide(), 0.0);
     if ui.pressed && ui.hovered(rect) {
         editor.set_cursor(under, ui.mods.shift_key());
         if ui.clicks == 2 {
             editor.select_word();
         }
         ui.last_edit = ui.time;
-    } else if ui.down && ui.clicks < 2 && rect.contains(ui.press_pos) && ui.mouse != ui.press_pos {
+    } else if marking {
         editor.set_cursor(under, true);
     }
     let caret = layout.caret(editor.cursor()).0;
-    let slide = slide(editor);
+    let slide = editor.slide_to(caret, width, shown);
     let clip = p.push_clip(rect);
     let x = rect.x - slide;
     let selection = editor.selection();
@@ -453,6 +461,57 @@ pub(super) fn chip(p: &mut Painter, ui: &mut Ui, rect: Rect, label: &str, select
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long line in a field: a click in it leaves the text where it is, and a drag held past the field's
+    /// side slides the text on under the mouse, marking as it goes, to the end and no further.
+    #[test]
+    fn a_field_holds_still_under_a_click_and_slides_under_a_drag() {
+        use crate::image::ImageAtlas;
+        use crate::text::{Fonts, GlyphAtlas};
+        use crate::theme::Scheme;
+        let fonts = Fonts::load();
+        let (mut atlas, mut images, mut instances) = (GlyphAtlas::default(), ImageAtlas::default(), Vec::new());
+        let view = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+        let field = Rect::new(100.0, 100.0, 200.0, 24.0);
+        let mut editor = Editor::default();
+        let words = (0..40).fold(String::new(), |words, n| words + "word" + &n.to_string() + " ");
+        editor.insert(&words);
+        let mut ui = Ui::default();
+        let mut frame = |ui: &mut Ui, editor: &mut Editor, set: &dyn Fn(&mut Ui)| {
+            ui.begin(0.016, 1.0);
+            set(ui);
+            line_field(&mut p, ui, field, editor, ("", theme::SMALL), true);
+            ui.end();
+        };
+        frame(&mut ui, &mut editor, &|_| {});
+        let slid = editor.slide();
+        assert!(slid > 100.0, "the caret at the end shows");
+
+        // A click in the middle: the caret goes there, the text stays put.
+        frame(&mut ui, &mut editor, &|ui| {
+            ui.mouse = (200.0, 110.0);
+            ui.press(1.0);
+        });
+        assert!((editor.slide() - slid).abs() < f32::EPSILON, "{} moved to {}", slid, editor.slide());
+        let clicked = editor.cursor();
+        assert!(clicked < words.len());
+
+        // Dragged left and held past the side: it slides back, frame after frame, marking all the way.
+        let mut slides = Vec::new();
+        for _ in 0..400 {
+            frame(&mut ui, &mut editor, &|ui| ui.mouse = (40.0, 110.0));
+            slides.push(editor.slide());
+        }
+        assert!(slides[1] < slides[0] && slides[0] < slid, "it slides on while held");
+        assert!(editor.slide().abs() < f32::EPSILON && editor.selection() == (0..clicked), "to the start, marked");
+        // Held past the right, back to the end and no further.
+        for _ in 0..400 {
+            frame(&mut ui, &mut editor, &|ui| ui.mouse = (700.0, 110.0));
+        }
+        assert!((editor.slide() - slid).abs() < 0.5 && editor.selection() == (clicked..words.len()));
+        assert!(ui.animating, "it keeps drawing while held");
+    }
 
     #[test]
     fn the_bar_is_dragged_and_holds_the_mouse_until_let_go() {

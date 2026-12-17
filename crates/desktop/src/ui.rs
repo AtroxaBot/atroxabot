@@ -458,6 +458,17 @@ pub fn copy(slot: &mut Option<Clipboard>, text: &str) {
     }
 }
 
+/// How fast a view scrolls while a drag that marks text is held past its edge: points a second for
+/// each point the mouse is past it. Every box that scrolls (the conversation, a code block, a field,
+/// the message box) goes at this speed.
+pub const DRAG_SCROLL: f32 = 14.0;
+
+/// How far `at` is past the stretch `from..to`: negative before it, positive after it, 0 within.
+#[must_use]
+pub fn past(at: f32, from: f32, to: f32) -> f32 {
+    (at - to).max(0.0) - (from - at).max(0.0)
+}
+
 /// Moves `editor`'s caret one visual line up or down in `layout` (its text
 /// as drawn), to the start or end past the first or last line.
 pub fn move_line(editor: &mut Editor, layout: &TextLayout, up: bool, select: bool) {

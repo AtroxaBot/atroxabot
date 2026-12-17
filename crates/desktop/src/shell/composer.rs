@@ -23,7 +23,7 @@ use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
 use crate::theme;
-use crate::ui::{ButtonStyle, Ui, button, edit_key, icon, icon_button, id, move_line};
+use crate::ui::{ButtonStyle, DRAG_SCROLL, Ui, button, edit_key, icon, icon_button, id, move_line, past};
 
 /// Height of a row in the list of commands a slash opens, and how many rows it shows.
 const ROW: f32 = 38.0;
@@ -329,8 +329,15 @@ impl Shell {
         let origin = (text_area.x, text_area.y - offset);
         composer.caret = Some(Rect::new(origin.0 + caret_x, origin.1 + caret_y, 2.0, line_h));
 
-        // Mouse: click to place the caret, drag to select.
-        let hit = |ui: &Ui| layout.hit(ui.mouse.0 - origin.0, ui.mouse.1 - origin.1);
+        // Mouse: click to place the caret, drag to select. Past the top or the bottom of what shows, the
+        // line at that edge is marked to, and the draft scrolls on under it.
+        let (first, last) = (text_area.y, text_area.bottom() - 1.0);
+        let hit = |ui: &Ui| layout.hit(ui.mouse.0 - origin.0, ui.mouse.1.clamp(first, last) - origin.1);
+        let beyond = past(ui.mouse.1, first, last);
+        if composer.selecting && !ui.pressed && ui.down && ui.clicks < 2 && beyond != 0.0 {
+            composer.scroll.nudge(beyond * ui.dt * DRAG_SCROLL);
+            ui.animating = true;
+        }
         if ui.hovered(text_zone) {
             ui.cursor = CursorIcon::Text;
             if ui.pressed && preedit.is_none() {
@@ -1189,6 +1196,52 @@ mod tests {
         shell.composer.editor.insert("!");
         paint(&mut shell, &mut ui);
         assert!((at(&shell) - bottom).abs() < 0.5, "back at the caret: {} of {bottom}", at(&shell));
+    }
+
+    /// Text marked with the mouse in a draft taller than the box: held past its top the draft scrolls up
+    /// under the mouse, marking to the line at the edge, never to one out of sight; past its bottom, down.
+    #[test]
+    fn a_drag_past_the_box_scrolls_the_draft_and_marks_what_shows() {
+        use crate::ui::Ui;
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let lines: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
+        let draft = lines.join("\n");
+        shell.composer.editor.insert(&draft);
+        let mut ui = Ui::default();
+        paint(&mut shell, &mut ui);
+        let at = |shell: &Shell| shell.composer.scroll.position();
+        let bottom = at(&shell);
+        let card = shell.composer.card;
+        // Pressed on the text and dragged up past the box: the view goes up a little at a time.
+        ui.mouse = (card.x + 40.0, card.y + 30.0);
+        ui.press(1.0);
+        paint(&mut shell, &mut ui);
+        let pressed = shell.composer.editor.cursor();
+        // At the box's left edge, so that what is marked starts or ends at a line's start.
+        ui.mouse = (card.x + 2.0, card.y - 40.0);
+        paint(&mut shell, &mut ui);
+        let first = shell.composer.editor.selection();
+        assert!(first.start > 0 && first.end == pressed, "marked to the top line that shows: {first:?}");
+        let mut seen = vec![at(&shell)];
+        for _ in 0..30 {
+            paint(&mut shell, &mut ui);
+            seen.push(at(&shell));
+        }
+        assert!(seen.windows(2).all(|two| two[1] <= two[0]) && seen[30] < bottom - 20.0, "on up: {seen:?}");
+        assert!(seen[30] > 0.0, "not all at once");
+        for _ in 0..600 {
+            paint(&mut shell, &mut ui);
+        }
+        let marked = shell.composer.editor.selection();
+        assert!(at(&shell) < 0.5 && marked == (0..pressed), "to the top, marked: {marked:?}");
+        // Down past the bottom: back to the end.
+        ui.mouse.1 = card.bottom() + 200.0;
+        for _ in 0..600 {
+            paint(&mut shell, &mut ui);
+        }
+        assert!((at(&shell) - bottom).abs() < 0.5, "at the end again: {} of {bottom}", at(&shell));
+        // To the start of the last line, which is where the mouse is level with.
+        assert_eq!(shell.composer.editor.selection(), pressed..draft.len() - "line 40".len());
     }
 
     #[test]
