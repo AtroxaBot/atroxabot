@@ -596,7 +596,8 @@ into any program.
   put away after ten minutes without use, or as long as you say.
 - **Models.** *Choose* on the Voice page lists those that hear the language you speak: the three that suit
   it best side by side, each with how long you wait once you stop, how many words of a hundred it gets
-  wrong, what it hears and whether it takes your own words; then the others. What is on this computer
+  wrong, its languages and when it gets your own words (told them while it listens, or put right
+  afterwards); then the others. What is on this computer
   already always shows. A model is a click to download (its size is on the button; a download can be
   paused, and goes on where it stopped), to use and to delete. A download becomes a model only when it has
   the size and the SHA-256 the app knows for it. The models are kept in `~/.atroxabot/speech/` or in the

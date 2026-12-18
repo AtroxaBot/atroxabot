@@ -700,11 +700,15 @@ impl Settings {
                 let clip = p.push_clip(Rect::new(left, card.y + 62.0, inner, 54.0).intersect(p.clip()));
                 p.text(&note, left, card.y + 62.0, t.text_muted);
                 p.set_clip(clip);
+                let languages = match model.languages {
+                    [(only, _)] => language_name(only).to_owned(),
+                    many => many.len().to_string(),
+                };
                 let facts = [
                     ("Wait when you stop", wait(model).to_owned()),
                     ("Wrong words", wrong(model, &language)),
-                    ("Hears", hears(model)),
-                    ("Takes your own words", if model.words { "Yes" } else { "No" }.to_owned()),
+                    ("Languages", languages),
+                    ("Your own words", if model.words { "While listening" } else { "Afterwards" }.to_owned()),
                 ];
                 let mut fy = card.y + 128.0;
                 for (what, value) in facts {
@@ -714,6 +718,15 @@ impl Settings {
                     p.text(&value, left + inner - value.width(), fy + 8.0, t.text);
                     fy += 33.0;
                 }
+                // Both ways the names and words of the Voice page are written the user's way: what differs is when.
+                let own = Rect::new(left, fy - 33.0, inner, 33.0);
+                ui.tip(id(("own-words", model.id)), own, || {
+                    Tip::text(if model.words {
+                        "It is told your names and words before it listens"
+                    } else {
+                        "Your names and words are put right once the text is written"
+                    })
+                });
                 let foot = Rect::new(left, card.bottom() - 50.0, inner, 34.0);
                 if let Some(done) = self.model_action(p, ui, foot, model, shell, slot == 0) {
                     deed = Some((*model, done));
