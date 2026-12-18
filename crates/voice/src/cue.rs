@@ -5,7 +5,8 @@
 //! few high partials that are gone in a few thousandths of a second, and the body, a low note that drops as
 //! it dies away, like a knuckle on wood. Listening starts with two taps, the second higher, as a switch
 //! that is pressed and lets go; it ends with one, lower and softer; what is forgotten falls dull. To hear
-//! them: `ATROXABOT_CUES=<folder> cargo test -p atroxabot-voice cues_to_listen_to -- --ignored`.
+//! them: `cargo test -p atroxabot-voice cues_through_the_speakers -- --ignored` plays them as the app does,
+//! and with `ATROXABOT_CUES=<folder>`, `cues_to_listen_to` writes them as files.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -162,6 +163,17 @@ mod tests {
         let start = Cue::Start.samples(48_000);
         assert!(power(&start, 0.0..0.3) > 0.0 && power(&start, 0.36..0.7) > power(&start, 0.2..0.36) * 4.0);
         assert_eq!((Cue::Stop.taps().len(), Cue::Cancel.taps().len()), (1, 1));
+    }
+
+    #[test]
+    #[ignore = "plays the sounds through this computer's speakers, the way the app does"]
+    fn cues_through_the_speakers() {
+        let io = Arc::new(Io::new());
+        assert!(audio::open_speakers(&io, None).is_ok(), "there are speakers to play them through");
+        for cue in ALL {
+            play(cue, "");
+            thread::sleep(Duration::from_millis(1_200));
+        }
     }
 
     #[test]

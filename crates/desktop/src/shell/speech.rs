@@ -953,3 +953,67 @@ fn sweep(p: &mut Painter, area: Rect, time: f32) {
     }
     p.set_clip(clip);
 }
+
+#[cfg(test)]
+mod tests {
+    use atroxabot_core::{Agent, Config};
+
+    use super::*;
+
+    /// The sounds `shell` asked for since `actions` was last emptied.
+    fn cues(actions: &mut Vec<Action>) -> Vec<Cue> {
+        let asked = actions.drain(..).filter_map(|action| match action {
+            Action::Speech(Speak::Cue(cue)) => Some(cue),
+            _ => None,
+        });
+        asked.collect()
+    }
+
+    #[test]
+    fn dictating_in_another_program_clicks_as_it_starts_ends_and_is_forgotten() {
+        let mut shell = Shell::new(Config::default(), Vec::new(), Vec::new());
+        assert!(shell.config.speech.sounds, "the sounds are on until they are turned off");
+        let mut actions = Vec::new();
+        let mut tell = |shell: &mut Shell, event: SpeechEvent| {
+            shell.speech_event(event, false, &mut actions);
+            cues(&mut actions)
+        };
+        let listening = || SpeechEvent::Dictation(DictationEvent::Listening);
+
+        // The click falls when the microphone is open, not when the keys go down: from then on they are heard.
+        shell.speak_for_a_picture(("", ""), 0);
+        assert!(shell.speaking_elsewhere());
+        assert_eq!(tell(&mut shell, listening()), [Cue::Start]);
+        // The keys again: that was it.
+        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Down)), [Cue::Stop]);
+        assert!(!shell.speaking_elsewhere());
+        // Esc forgets what is being said.
+        shell.speak_for_a_picture(("", ""), 0);
+        assert_eq!(tell(&mut shell, listening()), [Cue::Start]);
+        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Escape)), [Cue::Cancel]);
+        assert!(shell.speech.now.is_none());
+        // A microphone that opens for nobody says nothing.
+        assert_eq!(tell(&mut shell, listening()), []);
+
+        // Turned off in the settings, none of them is played.
+        shell.config.speech.sounds = false;
+        shell.speak_for_a_picture(("", ""), 0);
+        assert_eq!(tell(&mut shell, listening()), []);
+        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Down)), []);
+        shell.speak_for_a_picture(("", ""), 0);
+        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Escape)), []);
+    }
+
+    #[test]
+    fn the_message_box_shows_that_it_listens_and_makes_no_sound() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        shell.start(&mut Vec::new());
+        let mut actions = Vec::new();
+        shell.speak_for_a_picture(("", ""), 0);
+        assert!(shell.speaking_here());
+        shell.speech_event(SpeechEvent::Dictation(DictationEvent::Listening), true, &mut actions);
+        shell.speech_event(SpeechEvent::Keys(Pressed::Down), true, &mut actions);
+        assert!(actions.iter().any(|action| matches!(action, Action::Speech(Speak::Stop))), "it did end");
+        assert_eq!(cues(&mut actions), []);
+    }
+}
