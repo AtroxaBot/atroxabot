@@ -899,7 +899,8 @@ mod tests {
         assert_eq!((speech.shortcut.as_str(), speech.again.as_str()), ("Ctrl+Space", ""));
         // Keys that every program needs are refused, with why; Esc leaves them be.
         settings.speech.keys = Some((Keys::Again, None));
-        let copy = Chord { key: Some(winit::keyboard::KeyCode::KeyC), ..Chord::parse("Ctrl+Space").expect("keys") };
+        let main = if cfg!(target_os = "macos") { "Cmd+Space" } else { "Ctrl+Space" };
+        let copy = Chord { key: Some(winit::keyboard::KeyCode::KeyC), ..Chord::parse(main).expect("keys") };
         assert!(!settings.chosen(Some(copy), &mut speech));
         assert!(settings.speech.refused.is_some() && speech.again.is_empty());
         settings.speech.keys = Some((Keys::Again, None));

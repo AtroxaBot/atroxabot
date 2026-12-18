@@ -510,7 +510,9 @@ mod tests {
             assert_eq!(Chord::parse(text).map(Chord::text).as_deref(), Some(text));
         }
         assert_eq!(Chord::parse("Cmd+Space").map(|chord| chord.mods.meta), Some(true), "from another computer");
-        for text in ["", "Ctrl", "A", "Shift+A", "Ctrl+A+B", "Ctrl+Nothing", "+", "Ctrl+V"] {
+        // What pastes is Cmd+V on a Mac, and Ctrl+V everywhere else: nobody takes that from every program.
+        let pastes = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+        for text in ["", "Ctrl", "A", "Shift+A", "Ctrl+A+B", "Ctrl+Nothing", "+", pastes] {
             assert_eq!(Chord::parse(text), None, "{text}");
         }
         assert_eq!(Chord::parse("Ctrl+Alt").is_some(), cfg!(windows));

@@ -708,7 +708,13 @@ impl Pill {
         }
         let pixels: Cow<'_, [u8]> = if swapped {
             Cow::Owned(
-                picture.pixels.chunks_exact(4).flat_map(|pixel| [pixel[3], pixel[2], pixel[1], pixel[0]]).collect(),
+                picture
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| [pixel[3], pixel[2], pixel[1], pixel[0]])
+                    .collect(),
             )
         } else {
             Cow::Borrowed(&picture.pixels[..])
@@ -847,9 +853,9 @@ fn monitors(conn: &RustConnection, root: Window) -> Vec<Area> {
 /// The area that no panel covers, of the desktop numbered `desktop`: of the first where that one has none.
 /// `areas` holds four numbers for each desktop.
 fn work_of(areas: &[u32], desktop: usize) -> Option<Area> {
-    let mut each = areas.chunks_exact(4);
-    let area = each.clone().nth(desktop).or_else(|| each.next())?;
-    let [x, y, width, height] = <[u32; 4]>::try_from(area).ok()?.map(|number| number as i32);
+    let (each, _) = areas.as_chunks::<4>();
+    let area: [u32; 4] = *each.get(desktop).or_else(|| each.first())?;
+    let [x, y, width, height] = area.map(|number| number as i32);
     (width > 0 && height > 0).then_some(Area { x, y, width, height })
 }
 
@@ -1092,7 +1098,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("atroxabot-test-{}.sock", std::process::id()));
         assert!(say(&path, "toggle").is_err_and(|why| why.contains("not running")));
         let (tell, hears) = teller();
-        let heard = Heard::at(path.clone(), tell).expect("a socket");
+        let listening = Heard::at(path.clone(), tell).expect("a socket");
         assert_eq!(fs::metadata(&path).expect("the socket").permissions().mode() & 0o777, 0o600);
         assert!(Heard::at(path.clone(), teller().0).is_err(), "the one that listens keeps it");
         assert_eq!(say(&path, "louder"), Err("Say toggle, start, stop or cancel.".to_owned()));
@@ -1100,7 +1106,7 @@ mod tests {
             say(&path, word).expect("somebody listens");
             assert_eq!(hears.recv_timeout(Duration::from_secs(5)), Ok(pressed));
         }
-        drop(heard);
+        drop(listening);
         assert!(!path.exists(), "the socket goes with it");
         // One that was left behind is in nobody's way.
         drop(UnixListener::bind(&path).expect("a socket"));
