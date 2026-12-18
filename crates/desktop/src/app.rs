@@ -247,6 +247,9 @@ pub enum Action {
     /// Stop the step in progress in this session, so the agent reads at once
     /// what was sent to it meanwhile (it is answered next).
     Interrupt(String),
+    /// Let go of whatever runs this session's turn, which the shell ended itself: it was asked to stop and
+    /// did not. Nothing it still says is heard, and an account's process is closed.
+    Abandon(String),
     /// Hand a message the user sent while it works to the turn of a session.
     FollowUp {
         /// The session's id.
@@ -1260,6 +1263,7 @@ impl App {
             Action::StopJobs(session) => self.stop_jobs(&session),
             Action::Stop(session) => self.halt(&session, true),
             Action::Interrupt(session) => self.halt(&session, false),
+            Action::Abandon(session) => self.abandon(&session),
             Action::FollowUp { session, message } => {
                 if let Some(live) = self.live.get(&session) {
                     live.follow_up(*message);
@@ -1577,6 +1581,23 @@ impl App {
         }
         if let Some(live) = self.live.get(session) {
             live.interrupt(cancel_queued);
+        }
+    }
+
+    /// Lets go of whatever runs the turn of `session`, which the shell has ended: an engine that was asked
+    /// to stop and did not. What it says from now on is not heard (it could begin a turn nobody asked for,
+    /// or end the next one), an API turn is told once more to stop, and an account's process is closed.
+    fn abandon(&mut self, session: &str) {
+        self.renew(session);
+        self.preparing.remove(session);
+        self.retuning.remove(session);
+        if let Some(turn) = self.turns.remove(session) {
+            turn.stop();
+        }
+        // Its worktree is let go once the process has ended.
+        let lease = self.leases.remove(session);
+        if let Some(live) = self.live.remove(session) {
+            retire(live, lease);
         }
     }
 

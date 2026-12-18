@@ -29,6 +29,8 @@ use crate::session::{Session, Spent, ToolUse};
 const INFO_TIMEOUT: Duration = Duration::from_secs(40);
 /// Most of a command's streamed output kept until the command ends and says it whole.
 const OUTPUT_KEPT: usize = 200_000;
+/// Most calls remembered as left running by turns that ended: more than a session has going at once.
+const LEFT_KEPT: usize = 64;
 
 /// Where the user's Codex binary is, if it is installed.
 #[must_use]
@@ -537,6 +539,11 @@ struct Mapper {
     text_of: Option<String>,
     /// The calls reported so far, so that none is reported twice.
     calls: HashSet<String>,
+    /// Those of them that have not said their end yet.
+    running: HashSet<String>,
+    /// The calls earlier turns ended without the end of (a command left running in the background, which
+    /// reports when it is done): what one says later is its result, whenever that is. At most [`LEFT_KEPT`].
+    left: HashSet<String>,
     /// What each command printed so far, until it ends and says it whole.
     printed: HashMap<String, String>,
     /// What each file change is, for the approval that asks about it.
@@ -631,6 +638,7 @@ impl Mapper {
     /// Reports the call `id` of `tool` with `input`, once.
     fn call(&mut self, id: &str, tool: &str, input: &Value, out: &mut Vec<AgentEvent>) {
         if self.calls.insert(id.to_owned()) {
+            self.running.insert(id.to_owned());
             self.begin(out);
             self.text_of = None;
             let call =
@@ -644,6 +652,8 @@ impl Mapper {
         let failed = |status: sdk::ItemStatus| {
             matches!(status, sdk::ItemStatus::Failed | sdk::ItemStatus::Declined | sdk::ItemStatus::Interrupted)
         };
+        // Looked at once the item is read: one that is only ever said complete is a call first.
+        let ended = done.then(|| item.id().to_owned());
         let result = |id: String, output: String, is_error: bool| AgentEvent::ToolResult { id, output, is_error };
         match item {
             // A message that streamed was written already. A plan it proposes is words of its reply too.
@@ -761,6 +771,9 @@ impl Mapper {
             sdk::Item::Compaction { .. } => self.summarised(out),
             // The user's own words are reported apart; what else there is has no place in a conversation.
             sdk::Item::UserMessage { .. } | sdk::Item::Other { .. } => {}
+        }
+        if let Some(id) = ended {
+            self.running.remove(&id);
         }
     }
 
@@ -891,6 +904,11 @@ impl Mapper {
         self.changes.clear();
         self.refused.clear();
         self.refusals = 0;
+        // What the turn began and did not see the end of may still say it: a build goes on without its turn.
+        if self.left.len() + self.running.len() > LEFT_KEPT {
+            self.left.clear();
+        }
+        self.left.extend(self.running.drain().take(LEFT_KEPT));
     }
 
     /// What a turn that ended still says: a command it left running in the background reports when it
@@ -899,14 +917,28 @@ impl Mapper {
     /// stop) ends nothing.
     fn late(&mut self, event: sdk::Event) -> Vec<AgentEvent> {
         let sdk::Event::ItemCompleted(item) = event else { return Vec::new() };
-        let mut out = Vec::new();
-        self.item(item, true, &mut out);
-        // Reporting it began a reply and kept what a turn keeps: none runs.
-        self.replying = false;
-        self.text_of = None;
+        let result = self.result_of(item);
+        // Nothing of a turn is kept between turns.
         self.calls.clear();
         self.printed.clear();
-        self.changes.clear();
+        result
+    }
+
+    /// The result of a call an earlier turn made, which ends only now: it goes to that call, in the reply
+    /// that holds it. The turn that runs meanwhile, if one does, is left as it is: the call is not one of
+    /// its own, and no words of its reply are broken off for it.
+    fn result_of(&mut self, item: sdk::Item) -> Vec<AgentEvent> {
+        let id = item.id().to_owned();
+        self.left.remove(&id);
+        let own = self.calls.contains(&id);
+        let (replying, text_of, compacted) = (self.replying, self.text_of.take(), self.compacted);
+        let mut out = Vec::new();
+        self.item(item, true, &mut out);
+        (self.replying, self.text_of, self.compacted) = (replying, text_of, compacted);
+        if !own {
+            self.calls.remove(&id);
+        }
+        self.changes.remove(&id);
         out.retain(|event| matches!(event, AgentEvent::ToolResult { .. }));
         out
     }
@@ -927,6 +959,11 @@ impl Mapper {
         if of_a_turn && between_turns() {
             return self.late(event);
         }
+        // A command an earlier turn left running ends during this one: no call of this turn's.
+        let event = match event {
+            sdk::Event::ItemCompleted(item) if self.left.contains(item.id()) => return self.result_of(item),
+            event => event,
+        };
         let mut out = Vec::new();
         match event {
             sdk::Event::Ready { thread_id, model, resumed, .. } => {
@@ -988,6 +1025,7 @@ impl Mapper {
                 self.plans += 1;
                 let id = format!("plan-{}-{}", crate::session::new_id(), self.plans);
                 self.call(&id, "TodoWrite", &json!({ "todos": todos }), &mut out);
+                self.running.remove(&id);
                 out.push(AgentEvent::ToolResult { id, output: "The plan was updated.".to_owned(), is_error: false });
             }
             sdk::Event::TokenUsage { last, total, context_window } => {
@@ -1552,6 +1590,67 @@ mod tests {
         lock(&mapper.shared).awaiting = true;
         let refused = mapper.map(completed(sdk::TurnStatus::Failed, Some("refused")));
         assert_eq!(refused.last(), Some(&AgentEvent::TurnEnded { problem: Some("refused".into()) }));
+    }
+
+    /// The user stops a turn whose build still runs, and goes on with the next message: the build ends
+    /// while that turn works (seen with 0.178.0: 17 s after the stop). Its result is the stopped reply's
+    /// call's, never a call of the turn that runs, whose words it does not break off either.
+    #[test]
+    fn a_command_that_outlives_a_stopped_turn_ends_in_its_own_call() {
+        let mut mapper = Mapper::default();
+        lock(&mapper.shared).awaiting = true;
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        let build = |status, output: Option<&str>| sdk::Event::ItemCompleted(command("build", status, output, Some(0)));
+        let started = mapper.map(sdk::Event::ItemStarted(command("build", sdk::ItemStatus::InProgress, None, None)));
+        assert!(matches!(&started[..], [AgentEvent::ToolCall(call)] if call.id == "build"));
+        // What ends within the turn is not left over, and neither is a plan, which is its own result.
+        mapper.map(sdk::Event::ItemStarted(command("look", sdk::ItemStatus::InProgress, None, None)));
+        mapper.map(sdk::Event::ItemCompleted(command("look", sdk::ItemStatus::Completed, Some("ok"), Some(0))));
+        mapper.map(sdk::Event::Plan { steps: Vec::new() });
+        let stopped = mapper.map(completed(sdk::TurnStatus::Interrupted, Some("interrupted")));
+        assert_eq!(stopped.last(), Some(&AgentEvent::TurnEnded { problem: None }));
+        assert_eq!(mapper.left, HashSet::from(["build".to_owned()]));
+        assert!(mapper.running.is_empty());
+
+        // The next message's turn writes; the build ends in the middle of a sentence.
+        lock(&mapper.shared).awaiting = true;
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t2".into() });
+        assert_eq!(mapper.map(delta("m", "Going ")), [AgentEvent::Text("Going ".into())]);
+        mapper.map(sdk::Event::OutputDelta { item_id: "build".into(), text: "[4/4] Link".into() });
+        let late = mapper.map(build(sdk::ItemStatus::Completed, Some("Built.")));
+        assert_eq!(late, [AgentEvent::ToolResult { id: "build".into(), output: "Built.".into(), is_error: false }]);
+        assert_eq!(mapper.map(delta("m", "on.")), [AgentEvent::Text("on.".into())], "the same paragraph");
+        assert!(mapper.left.is_empty() && mapper.printed.is_empty());
+        // What this turn runs is its own, as ever.
+        let own = mapper.map(sdk::Event::ItemStarted(command("test", sdk::ItemStatus::InProgress, None, None)));
+        assert!(matches!(&own[..], [AgentEvent::ToolCall(call)] if call.id == "test"));
+        let ended = mapper.map(completed(sdk::TurnStatus::Completed, None));
+        assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }));
+        assert_eq!(mapper.left, HashSet::from(["test".to_owned()]));
+
+        // Sent, and not announced yet: a result that comes now is still only a result.
+        lock(&mapper.shared).awaiting = true;
+        let early =
+            mapper.map(sdk::Event::ItemCompleted(command("test", sdk::ItemStatus::Completed, Some("ok"), Some(0))));
+        assert_eq!(early, [AgentEvent::ToolResult { id: "test".into(), output: "ok".into(), is_error: false }]);
+        assert!(!mapper.replying, "no reply began for it");
+    }
+
+    /// However many calls turns leave running, only so many are remembered.
+    #[test]
+    fn what_turns_leave_running_is_kept_within_bounds() {
+        let mut mapper = Mapper::default();
+        for turn in 0..4 {
+            lock(&mapper.shared).awaiting = true;
+            mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+            for call in 0..LEFT_KEPT - 1 {
+                let id = format!("{turn}-{call}");
+                mapper.map(sdk::Event::ItemStarted(command(&id, sdk::ItemStatus::InProgress, None, None)));
+            }
+            mapper.map(completed(sdk::TurnStatus::Completed, None));
+            assert!(mapper.left.len() <= LEFT_KEPT, "{} kept", mapper.left.len());
+            assert!(mapper.left.contains(&format!("{turn}-0")), "the latest turn's are the ones kept");
+        }
     }
 
     #[test]

@@ -511,6 +511,28 @@ pub enum Item {
     },
 }
 
+impl Item {
+    /// The item's id: Codex makes it once, and says it again with whatever the item does later.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::AgentMessage { id, .. }
+            | Self::Reasoning { id, .. }
+            | Self::Command { id, .. }
+            | Self::FileChange { id, .. }
+            | Self::McpToolCall { id, .. }
+            | Self::ToolCall { id, .. }
+            | Self::WebSearch { id, .. }
+            | Self::Collab { id, .. }
+            | Self::Plan { id, .. }
+            | Self::ImageView { id, .. }
+            | Self::Compaction { id, .. }
+            | Self::UserMessage { id, .. }
+            | Self::Other { id, .. } => id,
+        }
+    }
+}
+
 /// How an item is doing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ItemStatus {

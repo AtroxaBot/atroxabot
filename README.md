@@ -400,6 +400,10 @@ page lists every worktree on disk, with what it holds and how much room it takes
   - Stop (Esc) stops the turn and puts what waits back in the message box. On a Claude account a
     subagent or a command sent to the background goes on: each is stopped on its own, from its row in
     the side panel.
+  - Stop always ends a turn: one that has not stopped a few seconds later is ended by Stop pressed
+    again. The app then lets go of whatever runs it and no longer hears it; an account's process is
+    closed, with all it ran in the background, and the next message starts another that takes the
+    conversation up again.
   - A command (`/compact`) waits for the turn to end.
   - On a Claude account this is Claude Code's own queue: the app hands a message over while a tool runs,
     and Claude Code says when it takes it in. Claude Code also carries on by itself when something sent to
@@ -1055,8 +1059,10 @@ were run against a signed-in account with 0.178.0 on Windows
 (`cargo test -p atroxabot-core live_codex_asks_little -- --ignored`, which spends a little of it). A review
 that refuses, questions, plans and sub-agents are written from Codex's own protocol types and were not.
 A command a turn leaves running in the background reports its end after the turn has ended (seen with
-0.178.0, a build that outlived a turn the usage limit stopped): its result goes to the call in the ended reply,
-and starts nothing. Stop with no turn running at Codex ends the turn in the app at once.
+0.178.0: a build that outlived a turn the usage limit stopped, and one that ended 17 seconds after the user
+stopped its turn). Its result goes to the call in the reply that made it, whenever it comes: between turns it
+starts nothing, and during a later turn it is no call of that turn's. Stop with no turn running at Codex ends
+the turn in the app at once.
 
 ## Antigravity accounts
 

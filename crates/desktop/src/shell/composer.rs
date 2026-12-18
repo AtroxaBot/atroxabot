@@ -527,6 +527,10 @@ impl Shell {
             p.rect(send, t.hover, 15.0);
             icon::draw(p, icon::ARROW_UP, center, 17.0, t.text_faint);
         }
+        if busy && self.stops_here() {
+            // It was asked to stop and has not: what the button does now is more than it did.
+            ui.tip(id("stop-here"), send, || crate::tip::Tip::text("Stop now, with all it runs"));
+        }
         if hovered {
             ui.cursor = CursorIcon::Pointer;
             if ui.clicked(send) {

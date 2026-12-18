@@ -434,6 +434,8 @@ pub(super) struct Thread {
     pub started: Option<Instant>,
     /// The user stopped the running turn: how it ends is not a problem.
     pub stopping: bool,
+    /// When the user pressed Stop for it: pressed again a while later, the turn ends in the app.
+    pub stop_asked: Option<Instant>,
     /// The subagent shown in the conversation's place, by the id of the call that started it.
     pub sub: Option<String>,
     /// That subagent's view, and whether it stays at its newest words.
@@ -571,6 +573,7 @@ impl Thread {
             context_asked: 0,
             started: None,
             stopping: false,
+            stop_asked: None,
             sub: None,
             sub_scroll: Scroll::default(),
             sub_follow: true,
@@ -720,7 +723,7 @@ impl Thread {
         self.busy = true;
         // A guess at what comes after the last turn is no use once another runs.
         self.suggestion = None;
-        self.stopping = false;
+        (self.stopping, self.stop_asked) = (false, None);
         (self.limited, self.refused) = (false, false);
         // Whatever started it, the session is not waiting to go on any more.
         self.resume = None;
@@ -826,6 +829,7 @@ impl Thread {
         self.asks.clear();
         self.status.clear();
         self.started = None;
+        self.stop_asked = None;
         let stopped = std::mem::take(&mut self.stopping);
         // Changed only where there is something to change: a reply left alone stays shared with what
         // was last saved of it.

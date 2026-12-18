@@ -81,6 +81,9 @@ use crate::ui::{ButtonStyle, Ui, button, edit_key, icon, icon_button, id};
 const DEFAULT_CLAUDE: &str = "claude-opus-5-5";
 /// Most of an earlier conversation handed to a Claude account that takes it over, in bytes.
 const TAKEOVER_BUDGET: usize = 24_000;
+/// How long a turn gets to stop when asked, before Stop pressed again ends it in the app: longer than any
+/// engine takes to stop, and than a second press that was not meant.
+const STOP_PATIENCE: Duration = Duration::from_secs(3);
 
 /// What is open over the screen.
 enum Modal {
@@ -1453,11 +1456,18 @@ impl Shell {
         actions.push(Action::SaveConfig);
     }
 
-    /// Stops the open session's turn, and what it was saying.
+    /// Stops the open session's turn, and what it was saying. Asked again when the turn had its time to
+    /// stop and did not, the turn ends here ([`Shell::abandon`]): Stop always ends a turn.
     fn stop(&mut self, actions: &mut Vec<Action>) {
         let Some(thread) = self.thread_mut().filter(|thread| thread.busy) else { return };
+        if thread.stop_asked.is_some_and(|asked| asked.elapsed() >= STOP_PATIENCE) {
+            let session = thread.session.id.clone();
+            self.abandon(&session, actions);
+            return;
+        }
         thread.queued = None;
         thread.stopping = true;
+        thread.stop_asked.get_or_insert_with(Instant::now);
         "Stopping…".clone_into(&mut thread.status);
         actions.push(Action::Stop(thread.session.id.clone()));
         if let Some(call) = &mut self.call {
@@ -1465,6 +1475,30 @@ impl Shell {
             actions.push(Action::StopSpeaking);
             actions.push(Action::FinishReply);
         }
+    }
+
+    /// Ends the turn of `session` in the app, whatever runs it: the user asked it to stop, and it did not.
+    /// Its engine is let go and no longer heard (an account's process is closed, and what it ran in the
+    /// background with it; the next message starts another, which takes the conversation up again). What
+    /// the turn wrote so far stays, and what waited goes where it does after any stop.
+    fn abandon(&mut self, session: &str, actions: &mut Vec<Action>) {
+        let Some(thread) = self.threads.get_mut(session).filter(|thread| thread.busy) else { return };
+        // Asked for, however it came about; and nothing of the engine's own queue is still to come.
+        (thread.stopping, thread.live, thread.more) = (true, false, 0);
+        actions.push(Action::Abandon(session.to_owned()));
+        self.agent_event(session, AgentEvent::TurnEnded { problem: None }, actions);
+        if let Some(thread) = self.threads.get_mut(session)
+            && thread.background_lost()
+        {
+            actions.push(Action::SaveSession(Box::new(thread.session.clone())));
+        }
+    }
+
+    /// Whether Stop, pressed now, ends the open session's turn in the app: it was asked to stop a while ago.
+    pub(super) fn stops_here(&self) -> bool {
+        self.thread().is_some_and(|thread| {
+            thread.busy && thread.stop_asked.is_some_and(|asked| asked.elapsed() >= STOP_PATIENCE)
+        })
     }
 
     /// The user talked over the agent: its turn stops, and the rest of its
@@ -3896,6 +3930,69 @@ mod tests {
         let output = thread.session.find_tool("build").and_then(|call| call.output.clone());
         assert_eq!(output.as_deref(), Some("Built."));
         assert!(actions.iter().any(|action| matches!(action, Action::SaveSession(_))), "kept on disk");
+    }
+
+    /// Stop always ends a turn. Asked once, its engine is told; pressed again at once (a double click, a
+    /// key held) nothing more happens. Pressed again when the engine had its time and said nothing, the
+    /// turn ends in the app: its engine is let go before anything else, what it wrote stays, what it ran in
+    /// the background is said to be gone, and what was typed meanwhile is sent as the next message.
+    #[test]
+    fn stop_pressed_again_ends_the_turn_here() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
+        shell.agent_event(&session, AgentEvent::Text("Half a".into()), &mut actions);
+        let build = AgentEvent::Background { id: "b1".into(), what: "cargo build".into(), ended: false };
+        shell.agent_event(&session, build, &mut actions);
+        let abandoned = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::Abandon(_)));
+
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(matches!(&actions[..], [Action::Stop(stopped)] if *stopped == session));
+        shell.stop(&mut actions);
+        assert!(!abandoned(&actions) && !shell.stops_here(), "it has had no time to stop yet");
+        assert!(shell.threads[&session].busy);
+        shell.send("And then this", false, Vec::new(), &mut actions);
+
+        // The engine says nothing for longer than stopping may take.
+        shell.threads.get_mut(&session).unwrap().stop_asked = Instant::now().checked_sub(STOP_PATIENCE);
+        assert!(shell.stops_here());
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(matches!(&actions[0], Action::Abandon(gone) if *gone == session), "let go before anything else");
+        assert!(told(&actions).is_empty(), "no news to who asked for it");
+        assert!(actions.iter().any(|a| matches!(a, Action::Send { text, .. } if text == "And then this")));
+        let thread = &shell.threads[&session];
+        assert!(thread.busy && !thread.stopping && thread.stop_asked.is_none(), "the next message's turn runs");
+        assert!(!shell.stops_here() && thread.background.is_empty());
+        let half =
+            |block: &atroxabot_core::Block| matches!(block, atroxabot_core::Block::Text { text } if text == "Half a");
+        let kept = |entry: &atroxabot_core::Entry| matches!(entry, atroxabot_core::Entry::Reply(reply) if reply.blocks.iter().any(half));
+        assert!(thread.session.entries.iter().any(kept), "what it wrote stays");
+
+        // With nothing waiting the turn just ends, and the conversation says what went with the process.
+        shell.threads.get_mut(&session).unwrap().stop_asked = None;
+        let build = AgentEvent::Background { id: "b2".into(), what: "cargo test".into(), ended: false };
+        shell.agent_event(&session, build, &mut actions);
+        shell.stop(&mut actions);
+        shell.threads.get_mut(&session).unwrap().stop_asked = Instant::now().checked_sub(STOP_PATIENCE);
+        actions.clear();
+        shell.stop(&mut actions);
+        let thread = &shell.threads[&session];
+        assert!(!thread.busy && !thread.live && !thread.stopping);
+        let note = "A background task was stopped with the agent's process: cargo test";
+        assert!(
+            thread.session.entries.iter().any(|e| matches!(e, atroxabot_core::Entry::Note { text } if text == note))
+        );
+        assert!(
+            matches!(actions.last(), Some(Action::SaveSession(saved)) if saved.entries.len() == thread.session.entries.len())
+        );
+        // Stop with nothing running does nothing.
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(actions.is_empty());
     }
 
     /// What `actions` ask the system to tell the user: each notice's title and what it says.
