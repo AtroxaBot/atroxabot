@@ -1320,6 +1320,11 @@ a model is loaded, and hears with the processor where there is none. To hear a r
 does, with what everything took:
 `cargo run --release -p atroxabot-voice --example hear -- <model.gguf> --talk --partials <file.wav>`.
 
+CI (`.github/workflows/ci.yml`) spends as little as it can: it checks what lands on main (not a change
+that only touches the documentation) and builds a tag, and never runs for a push to a branch. A branch
+is checked when you ask, on one system where one is enough:
+`gh workflow run ci.yml --ref <branch> -f os=macos-latest` (or `ubuntu-latest`, `windows-latest`, `all`).
+
 To look at the design without opening the app, draw every screen offscreen in every theme:
 `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`.
 
@@ -1633,7 +1638,7 @@ Deliberate, for now.
   a worktree works in that worktree's folder until its first message makes its own: remove that worktree
   in between and the fork starts from the repository instead.
 - **Speaking instead of typing** was run on Windows only. The macOS and Linux parts (the keys, the paste,
-  the bar) are written and unit-tested and compile in CI, and have not been tried on a real desktop.
+  the bar) are written, and compiled, linted and unit-tested in CI, and have not been tried on a real desktop.
   On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
   until then the words are copied. A program that runs as administrator on Windows is not typed into (the
   words are copied). There is no echo cancellation: what the speakers play is heard too.

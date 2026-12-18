@@ -144,7 +144,10 @@ cargo fmt --all --check
   and `test` are enough. To look at a visual change, render the screens offscreen:
   `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored` saves each scene in
   `shell/snapshot.rs` as a PNG per theme (add a scene there for a new surface). Tests that use real
-  services are `#[ignore]`d and spend the owner's usage: run one only when a change needs it.
+  services are `#[ignore]`d and spend the owner's usage: run one only when a change needs it. CI spends
+  the owner's minutes too: it runs for main and for a tag, never for a push to a branch. Check here first,
+  and ask it for a branch (`gh workflow run ci.yml --ref <branch> -f os=<system>`) only when code for a
+  system this computer cannot build changed, once, for that system.
 
 ## Design
 
