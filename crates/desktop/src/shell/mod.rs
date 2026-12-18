@@ -197,6 +197,10 @@ pub struct Shell {
     /// that is no longer has just been left (`warm.rs`).
     looked: Option<String>,
     modal: Option<Modal>,
+    /// The modal that shows was opened by the press of the mouse that is down, or was down last (the
+    /// microphone is held to speak, so it acts when it is pressed): letting go of that press is no click
+    /// beside it.
+    modal_by_press: bool,
     /// The side panel floats over the session (the window has no room to
     /// set it beside it): Esc and a click outside it close it.
     panel_floats: bool,
@@ -301,6 +305,7 @@ impl Shell {
             current: None,
             looked: None,
             modal,
+            modal_by_press: false,
             panel_floats: false,
             composer: Composer::default(),
             menu: None,
@@ -1995,8 +2000,11 @@ impl Shell {
         }
 
         ui.blocker = list;
+        if ui.pressed {
+            self.modal_by_press = !modal_was_open && self.modal.is_some();
+        }
         let released = ui.released;
-        ui.released = released && modal_was_open;
+        ui.released = released && modal_was_open && !self.modal_by_press;
         self.draw_modal(p, ui, view, scheme, actions);
         self.follow_choosing(actions);
         ui.released = released;
@@ -3218,6 +3226,40 @@ mod tests {
         paint(&mut shell, &mut ui);
         assert_eq!((shell.current.as_deref(), order(&shell).as_str()), (Some("b"), "b c a"));
         assert!(shell.drag.is_none());
+    }
+
+    #[test]
+    fn what_a_press_opens_stays_when_the_mouse_is_let_go() {
+        // Nobody chose a speech model: the microphone, which acts when it is pressed, shows the models.
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        shell.start(&mut Vec::new());
+        let mut ui = Ui::default();
+        let microphone = (1164.0, 851.0);
+        frame(&mut shell, &mut ui, microphone, false);
+        assert!(shell.modal.is_none());
+        ui.press(1.0);
+        paint(&mut shell, &mut ui);
+        assert!(matches!(shell.modal, Some(Modal::Settings(_))), "the press shows the models");
+        paint(&mut shell, &mut ui);
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        paint(&mut shell, &mut ui);
+        assert!(shell.modal.is_some(), "letting go of that press leaves them there");
+        assert!(!shell.speaking_here(), "and nothing listens");
+
+        // A click beside them still puts them away, and one that began on them does not.
+        ui.mouse = (720.0, 450.0);
+        ui.press(2.0);
+        paint(&mut shell, &mut ui);
+        ui.mouse = (1400.0, 880.0);
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        assert!(shell.modal.is_some(), "a drag from inside to outside is no click beside them");
+        ui.press(3.0);
+        paint(&mut shell, &mut ui);
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        assert!(shell.modal.is_none(), "a click beside them closes them");
     }
 
     #[test]

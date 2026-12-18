@@ -495,14 +495,17 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) {
         let t = p.theme;
-        let send = Rect::new(card.right() - 10.0 - 30.0, item_y, 30.0, 30.0);
-        let microphone = Rect::new(send.x - 4.0 - 30.0, item_y, 30.0, 30.0);
+        // The arrow's disc stands as far from the side as from the bottom, and the microphone midway between
+        // what is drawn at either side of it: that disc, and the model's chevron, which ends 9 inside its
+        // button.
+        let send = Rect::new(card.right() - 9.0 - 30.0, item_y, 30.0, 30.0);
+        let microphone = Rect::new(send.x - 9.0 - 30.0, item_y, 30.0, 30.0);
         let mut room = microphone.x - 8.0;
         if let Some(connection) = self.connection(agent) {
             let label = self.thinks_with(&connection, agent);
             let width = 58.0 + p.layout(&label, theme::SMALL, None).width().min(220.0);
             // The model wears its provider's mark.
-            let at = (microphone.x - 4.0 - width, item_y);
+            let at = (microphone.x - width, item_y);
             let model = self.toolbar_button(p, ui, at, (None, &label, 220.0), Menu::Model);
             self.provider_mark(p, &connection, (model.x + 17.0, model.y + 15.0), 15.0, t.text_muted);
             room = model.x - 8.0;
@@ -524,10 +527,10 @@ impl Shell {
             p.rect(Rect::new(send.x + 10.0, send.y + 10.0, 10.0, 10.0), t.text, 2.5);
         } else if ready {
             p.rect(send, fade(t.accent, 1.0 - 0.12 * hover), 15.0);
-            icon::draw(p, icon::ARROW_UP, center, 17.0, t.on_accent);
+            icon::draw(p, icon::ARROW_UP, center, 18.0, t.on_accent);
         } else {
             p.rect(send, t.hover, 15.0);
-            icon::draw(p, icon::ARROW_UP, center, 17.0, t.text_faint);
+            icon::draw(p, icon::ARROW_UP, center, 18.0, t.text_faint);
         }
         if busy && self.stops_here() {
             // It was asked to stop and has not: what the button does now is more than it did.

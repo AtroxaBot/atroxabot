@@ -725,7 +725,16 @@ impl Shell {
     /// The microphone in the message box, at `rect`: held, it listens until it is let go of; clicked, until
     /// it is clicked again.
     pub(super) fn draw_microphone(&mut self, p: &mut Painter, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
-        let _ = icon_button(p, ui, rect, icon::MIC, true);
+        // An icon button, with a glyph of an even size: it stands in the very middle of its box, beside the
+        // disc of the arrow, which shows where the middle is.
+        let t = p.theme;
+        let hovered = ui.hovered(rect);
+        let hover = ui.anim(id("microphone-lit"), f32::from(u8::from(hovered)));
+        p.rect(rect, fade(t.hover, hover), theme::RADIUS_SM);
+        icon::draw(p, icon::MIC, (rect.x + 15.0, rect.y + 15.0), 16.0, mix(t.text_muted, t.text, hover));
+        if hovered {
+            ui.cursor = winit::window::CursorIcon::Pointer;
+        }
         let keys = &self.config.speech.shortcut;
         ui.tip(id("microphone"), rect, || {
             let keys = keys.replace('+', " + ");
@@ -766,7 +775,7 @@ impl Shell {
         let now = &*now;
 
         let cancel = Rect::new(card.x + 8.0, y, 30.0, 30.0);
-        let send = Rect::new(card.right() - 40.0, y, 30.0, 30.0);
+        let send = Rect::new(card.right() - 39.0, y, 30.0, 30.0);
         let done = Rect::new(send.x - 36.0, y, 30.0, 30.0);
         let mid = y + 15.0;
         let passed = now.since.elapsed().as_secs();
@@ -806,7 +815,7 @@ impl Shell {
         let hovered = ui.hovered(send);
         let hover = ui.anim(id("send-said"), f32::from(u8::from(hovered)));
         p.rect(send, fade(t.accent, 1.0 - 0.12 * hover), 15.0);
-        icon::draw(p, icon::ARROW_UP, (send.x + 15.0, mid), 17.0, t.on_accent);
+        icon::draw(p, icon::ARROW_UP, (send.x + 15.0, mid), 18.0, t.on_accent);
         ui.tip(id("send-said"), send, || Tip::text("Done and send · Enter"));
         if hovered {
             ui.cursor = winit::window::CursorIcon::Pointer;

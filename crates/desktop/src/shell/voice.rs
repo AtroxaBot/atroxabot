@@ -646,7 +646,7 @@ impl Settings {
         let language = shell.config.speech.language.clone();
         let mut y = y + 44.0;
         p.label("Speech model", theme::TITLE, x, y, t.text);
-        let anchor = Rect::new(x + w - 240.0, y - 3.0, 240.0, 40.0);
+        let anchor = Rect::new(x + w - 220.0, y - 4.0, 220.0, 38.0);
         if dropdown(
             p,
             ui,
@@ -659,8 +659,8 @@ impl Settings {
         }
         let about = "It runs on this computer: nothing you say leaves it. Take the one that fits; another is a click.";
         let about = p.layout(about, theme::SMALL, Some(w - 40.0));
-        p.text(&about, x, y + 36.0, t.text_muted);
-        y += 36.0 + about.height() + 22.0;
+        p.text(&about, x, y + 46.0, t.text_muted);
+        y += 46.0 + about.height() + 22.0;
 
         let all = models_for(&language);
         let in_use = shell.config.speech.model.clone();
