@@ -74,6 +74,8 @@ pub struct Speech {
     pub tidy_model: String,
     /// Days what was dictated is kept to be found again; 0 for not at all.
     pub history: u32,
+    /// A call hears with the model too, rather than through its voice provider.
+    pub calls: bool,
 }
 
 impl Default for Speech {
@@ -96,6 +98,7 @@ impl Default for Speech {
             tidy: String::new(),
             tidy_model: String::new(),
             history: 7,
+            calls: true,
         }
     }
 }

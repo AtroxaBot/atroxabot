@@ -10,6 +10,7 @@ on it next: how it is put together, what was decided, and what is left.
 | Settings, catalog, store | `crates/core/src/speech/` | `Speech` (the settings), `catalog.rs` (every model: repository, pinned revision, size, SHA-256, languages with their measured error, how much work it is), `store.rs` (checked downloads that go on where they stopped, removing, moving the folder), `text.rs` (hesitations out, the user's own words in), `tidy.rs` (a provider cleans the words), `history.rs` (what was dictated, for a while). |
 | The engine | `crates/voice/src/hear/` | `transcribe-cpp` in a process of its own: the app started with `--hear` (`engine.rs` serves, `client.rs` is `Ears`, `wire.rs` what they say to each other, `clip.rs` the sound of one utterance, `vulkan.rs` finds Vulkan when a model is loaded rather than at link time). |
 | Microphone to words | `crates/voice/src/dictation.rs` | `Dictation`: opens the microphone only while somebody speaks, feeds the engine, tells `DictationEvent`s (levels, `Partial { sure, guess }`, the final text). |
+| A call's hearing | `crates/voice/src/call.rs` | `Hearing` in `CallOptions`: the call writes down what its own `Ears` hear rather than asking its provider. |
 | Off the drawing thread | `crates/desktop/src/speech.rs` | `Voice` runs what the shell asks (`Speak`) and tells what happened (`SpeechEvent`). |
 | Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
 | What the user sees | `crates/desktop/src/shell/speech.rs`, `shell/voice.rs` | Speaking to the message box and elsewhere; the Voice page and the models to choose from. |
@@ -37,10 +38,11 @@ build the static C runtime and keeps it from being tuned to the computer it is b
 
 ## Open
 
-- **Calls hear through the engine.** A call still transcribes through its voice provider
-  (`provider::transcribe` in `call.rs`). With the engine it costs nothing; speaking still needs a provider,
-  so the phone still needs a key. Optional with it: Smart Turn v3.2 to know when somebody is done
-  (`handy-computer/smart-turn-v3.2-gguf`, 10.7 MB).
+- **Knowing when somebody on a call is done.** A call hears through the engine (`Hearing` in `call.rs`:
+  ears of its own, one utterance at a time; the dictation's model is put away meanwhile, `Speak::Rest`),
+  but still ends a turn after a fixed silence. Smart Turn v3.2 would know better
+  (`handy-computer/smart-turn-v3.2-gguf`, 10.7 MB). Speaking still needs a provider, so the phone still
+  needs a key.
 - **macOS and Linux on a real desktop.** `elsewhere/macos.rs` and `elsewhere/linux.rs` compile and pass
   their unit tests in CI, and were never run: the hot keys, the paste, the bar's window, Wayland's
   `atroxabot --dictate`.

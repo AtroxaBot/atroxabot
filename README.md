@@ -830,6 +830,10 @@ sentence by sentence; talk over it and it stops. Speech comes from **Fish Audio*
 one in Settings, Voice, and pick a voice per agent). A call is part of the session, so it can be read
 back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
 
+With a speech model on this computer (see above) a call hears with it rather than through the provider:
+your voice stays here and hearing costs nothing, while the agent's voice still comes from the provider.
+*Calls hear on this computer* in Settings, Voice turns that off.
+
 ### The app
 
 - **Looks.** The app draws its own title bar. The sidebar sits on the window, the session floats beside it
@@ -1421,7 +1425,7 @@ Everything lives in `~/.atroxabot/`:
 
 | Path | Holds |
 |---|---|
-| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said). |
+| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said, whether calls hear with the model). |
 | `agents/<id>.json` | One file per agent. |
 | `memory/<id>/notes.md` | An agent's own notes, for every project. Removed with the agent. |
 | `memory/<id>/projects/<folder>-<hash>.md` | The agent's notes on one project: the folder's name, and a hash of its path. Removed with the agent's last session in that folder, and with the agent. |
@@ -1632,8 +1636,7 @@ Deliberate, for now.
   the bar) are written and unit-tested and compile in CI, and have not been tried on a real desktop.
   On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
   until then the words are copied. A program that runs as administrator on Windows is not typed into (the
-  words are copied). Calls still hear through their voice provider. There is no echo cancellation: what
-  the speakers play is heard too.
+  words are copied). There is no echo cancellation: what the speakers play is heard too.
 - **Releases** are not code-signed: Windows warns when the installer is first run (*More info*, *Run
   anyway*), and macOS when the app is first opened. Only Windows has an installer. The app's own update is
   tested on Windows up to the swap (the checks, the download, putting it in place); on macOS and Linux it

@@ -77,6 +77,8 @@ enum Order {
     Said(u64, u8, Vec<u8>),
     /// The process with this number ended; what it wrote last about itself.
     Gone(u64, String),
+    /// Nobody listens any more: the process and the thread that looks after it end.
+    Quit,
 }
 
 /// Hears on this computer. One utterance at a time; dropping it ends the process.
@@ -159,7 +161,7 @@ impl Ears {
 
 impl Drop for Ears {
     fn drop(&mut self) {
-        self.send(Order::Use(None));
+        self.send(Order::Quit);
     }
 }
 
@@ -209,13 +211,17 @@ impl Keeper {
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
                 },
-                // Only with the app gone: this thread holds a sender itself.
+                // This thread holds a sender itself: it ends when it is told to.
                 None => match orders.recv() {
                     Ok(order) => order,
                     Err(_) => break,
                 },
             };
             match order {
+                Order::Quit => {
+                    self.put_away();
+                    break;
+                }
                 Order::Use(None) => {
                     self.model = None;
                     self.put_away();

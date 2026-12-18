@@ -2567,6 +2567,10 @@ impl Shell {
             CallEvent::State(state) => call.state = state,
             CallEvent::Level { input, output } => (call.input, call.output) = (input, output),
             CallEvent::Utterance(text) => {
+                // What this computer heard is written the user's way: their own words, no hesitations.
+                let how = &self.config.speech;
+                let written = if call.here { atroxabot_core::speech::finish(&text, how) } else { String::new() };
+                let text = if written.is_empty() { text } else { written };
                 call.heard.clone_from(&text);
                 self.send(&text, true, Vec::new(), actions);
             }

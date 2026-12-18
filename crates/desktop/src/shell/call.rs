@@ -3,13 +3,15 @@
 //! is the same session as when typing, so a call can be read back later.
 
 use atroxabot_core::{AgentVoice, Block, Entry, VoiceSettings};
-use atroxabot_voice::{CallOptions, CallState, Provider, VoiceConfig};
+use atroxabot_voice::hear::Listen;
+use atroxabot_voice::{CallOptions, CallState, Hearing, Provider, VoiceConfig};
 use winit::window::CursorIcon;
 
 use super::Shell;
 use crate::app::Action;
 use crate::orb::{self, Mood};
 use crate::paint::{Painter, Rect, fade, mix};
+use crate::speech::{Speak, model_of};
 use crate::text::Align;
 use crate::theme;
 use crate::ui::{Ui, icon, id};
@@ -31,6 +33,8 @@ pub(super) struct CallView {
     /// The reply in progress was interrupted: what is left of it is not spoken.
     pub hold: bool,
     pub muted: bool,
+    /// It hears on this computer: what was heard is written the way the user's dictation is.
+    pub here: bool,
 }
 
 /// The voice provider a call with an agent goes through (the agent's own, or the one in the
@@ -69,9 +73,20 @@ impl Shell {
             speed: agent.voice.speed,
         };
         let device = |name: &str| Some(name.to_owned()).filter(|name| !name.is_empty());
+        // With a speech model on this computer the call hears with it, and stays loaded as long as the call.
+        let speech = &self.config.speech;
+        let hearing = speech.calls.then(|| model_of(speech)).flatten().and_then(|model| {
+            Some(Hearing {
+                program: std::env::current_exe().ok()?,
+                model: atroxabot_voice::hear::Model { keep: None, ..model },
+                listen: Listen { language: speech.language.clone(), words: speech.expected(), live: false },
+            })
+        });
+        let here = hearing.is_some();
         let options = CallOptions {
             input_device: device(&voice.input_device),
             output_device: device(&voice.output_device),
+            hearing,
             ..CallOptions::default()
         };
         self.menu = None;
@@ -84,7 +99,11 @@ impl Shell {
             announced: false,
             hold: false,
             muted: false,
+            here,
         });
+        if here {
+            actions.push(Action::Speech(Speak::Rest));
+        }
         actions.push(Action::StartCall { config: Box::new(config), options: Box::new(options) });
     }
 

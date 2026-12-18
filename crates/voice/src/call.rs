@@ -4,9 +4,11 @@
 //! Three kinds of threads, all blocking:
 //! - the call thread owns the audio devices, runs turn detection and emits every [`CallEvent`];
 //! - the speaker thread turns queued sentences into audio, one streaming request at a time;
-//! - one short-lived thread per transcription.
+//! - one short-lived thread per transcription, where the provider transcribes. A call that hears on this
+//!   computer ([`Hearing`]) has ears of its own instead, which write down one utterance at a time.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{self, Io, lock};
 use crate::dsp::{Resampler, rms};
+use crate::hear::{Ears, Heard, Listen, Model};
 use crate::textfilter::{SpeechFilter, pieces};
 use crate::turn::{self, FRAME_SAMPLES, TurnDetector, TurnEvent};
 use crate::{Error, PLAYBACK_RATE, VoiceConfig, provider};
@@ -37,6 +40,18 @@ const BACKLOG_SECONDS: usize = 5;
 const REQUEST_BYTES: usize = 300;
 const SILENCE: [i16; FRAME_SAMPLES] = [0; FRAME_SAMPLES];
 
+/// How a call hears on this computer rather than through its provider: the sound of the user's voice then
+/// stays here, and hearing costs nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hearing {
+    /// The program that hears: the app itself.
+    pub program: PathBuf,
+    /// The model it hears with.
+    pub model: Model,
+    /// The language that is spoken, and the words to expect.
+    pub listen: Listen,
+}
+
 /// Devices and thresholds of a call. The levels are RMS values on the 16-bit sample scale.
 #[derive(Debug, Clone)]
 pub struct CallOptions {
@@ -52,6 +67,8 @@ pub struct CallOptions {
     pub end_silence_ms: u32,
     /// May the user talk over the agent? If not, the microphone is ignored while it thinks or speaks.
     pub barge_in: bool,
+    /// Hear on this computer. `None`: the provider transcribes.
+    pub hearing: Option<Hearing>,
 }
 
 impl Default for CallOptions {
@@ -63,6 +80,7 @@ impl Default for CallOptions {
             barge_in_rms: 1500.0,
             end_silence_ms: 700,
             barge_in: true,
+            hearing: None,
         }
     }
 }
@@ -107,6 +125,8 @@ pub enum CallEvent {
 
 enum Message {
     Transcript(u64, Result<String, Error>),
+    /// What the call's own ears say.
+    Heard(Heard),
     Problem(String),
     DeviceLost(String),
 }
@@ -268,7 +288,10 @@ impl Call {
         let (sender, receiver) = mpsc::channel();
         let (ready, opened) = mpsc::channel();
         let call_thread = {
-            let engine = Engine::new(Arc::clone(&shared), Arc::clone(&config), &options, on_event, sender.clone());
+            let mut engine = Engine::new(Arc::clone(&shared), Arc::clone(&config), &options, on_event, sender.clone());
+            if let Some(hearing) = options.hearing.clone() {
+                engine.hear_here(hearing)?;
+            }
             let sender = sender.clone();
             thread::Builder::new()
                 .name("voice-call".to_owned())
@@ -339,9 +362,59 @@ fn meter(rms: f32) -> f32 {
 }
 
 /// The call thread's state: turn detection, transcription bookkeeping and the events.
+/// Which utterance the call's own ears write down, and which wait for them: they hear one at a time, and
+/// forget whoever they were listening to when another begins.
+#[derive(Debug, Default)]
+struct Line {
+    /// What is being written down: the ears' number for it, and the call's.
+    current: Option<(u64, u64)>,
+    /// What waits for that, by the call's number.
+    waiting: VecDeque<(u64, Vec<i16>)>,
+}
+
+impl Line {
+    /// The next utterance to hand to the ears, if they are free.
+    fn next(&mut self) -> Option<(u64, Vec<i16>)> {
+        if self.current.is_some() { None } else { self.waiting.pop_front() }
+    }
+
+    /// The ears said something of their utterance `id`: which of the call's that ends, if it is the one.
+    fn done(&mut self, id: u64) -> Option<u64> {
+        let (_, job) = self.current.take_if(|(current, _)| *current == id)?;
+        Some(job)
+    }
+
+    /// Nobody wants `job` any more. Returns whether the ears are writing it down right now.
+    fn forget(&mut self, job: u64) -> bool {
+        self.waiting.retain(|(waiting, _)| *waiting != job);
+        self.current.take_if(|(_, current)| *current == job).is_some()
+    }
+}
+
+/// The call's own ears.
+struct Local {
+    ears: Ears,
+    listen: Listen,
+    line: Line,
+}
+
+impl Local {
+    /// Hands the ears the next utterance, if they are free.
+    fn go_on(&mut self) {
+        if let Some((job, audio)) = self.line.next() {
+            let id = self.ears.begin(self.listen.clone());
+            self.ears.audio(audio);
+            self.ears.end();
+            self.line.current = Some((id, job));
+        }
+    }
+}
+
 struct Engine {
     shared: Arc<Shared>,
     config: Arc<VoiceConfig>,
+    /// Ears on this computer, where the call hears with them.
+    local: Option<Local>,
     on_event: Box<dyn Fn(CallEvent) + Send + Sync>,
     sender: Sender<Message>,
     detector: TurnDetector,
@@ -374,6 +447,7 @@ impl Engine {
         Self {
             shared,
             config,
+            local: None,
             on_event: Box::new(on_event),
             sender,
             detector: TurnDetector::new(options),
@@ -393,6 +467,19 @@ impl Engine {
 
     fn emit(&self, event: CallEvent) {
         (self.on_event)(event);
+    }
+
+    /// Hears on this computer from now on. The model is loaded at once: the user is about to speak.
+    fn hear_here(&mut self, hearing: Hearing) -> Result<(), Error> {
+        let sender = self.sender.clone();
+        // The receiver is gone when the call has ended.
+        let ears = Ears::new(hearing.program, move |heard| drop(sender.send(Message::Heard(heard))))?;
+        ears.hear_with(Some(hearing.model));
+        ears.wake();
+        // Nobody reads along while a call hears: the words are wanted whole.
+        let listen = Listen { live: false, ..hearing.listen };
+        self.local = Some(Local { ears, listen, line: Line::default() });
+        Ok(())
     }
 
     /// Is the agent `(speaking, thinking)`?
@@ -449,6 +536,12 @@ impl Engine {
     fn forget_early(&mut self) {
         if let Some(stale) = self.early.take() {
             self.transcripts.retain(|(job, _)| *job != stale);
+            if let Some(local) = &mut self.local
+                && local.line.forget(stale)
+            {
+                local.ears.cancel();
+                local.go_on();
+            }
         }
     }
 
@@ -456,6 +549,11 @@ impl Engine {
     fn transcribe(&mut self, audio: Vec<i16>) -> Option<u64> {
         let job = self.next_job;
         self.next_job += 1;
+        if let Some(local) = &mut self.local {
+            local.line.waiting.push_back((job, audio));
+            local.go_on();
+            return Some(job);
+        }
         let (config, sender) = (Arc::clone(&self.config), self.sender.clone());
         let spawned = thread::Builder::new().name("voice-transcribe".to_owned()).spawn(move || {
             // The receiver is gone when the call has ended.
@@ -480,6 +578,7 @@ impl Engine {
                     self.deliver();
                 }
             }
+            Message::Heard(heard) => self.heard(heard),
             Message::Problem(problem) => self.emit(CallEvent::Problem(problem)),
             Message::DeviceLost(reason) => {
                 self.shared.stop();
@@ -488,6 +587,27 @@ impl Engine {
             }
         }
         true
+    }
+
+    /// What the call's own ears said: an utterance is written down, or will not be.
+    fn heard(&mut self, heard: Heard) {
+        let Some(local) = &mut self.local else { return };
+        let (job, result) = match heard {
+            Heard::Done { id, text } => (local.line.done(id), Ok(text)),
+            Heard::Failed { id: Some(id), why } => (local.line.done(id), Err(Error::Hearing(why))),
+            // The model could not be loaded while nobody spoke: it is tried again for whoever speaks next.
+            Heard::Failed { id: None, why } => {
+                let problem = format!("speech recognition failed: {}", Error::Hearing(why));
+                return self.emit(CallEvent::Problem(problem));
+            }
+            Heard::Loading | Heard::Ready { .. } | Heard::Partial { .. } | Heard::Asleep => return,
+        };
+        local.go_on();
+        // Anything else is an early transcription the user talked on after.
+        if let Some(job) = job.filter(|job| self.early == Some(*job) || self.awaiting.contains(job)) {
+            self.transcripts.push((job, result));
+            self.deliver();
+        }
     }
 
     /// Emits the utterances whose transcripts are in, in the order they were spoken.
@@ -909,6 +1029,48 @@ mod tests {
     }
 
     /// Opens the real default devices; no request is made because nothing counts as speech.
+    #[test]
+    fn the_ears_are_handed_one_utterance_at_a_time() {
+        let mut line = Line::default();
+        line.waiting.push_back((7, vec![1]));
+        line.waiting.push_back((8, vec![2]));
+        let (job, _) = line.next().expect("the first");
+        line.current = Some((1, job));
+        assert!(line.next().is_none(), "the ears are busy");
+        assert_eq!(line.done(9), None, "that is not what they write down");
+        assert_eq!(line.done(1), Some(7));
+        assert_eq!(line.next().map(|(job, _)| job), Some(8));
+        // Nobody wants what waits any more, nor what is being written down.
+        line.current = Some((2, 8));
+        line.waiting.push_back((9, Vec::new()));
+        assert!(!line.forget(9) && line.waiting.is_empty());
+        assert!(line.forget(8) && line.current.is_none());
+    }
+
+    #[test]
+    fn a_call_that_hears_here_sends_what_its_ears_wrote_down() {
+        let mut call = Harness::new();
+        // Ears that never hear anything: what they would say is said for them.
+        let hearing = Hearing { program: "no such program".into(), model: Model::default(), listen: Listen::default() };
+        call.engine.hear_here(hearing).expect("a thread");
+        let handed = |call: &Harness| call.engine.local.as_ref().and_then(|local| local.line.current);
+        call.utterance();
+        let (id, _) = handed(&call).expect("the ears were handed it");
+        assert!(call.engine.message(Message::Heard(Heard::Done { id, text: "What time is it?".to_owned() })));
+        call.engine.refresh();
+        assert!(call.events().contains(&CallEvent::Utterance("What time is it?".to_owned())));
+        assert_eq!(handed(&call), None);
+        // What they cannot write down is a problem, and the call goes on.
+        call.utterance();
+        let (id, _) = handed(&call).expect("the ears were handed the next");
+        let failed = Heard::Failed { id: Some(id), why: "the graphics card gave up".to_owned() };
+        assert!(call.engine.message(Message::Heard(failed)));
+        let told =
+            |event: &CallEvent| matches!(event, CallEvent::Problem(problem) if problem.contains("graphics card"));
+        assert!(call.events().iter().any(told));
+        assert_eq!(handed(&call), None);
+    }
+
     #[test]
     #[ignore = "needs a microphone and speakers"]
     fn live_devices_open_play_and_close() {

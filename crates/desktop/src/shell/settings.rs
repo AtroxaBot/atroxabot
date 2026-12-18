@@ -1092,6 +1092,16 @@ impl Settings {
         }
         if missing.len() == VOICE_PROVIDERS.len() && !adding {
             y = Self::empty(p, (x, y, w), "No voice provider yet. With one, an agent has a phone in its top bar.");
+        } else if shell.speech.installed.iter().any(|model| *model == shell.config.speech.model) {
+            // With a speech model on this computer a call need not hear through its provider.
+            let rect = Rect::new(x, y, w, 58.0);
+            let about = "With your speech model: your voice stays here, and hearing costs nothing.";
+            row(p, rect, (icon::MIC, None), "Calls hear on this computer", about, 70.0);
+            if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.config.speech.calls, "calls-hear-here") {
+                shell.config.speech.calls = !shell.config.speech.calls;
+                changed = true;
+            }
+            y += 66.0;
         }
         match self.adding {
             Adding::PickVoice => {

@@ -85,6 +85,21 @@ pub enum Speak {
     /// Have every key told to the app and to nobody else, for the user to choose those that dictate; or no
     /// more, with `false`.
     Choose(bool),
+    /// Put the model away: a call hears with ears of its own, and one copy of a model in memory is enough.
+    /// It is back when somebody next speaks.
+    Rest,
+}
+
+/// The model `speech` hears with, as the engine is told of it, if it is on this computer.
+#[must_use]
+pub fn model_of(speech: &Speech) -> Option<Model> {
+    let (_, file) = speech.model_in_use()?;
+    Some(Model {
+        file,
+        detector: speech.models_folder().ok().and_then(|folder| store::installed(&folder, &DETECTOR)),
+        processor: speech.processor,
+        keep: (speech.keep > 0).then(|| u64::from(speech.keep) * 60),
+    })
 }
 
 /// What is there for speaking.
@@ -184,12 +199,7 @@ impl Voice {
         }
         self.made_for = Some((config.speech.clone(), config.voice.input_device.clone()));
         let speech = &config.speech;
-        let model = speech.model_in_use().map(|(_, file)| Model {
-            file,
-            detector: speech.models_folder().ok().and_then(|folder| store::installed(&folder, &DETECTOR)),
-            processor: speech.processor,
-            keep: (speech.keep > 0).then(|| u64::from(speech.keep) * 60),
-        });
+        let model = model_of(speech);
         let on = model.is_some();
         if on && self.dictation.is_none() {
             let tell = self.teller();
@@ -251,8 +261,18 @@ impl Voice {
 
     /// Does what the shell asks.
     pub fn run(&mut self, asked: Speak, config: &Config) {
+        // Put away for a call: it is back as soon as somebody speaks.
+        if self.made_for.is_none() && matches!(asked, Speak::Start { .. } | Speak::Wake) {
+            self.follow(config, true);
+        }
         let tell = self.teller();
         match asked {
+            Speak::Rest => {
+                if let Some(dictation) = &self.dictation {
+                    dictation.set_up(Setup { model: None, microphone: None });
+                }
+                self.made_for = None;
+            }
             Speak::Start { listen, tidy } => {
                 let Some(dictation) = &self.dictation else {
                     tell(SpeechEvent::Dictation(DictationEvent::Failed("No speech model is ready.".to_owned())));

@@ -980,6 +980,7 @@ fn snapshots() {
             announced: true,
             hold: false,
             muted: false,
+            here: false,
         });
         // Edits in the conversation: how many lines each changed on its row, one opened to its lines and
         // one that failed opened to why. Its context is large: the side panel says how long it stays cached.
