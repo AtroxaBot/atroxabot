@@ -194,6 +194,24 @@ pub(crate) fn open_microphone(
     Err(first.or(usual.err()).unwrap_or_else(|| Error::Device("the microphone has no format that works".into())))
 }
 
+/// Running speakers. Dropping it stops them; it must stay on the thread that opened them.
+pub(crate) struct Speakers {
+    _stream: cpal::Stream,
+    pub(crate) rate: u32,
+}
+
+/// Opens and starts only the speakers, which play [`Io::playback`].
+pub(crate) fn open_speakers(io: &Arc<Io>, name: Option<&str>) -> Result<Speakers, Error> {
+    let device = find(&cpal::default_host(), name, false)?;
+    let config = device.default_output_config().map_err(|error| device_error(&error))?;
+    let stream = with_sample_type!(
+        config.sample_format(),
+        output_stream(&device, config.config(), Arc::clone(io), error_callback(|_| {}))
+    )?;
+    stream.play().map_err(|error| device_error(&error))?;
+    Ok(Speakers { _stream: stream, rate: config.sample_rate() })
+}
+
 /// Opens and starts the microphone and the speakers in their native formats.
 ///
 /// `on_lost` is called (from a device thread) when a stream stops working.

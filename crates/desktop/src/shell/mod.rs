@@ -29,11 +29,13 @@ mod sidebar;
 mod skills;
 #[cfg(test)]
 pub(crate) mod snapshot;
+mod speech;
 mod spotlight;
 mod stats;
 mod thread;
 mod tools;
 mod update;
+mod voice;
 mod warm;
 mod widgets;
 mod worktrees;
@@ -268,6 +270,8 @@ pub struct Shell {
     connectors: HashMap<String, Connectors>,
     /// The message being sent goes on after a usage limit stopped its session (`limits.rs`).
     going_on: bool,
+    /// What the app knows of speaking to it, and what is being said (`speech.rs`).
+    speech: speech::SpeechView,
 }
 
 impl Shell {
@@ -330,6 +334,7 @@ impl Shell {
             updater: Updater::default(),
             connectors: HashMap::new(),
             going_on: false,
+            speech: speech::SpeechView::default(),
         }
     }
 
@@ -347,6 +352,7 @@ impl Shell {
         }
         // What was merged or left behind since the last run is cleaned up.
         self.sweep_worktrees(actions);
+        self.look_at_speech(actions);
     }
 
     /// What a skill library job came to.
@@ -661,12 +667,41 @@ impl Shell {
     /// Has the message box show what was written for the open session, or
     /// for the selected agent's next one.
     fn show_draft(&mut self) {
-        let owner = match (&self.current, &self.agent) {
-            (Some(session), _) => session.clone(),
-            (None, Some(agent)) => composer::next_of(agent),
-            (None, None) => return,
-        };
-        self.composer.show(&owner);
+        if let Some(owner) = self.draft_owner() {
+            self.composer.show(&owner);
+        }
+    }
+
+    /// Whose message the message box holds: the open session's, or the selected agent's next one.
+    fn draft_owner(&self) -> Option<String> {
+        match (&self.current, &self.agent) {
+            (Some(session), _) => Some(session.clone()),
+            (None, Some(agent)) => Some(composer::next_of(agent)),
+            (None, None) => None,
+        }
+    }
+
+    /// A quick model of `connection`, for a small job nobody chose a model for: what an account calls its
+    /// quickest, or one of the provider's that is named like one. Empty when none is known.
+    fn quick_model(&self, connection: &Connection) -> String {
+        /// What makers call their quick models.
+        const QUICK: [&str; 6] = ["haiku", "flash-lite", "nano", "mini", "flash", "small"];
+        if connection.kind == ConnectionKind::ClaudeAgent {
+            return "haiku".to_owned();
+        }
+        let Some(Models::Ready(models)) = self.models.get(&connection.id) else { return String::new() };
+        let named = |word: &&str| models.iter().find(|model| model.id.to_lowercase().contains(*word));
+        QUICK.iter().find_map(named).or(models.first()).map(|model| model.id.clone()).unwrap_or_default()
+    }
+
+    /// What the model that tidies what was said is called.
+    fn tidy_model_label(&self, connection: &Connection) -> String {
+        let chosen = &self.config.speech.tidy_model;
+        let model = if chosen.is_empty() { self.quick_model(connection) } else { chosen.clone() };
+        if model.is_empty() {
+            return "Choose a model".to_owned();
+        }
+        self.model_choices(connection).into_iter().find(|choice| choice.value == model).map_or(model, |c| c.label)
     }
 
     fn thread(&self) -> Option<&Thread> {
@@ -1845,6 +1880,7 @@ impl Shell {
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, scheme: Scheme, actions: &mut Vec<Action>) {
         let t = p.theme;
         self.mark_place();
+        self.follow_speaker(actions);
         // In streamer mode the text engine itself leaves out what is private, wherever it is drawn.
         if p.fonts.veil(self.config.streamer) {
             self.threads.values_mut().for_each(Thread::lay_out_again);
@@ -1908,6 +1944,7 @@ impl Shell {
         let released = ui.released;
         ui.released = released && modal_was_open;
         self.draw_modal(p, ui, view, scheme, actions);
+        self.follow_choosing(actions);
         ui.released = released;
         ui.blocker = None;
         self.draw_menu(p, ui, actions);
@@ -2291,6 +2328,10 @@ impl Shell {
             if let Some(target) = run {
                 self.run_target(target, actions);
             }
+            return;
+        }
+        // While the user speaks to the message box, Enter and Esc are about that.
+        if event.state.is_pressed() && self.speaking_key(enter && !mods.shift_key(), escape, actions) {
             return;
         }
         // Shortcuts of the screen itself.

@@ -21,7 +21,7 @@ use super::{Account, AcpAccount, Shell};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
-use crate::text::{Style, TextLayout};
+use crate::text::{Run, Style, TextLayout};
 use crate::theme;
 use crate::ui::{ButtonStyle, DRAG_SCROLL, Ui, button, edit_key, icon, icon_button, id, move_line, past};
 
@@ -112,6 +112,28 @@ impl Composer {
     pub fn commit(&mut self, text: &str) {
         self.preedit = None;
         self.editor.insert(text);
+    }
+
+    /// What is written before the caret of the message that shows.
+    pub fn before_the_caret(&self) -> &str {
+        &self.editor.text()[..self.editor.cursor()]
+    }
+
+    /// Puts what the user said into the message written for `owner`, at its caret, set apart from the words
+    /// around it. Nothing that is marked there is written over: only typing does that.
+    pub fn dictated(&mut self, owner: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let shown = self.owner == owner || self.owner.is_empty();
+        let editor =
+            if shown { &mut self.editor } else { &mut self.drafts.entry(owner.to_owned()).or_default().editor };
+        let at = editor.cursor();
+        editor.set_cursor(at, false);
+        let (before, behind) = editor.text().split_at(at);
+        let lead = atroxabot_core::speech::after(before, text);
+        let trail = if behind.chars().next().is_some_and(char::is_alphanumeric) { " " } else { "" };
+        editor.insert(&format!("{lead}{text}{trail}"));
     }
 
     /// Shows the message being written for `owner`, putting aside the one
@@ -289,19 +311,36 @@ impl Shell {
         let elsewhere = self.renaming.is_some() || self.answering() || self.finding();
         let typing = ui.focused && self.menu.is_none() && self.modal.is_none() && !elsewhere;
         let guess = self.suggestion_shown().map(str::to_owned);
+        // What the user says stands at the caret as it is heard, like what an input method composes.
+        let speaking = self.speaking_here();
+        let live = self.live_words();
         let composer = &mut self.composer;
 
         // With an input method composing, show its text at the caret.
         let cursor = composer.editor.cursor();
-        let (shown, preedit) = match &composer.preedit {
-            Some((text, _)) => {
+        let (shown, preedit, changing) = match (&composer.preedit, &live) {
+            (Some((text, _)), _) => {
                 let mut shown = composer.editor.text().to_owned();
                 shown.insert_str(cursor, text);
-                (shown, Some(cursor..cursor + text.len()))
+                (shown, Some(cursor..cursor + text.len()), None)
             }
-            None => (composer.editor.text().to_owned(), None),
+            (None, Some(live)) => {
+                let mut shown = composer.editor.text().to_owned();
+                shown.insert_str(cursor, &live.guess);
+                shown.insert_str(cursor, &live.sure);
+                let (sure, end) = (cursor + live.sure.len(), cursor + live.sure.len() + live.guess.len());
+                (shown, Some(cursor..end), Some(sure..end))
+            }
+            (None, None) => (composer.editor.text().to_owned(), None, None),
         };
-        let layout = p.layout(&shown, theme::BODY, Some(text_w));
+        // What may still change is fainter than what will not.
+        let layout = match &changing {
+            Some(range) if !range.is_empty() => {
+                let faint = Run { ink: 1, ..Run::plain(theme::BODY.font) };
+                TextLayout::rich(p.fonts, &shown, &[(range.clone(), faint)], theme::BODY, Some(text_w), p.scale)
+            }
+            _ => p.layout(&shown, theme::BODY, Some(text_w)),
+        };
         let line_h = layout.line_height();
         let visible_h = layout.line_count().clamp(1, MAX_LINES) as f32 * line_h;
         let card_h = top_pad + visible_h + toolbar_h;
@@ -369,7 +408,9 @@ impl Shell {
                 p.rect(Rect::new(origin.0 + x0, origin.1 + y, x1 - x0, line_h), t.selection, 2.0);
             }
         }
-        if let Some(guess) = guess.as_deref().filter(|_| shown.is_empty()) {
+        if speaking && shown.is_empty() {
+            p.label("Listening", theme::BODY, origin.0, origin.1, t.text_faint);
+        } else if let Some(guess) = guess.as_deref().filter(|_| shown.is_empty()) {
             draw_suggestion(p, ui, guess, (origin.0, origin.1, text_w), line_h);
         } else if shown.is_empty() {
             // While an approval waits, what is written here is the reason of a no (an MCP server's takes none).
@@ -381,11 +422,13 @@ impl Shell {
                 format!("Message {}", agent.name)
             };
             p.label(&invite, theme::BODY, origin.0, origin.1, t.text_faint);
+        } else if changing.is_some() {
+            p.rich(&layout, origin.0, origin.1, &[t.text, t.text_faint], t.code_bg);
         } else {
             p.text(&layout, origin.0, origin.1, t.text);
         }
         // The input method's text is underlined until committed.
-        if let Some(range) = &preedit {
+        if let Some(range) = preedit.as_ref().filter(|_| live.is_none()) {
             for (start, end, y) in layout.line_spans() {
                 let (from, to) = (range.start.max(start), range.end.min(end));
                 if from < to {
@@ -402,18 +445,67 @@ impl Shell {
         self.composer.scroll.bar(p, ui, bar_area, content_h);
         self.composer.layout = if preedit.is_none() { Some((layout, origin)) } else { None };
 
-        // Under the text: files to send along at the left, what the agent thinks with at the right.
+        // Under the text: files to send along at the left, what the agent thinks with at the right, and
+        // between that and the arrow the microphone. While the user speaks, the row is about that instead.
         let item_y = card.bottom() - 9.0 - 30.0;
+        if speaking {
+            self.draw_listening(p, ui, (card, item_y), actions);
+        } else {
+            self.draw_tools(p, ui, (card, item_y), agent, actions);
+        }
+
+        // A session a usage limit stopped says when it goes on, right on top of the composer; what was sent while
+        // the agent works waits above that, and a waiting approval on top of it all.
+        let resuming = self.draw_resume(p, ui, (x, card.y - 8.0, width), actions);
+        let waiting = self.draw_queue(p, ui, (x, resuming, width), actions);
+        let top = if waiting < card.y - 8.0 { waiting } else { card.y };
+        match self.thread().and_then(|thread| thread.asks.first()).cloned() {
+            // A question is answered on a card of its own.
+            Some(ask) if self.asks_question(&ask) => {
+                let Some(mut form) = self.question.take() else { return top };
+                // An MCP server's question is the server's, with its own words over it.
+                let who = if ask.from.is_empty() {
+                    (agent.name.as_str(), "")
+                } else {
+                    (ask.from.as_str(), ask.reason.as_str())
+                };
+                let (top, verdict) = form.draw(p, ui, (x, waiting - 2.0, width), &ask.input, who);
+                match verdict {
+                    Some(verdict) => self.decide(verdict, actions),
+                    None => self.question = Some(form),
+                }
+                top
+            }
+            Some(ask) => self.draw_ask(p, ui, (x, waiting - 2.0, width), &ask, &agent.name, actions),
+            None => top,
+        }
+    }
+
+    /// What stands under the text of the message box `card`, in the row whose top is `item_y`: files to
+    /// send along at the left, what the agent thinks with at the right, the microphone, and the arrow that
+    /// sends (or the square that stops).
+    fn draw_tools(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        (card, item_y): (Rect, f32),
+        agent: &Agent,
+        actions: &mut Vec<Action>,
+    ) {
+        let t = p.theme;
         let send = Rect::new(card.right() - 10.0 - 30.0, item_y, 30.0, 30.0);
-        let mut room = send.x - 8.0;
+        let microphone = Rect::new(send.x - 4.0 - 30.0, item_y, 30.0, 30.0);
+        let mut room = microphone.x - 8.0;
         if let Some(connection) = self.connection(agent) {
             let label = self.thinks_with(&connection, agent);
             let width = 58.0 + p.layout(&label, theme::SMALL, None).width().min(220.0);
             // The model wears its provider's mark.
-            let model = self.toolbar_button(p, ui, (send.x - 6.0 - width, item_y), (None, &label, 220.0), Menu::Model);
+            let at = (microphone.x - 4.0 - width, item_y);
+            let model = self.toolbar_button(p, ui, at, (None, &label, 220.0), Menu::Model);
             self.provider_mark(p, &connection, (model.x + 17.0, model.y + 15.0), 15.0, t.text_muted);
             room = model.x - 8.0;
         }
+        self.draw_microphone(p, ui, microphone, actions);
         if icon_button(p, ui, Rect::new(card.x + 8.0, item_y, 30.0, 30.0), icon::PAPERCLIP, true) {
             actions.push(Action::PickFiles);
         }
@@ -445,32 +537,6 @@ impl Shell {
                     self.send(&text, false, files, actions);
                 }
             }
-        }
-
-        // A session a usage limit stopped says when it goes on, right on top of the composer; what was sent while
-        // the agent works waits above that, and a waiting approval on top of it all.
-        let resuming = self.draw_resume(p, ui, (x, card.y - 8.0, width), actions);
-        let waiting = self.draw_queue(p, ui, (x, resuming, width), actions);
-        let top = if waiting < card.y - 8.0 { waiting } else { card.y };
-        match self.thread().and_then(|thread| thread.asks.first()).cloned() {
-            // A question is answered on a card of its own.
-            Some(ask) if self.asks_question(&ask) => {
-                let Some(mut form) = self.question.take() else { return top };
-                // An MCP server's question is the server's, with its own words over it.
-                let who = if ask.from.is_empty() {
-                    (agent.name.as_str(), "")
-                } else {
-                    (ask.from.as_str(), ask.reason.as_str())
-                };
-                let (top, verdict) = form.draw(p, ui, (x, waiting - 2.0, width), &ask.input, who);
-                match verdict {
-                    Some(verdict) => self.decide(verdict, actions),
-                    None => self.question = Some(form),
-                }
-                top
-            }
-            Some(ask) => self.draw_ask(p, ui, (x, waiting - 2.0, width), &ask, &agent.name, actions),
-            None => top,
         }
     }
 

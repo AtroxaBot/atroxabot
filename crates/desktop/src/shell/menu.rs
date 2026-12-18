@@ -4,6 +4,7 @@
 //! time, over everything else.
 
 use arboard::Clipboard;
+use atroxabot_core::speech::tidy;
 use atroxabot_core::{Autonomy, Connection, ConnectionKind, KnownModel};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -20,6 +21,7 @@ use crate::image::Lookup;
 use crate::logo::{Logo, Picture};
 use crate::notice::{self, When};
 use crate::paint::{Color, Painter, Rect, fade};
+use crate::speech::Speak;
 use crate::theme;
 use crate::tray::CloseAction;
 use crate::ui::{Ui, edit_key, icon, id};
@@ -51,6 +53,18 @@ pub(super) enum Menu {
     NotifyWhen,
     /// Which turns are too short for a notification, in the settings.
     NotifyLonger,
+    /// The language the user speaks, in the settings.
+    SpeechLanguage,
+    /// The microphone that hears them, in the settings.
+    Microphone,
+    /// The provider that tidies what they said, in the settings.
+    TidyProvider,
+    /// That provider's model for it, in the settings.
+    TidyModel,
+    /// How long a speech model stays loaded, in the settings.
+    SpeechKeep,
+    /// How long what was dictated is kept, in the settings.
+    SpeechHistory,
 }
 
 impl Menu {
@@ -845,6 +859,94 @@ impl Shell {
                 };
                 notice::LENGTHS.iter().map(choice).collect()
             }
+            Menu::SpeechLanguage => {
+                let current = self.config.speech.language.as_str();
+                let choice = |(code, name): (&str, &str)| Item {
+                    value: code.to_owned(),
+                    label: name.to_owned(),
+                    selected: code == current,
+                    ..Item::default()
+                };
+                atroxabot_core::speech::languages().into_iter().map(choice).collect()
+            }
+            Menu::Microphone => {
+                let current = self.config.voice.input_device.as_str();
+                let system = Item {
+                    label: "The system's".to_owned(),
+                    detail: "Whichever your system uses right now".to_owned(),
+                    selected: current.is_empty(),
+                    ..Item::default()
+                };
+                let named = |name: &String| Item {
+                    value: name.clone(),
+                    label: name.clone(),
+                    selected: name == current,
+                    ..Item::default()
+                };
+                let mut items: Vec<Item> =
+                    std::iter::once(system).chain(self.speech.microphones.iter().map(named)).collect();
+                // One that is not plugged in right now stays the choice it was.
+                if !current.is_empty() && !self.speech.microphones.iter().any(|name| name == current) {
+                    items.push(Item {
+                        value: current.to_owned(),
+                        label: current.to_owned(),
+                        detail: "Not connected".to_owned(),
+                        selected: true,
+                        ..Item::default()
+                    });
+                }
+                items
+            }
+            Menu::TidyProvider => {
+                let current = self.config.speech.tidy.as_str();
+                let nobody = Item {
+                    label: "Nobody".to_owned(),
+                    detail: "What you say stays on this computer".to_owned(),
+                    selected: !self.config.connections.iter().any(|c| c.id == current && tidy::can_tidy(c)),
+                    ..Item::default()
+                };
+                let provider = |connection: &Connection| Item {
+                    value: connection.id.clone(),
+                    label: connection.name.clone(),
+                    provider: Some(connection.clone()),
+                    selected: connection.id == current,
+                    ..Item::default()
+                };
+                let able = self.config.connections.iter().filter(|connection| tidy::can_tidy(connection));
+                std::iter::once(nobody).chain(able.map(provider)).collect()
+            }
+            Menu::TidyModel => {
+                let Some(connection) = self.config.connection(&self.config.speech.tidy) else { return Vec::new() };
+                let chosen = &self.config.speech.tidy_model;
+                let model = if chosen.is_empty() { self.quick_model(&connection) } else { chosen.clone() };
+                let mut items = self.model_items(&connection, &model, "");
+                // Which one is in use is said by what was chosen here, not by what a session would take.
+                for item in &mut items {
+                    item.selected = !item.inert && item.more.is_empty() && item.value == model;
+                    item.more.iter_mut().for_each(|more| more.selected = more.value == model);
+                }
+                items
+            }
+            Menu::SpeechKeep => {
+                let current = self.config.speech.keep;
+                let choice = |&(minutes, label): &(u32, &str)| Item {
+                    value: minutes.to_string(),
+                    label: label.to_owned(),
+                    selected: minutes == current,
+                    ..Item::default()
+                };
+                super::voice::KEPT.iter().map(choice).collect()
+            }
+            Menu::SpeechHistory => {
+                let current = self.config.speech.history;
+                let choice = |&(days, label): &(u32, &str)| Item {
+                    value: days.to_string(),
+                    label: label.to_owned(),
+                    selected: days == current,
+                    ..Item::default()
+                };
+                super::voice::REMEMBERED.iter().map(choice).collect()
+            }
         }
     }
 
@@ -938,6 +1040,53 @@ impl Shell {
                     self.sweep_worktrees(actions);
                 }
             }
+            Menu::SpeechLanguage => {
+                if self.config.speech.language != value {
+                    self.speak_language(value, actions);
+                }
+            }
+            Menu::Microphone => {
+                if self.config.voice.input_device != value {
+                    value.clone_into(&mut self.config.voice.input_device);
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::TidyProvider => {
+                if self.config.speech.tidy != value {
+                    value.clone_into(&mut self.config.speech.tidy);
+                    // Its quick model, until another is chosen: named only once its models are known.
+                    self.config.speech.tidy_model.clear();
+                    if let Some(connection) = self.config.connection(value) {
+                        self.want_models(&connection, actions);
+                    }
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::TidyModel => {
+                if self.config.speech.tidy_model != value {
+                    value.clone_into(&mut self.config.speech.tidy_model);
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::SpeechKeep => {
+                if let Ok(minutes) = value.parse::<u32>()
+                    && self.config.speech.keep != minutes
+                {
+                    self.config.speech.keep = minutes;
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::SpeechHistory => {
+                if let Ok(days) = value.parse::<u32>()
+                    && self.config.speech.history != days
+                {
+                    self.config.speech.history = days;
+                    // What is older than that goes now.
+                    self.speech.said.forget(days);
+                    actions.push(Action::Speech(Speak::Keep(String::new(), days)));
+                    actions.push(Action::SaveConfig);
+                }
+            }
         }
     }
 
@@ -1020,7 +1169,10 @@ impl Shell {
             Menu::Folder => 400.0,
             Menu::Provider => 340.0,
             Menu::FormAutonomy => anchor.w.max(460.0),
-            Menu::Close | Menu::WorktreeIdle | Menu::NotifyWhen => anchor.w.max(360.0),
+            Menu::Close | Menu::WorktreeIdle | Menu::NotifyWhen | Menu::Microphone | Menu::TidyProvider => {
+                anchor.w.max(360.0)
+            }
+            Menu::TidyModel => anchor.w.max(400.0),
             Menu::OutOfLimits => anchor.w.max(420.0),
             _ => anchor.w.max(260.0),
         };
@@ -1030,7 +1182,17 @@ impl Shell {
         // A list wider than a button at a page's right edge ends where the button does.
         let at_the_right = matches!(
             menu,
-            Menu::Close | Menu::WorktreeIdle | Menu::OutOfLimits | Menu::NotifyWhen | Menu::NotifyLonger
+            Menu::Close
+                | Menu::WorktreeIdle
+                | Menu::OutOfLimits
+                | Menu::NotifyWhen
+                | Menu::NotifyLonger
+                | Menu::SpeechLanguage
+                | Menu::Microphone
+                | Menu::TidyProvider
+                | Menu::TidyModel
+                | Menu::SpeechKeep
+                | Menu::SpeechHistory
         );
         let start = if at_the_right { anchor.right() - width } else { anchor.x };
         let x = start.min(view.right() - width - 12.0).max(view.x + 12.0);

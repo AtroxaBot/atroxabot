@@ -14,6 +14,7 @@ mod color;
 mod diagram;
 mod doc;
 mod editor;
+mod elsewhere;
 mod font;
 mod form;
 mod gpu;
@@ -25,10 +26,12 @@ mod markdown;
 mod notice;
 mod orb;
 mod paint;
+mod pill;
 mod platform;
 mod raster;
 mod shell;
 mod sight;
+mod speech;
 mod text;
 mod theme;
 mod tip;
@@ -135,7 +138,33 @@ fn lock_instance(patient: bool) -> atroxabot_core::Result<Option<std::fs::File>>
     Ok(None)
 }
 
+/// `atroxabot --dictate toggle` (or `start`, `stop`, `cancel`): tells the app that runs to listen, for a
+/// desktop where no program may watch the keys and the user binds a key to this instead.
+#[cfg(target_os = "linux")]
+fn told_to_dictate() -> Option<ExitCode> {
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() != Some("--dictate") {
+        return None;
+    }
+    let word = arguments.next().unwrap_or_else(|| "toggle".to_owned());
+    Some(match elsewhere::ask(&word) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
 fn main() -> ExitCode {
+    // Started to be the process that hears: it is that and nothing of the app.
+    if std::env::args().nth(1).as_deref() == Some(atroxabot_voice::hear::ARGUMENT) {
+        return atroxabot_voice::hear::serve();
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(done) = told_to_dictate() {
+        return done;
+    }
     log::init();
     let updated = std::env::args().any(|argument| argument == update::AFTER_UPDATE);
     // Two copies would write the same files over each other.

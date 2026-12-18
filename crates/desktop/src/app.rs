@@ -27,7 +27,7 @@ use atroxabot_core::{
     KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore,
     SessionSummary, Verdict,
 };
-use atroxabot_voice::{Call, CallEvent, CallOptions, VoiceConfig};
+use atroxabot_voice::{Call, CallEvent, CallOptions, DictationEvent, VoiceConfig};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
@@ -39,9 +39,11 @@ use crate::image::{self, ImageAtlas, ImageKey};
 use crate::log;
 use crate::notice::{Leads, Notice, Standing, When};
 use crate::paint::{Painter, Rect};
+use crate::pill::{Floating, Tools};
 use crate::platform;
 use crate::shell::{Cli, Shell};
 use crate::sight::{self, Sight};
+use crate::speech::{Fetched, Speak, SpeechEvent, Voice};
 use crate::text::{Fonts, GlyphAtlas};
 use crate::theme::{Palette, Scheme};
 use crate::titlebar::{self, Command, Grab};
@@ -114,6 +116,8 @@ pub enum WorkerEvent {
     },
     /// Something happened on the voice call.
     Call(CallEvent),
+    /// Something came of speaking to the app: a dictation, a model's download, the user's keys.
+    Speech(SpeechEvent),
     /// The folder picker closed with this folder, if any.
     FolderPicked(Option<String>),
     /// The file picker closed with these files to send along, if any.
@@ -392,6 +396,8 @@ pub enum Action {
     StopSpeaking,
     /// Mute or unmute the microphone.
     Mute(bool),
+    /// Something to do with speaking to the app: listen, download a model, put the words somewhere.
+    Speech(Speak),
     /// Switch and persist the colour scheme.
     SetTheme(Scheme),
     /// Show the data folder in the file manager.
@@ -506,6 +512,14 @@ pub struct App {
     mcp: Option<(Vec<McpServer>, McpHub)>,
     /// The voice call in progress.
     call: Option<Call>,
+    /// What listens when the user dictates, once they have a model for it.
+    voice: Voice,
+    /// What shows over the other programs while they dictate into one.
+    pill: Floating,
+    /// When that is drawn next.
+    pill_at: Option<Instant>,
+    /// Esc is taken from the other programs: the user dictates into one.
+    escape_taken: bool,
     scheme: Scheme,
     /// Colours drawn this frame; differs from `scheme` during a cross-fade.
     palette: Palette,
@@ -643,6 +657,10 @@ impl App {
             atlas: GlyphAtlas::default(),
             images: ImageAtlas::default(),
             instances: Vec::new(),
+            voice: Voice::new(proxy.clone()),
+            pill: Floating::default(),
+            pill_at: None,
+            escape_taken: false,
             proxy,
             clipboard: None,
             ui: Ui::default(),
@@ -690,6 +708,8 @@ impl App {
         let mut actions = Vec::new();
         app.shell.start(&mut actions);
         app.apply(actions);
+        // Nothing of it starts unless the user has a model to speak to.
+        app.follow_voice(false);
         app.spawn(|| WorkerEvent::Motion(platform::reduce_motion()));
         // Draw the first frame directly: hidden windows never receive
         // `RedrawRequested` on Windows, so waiting for one would keep the
@@ -720,6 +740,46 @@ impl App {
 
     fn save_config(&mut self) {
         self.writer.send(Job::SaveConfig(Box::new(self.shell.config.clone())));
+        self.follow_voice(false);
+    }
+
+    /// Has what listens go by the settings as they are now; `anew` also when only the models on disk changed.
+    fn follow_voice(&mut self, anew: bool) {
+        self.voice.follow(&self.shell.config, anew);
+        self.shell.speech_trouble(self.voice.trouble());
+    }
+
+    /// What follows whatever happened with speaking: Esc is the app's while the user dictates into another
+    /// program, and the pill shows there.
+    fn after_speech(&mut self) {
+        let taken = self.shell.speaking_elsewhere();
+        if std::mem::replace(&mut self.escape_taken, taken) != taken {
+            self.voice.take_escape(taken);
+        }
+        // One that is on its way is drawn at its own pace.
+        if self.pill_at.is_none() {
+            self.float();
+        }
+    }
+
+    /// Draws the pill over the other programs as it is now, if there is one.
+    fn float(&mut self) {
+        let wanted = self.shell.pill();
+        if wanted.is_none() && !self.pill.is_up() {
+            self.pill_at = None;
+            return;
+        }
+        let tools = Tools {
+            fonts: &self.fonts,
+            atlases: (&mut self.atlas, &mut self.images),
+            palette: &self.palette,
+            renderer: self.renderer.as_mut(),
+            zoom: f32::from(self.zoom) / 100.0,
+            still: self.ui.still,
+            below: self.shell.config.speech.below,
+        };
+        let voice = &self.voice;
+        self.pill_at = self.pill.step(wanted, tools, |picture| voice.show(picture));
     }
 
     /// Runs `job` on a worker thread and posts its result to the event loop.
@@ -1006,6 +1066,8 @@ impl App {
         let mut actions = Vec::new();
         // The pace a frame is asked for at, for what arrives many times a second.
         let mut pace = None;
+        // Whether it was about speaking, and of that only something the window does not show.
+        let (mut spoken, mut unseen) = (false, false);
         match event {
             WorkerEvent::Tray(TrayEvent::Open) => self.restore(),
             // A click on a notification leads to what it was about.
@@ -1065,6 +1127,23 @@ impl App {
                     self.hang_up();
                 }
                 self.shell.call_event(event, &mut actions);
+            }
+            WorkerEvent::Speech(event) => {
+                // How loud it is moves what is drawn while they speak anyway; words only show in the window
+                // when they are for it.
+                let level = matches!(event, SpeechEvent::Dictation(DictationEvent::Level(_)));
+                let words = matches!(event, SpeechEvent::Dictation(DictationEvent::Partial { .. }));
+                // What listens is set up for the models that are there: these say that they changed.
+                let anew = matches!(
+                    event,
+                    SpeechEvent::Fetched(_, Fetched::Done) | SpeechEvent::Moved(_) | SpeechEvent::Found(_)
+                );
+                self.shell.speech_event(event, self.ui.focused, &mut actions);
+                if anew {
+                    self.follow_voice(true);
+                }
+                (spoken, unseen) = (true, level || (words && !self.shell.speaking_here()));
+                pace = Some(STREAM_FPS);
             }
             WorkerEvent::FolderPicked(folder) => self.shell.folder_picked(folder, &mut actions),
             WorkerEvent::PicturePicked(picture) => self.shell.picture_picked(picture),
@@ -1145,6 +1224,12 @@ impl App {
             WorkerEvent::Tools(found) => self.shell.tools_found(found, &mut actions),
         }
         self.apply(actions);
+        if spoken {
+            self.after_speech();
+        }
+        if unseen {
+            return;
+        }
         match pace {
             Some(fps) => self.frame_within(frame_interval(self.refresh, fps)),
             None => self.window.request_redraw(),
@@ -1410,6 +1495,7 @@ impl App {
                 }
             }
             Action::EndCall => self.hang_up(),
+            Action::Speech(asked) => self.voice.run(asked, &self.shell.config),
             Action::Say(text) => {
                 if let Some(call) = &self.call {
                     call.say(&text);
@@ -1969,6 +2055,14 @@ impl App {
     /// How long the event loop may sleep: until the caret blinks next, a
     /// tooltip shows, or something the shell waits for is due.
     pub fn control_flow(&self) -> ControlFlow {
+        match self.window_due().into_iter().chain(self.pill_at).min() {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        }
+    }
+
+    /// When the window or the shell next has something due, if ever.
+    fn window_due(&self) -> Option<Instant> {
         // Unseen, nothing on screen is due: the caret, a tooltip and the next frame wait until it is seen.
         let seen = !self.unseen() && !self.covered;
         let blink = (seen && self.ui.focused)
@@ -1986,14 +2080,19 @@ impl App {
         // While a frame is put off, waking for the screen any sooner would only spin.
         let screen = blink.into_iter().chain(tip).chain(next_frame).min();
         let screen = screen.map(|at| self.hold.map_or(at, |hold| at.max(hold)));
-        match screen.into_iter().chain(self.gpu_retry).chain(self.look_at).chain(due).min() {
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        }
+        screen.into_iter().chain(self.gpu_retry).chain(self.look_at).chain(due).min()
     }
 
     /// A timer fired: does what the shell has due, and redraws for the caret.
     pub fn wake(&mut self) {
+        let now = Instant::now();
+        if self.pill_at.is_some_and(|at| at <= now) {
+            self.float();
+            // It was the pill's alone: the window shows nothing new.
+            if self.window_due().is_none_or(|at| at > now) {
+                return;
+            }
+        }
         let mut actions = Vec::new();
         self.shell.tick(&mut actions);
         self.apply(actions);

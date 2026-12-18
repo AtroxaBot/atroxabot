@@ -57,6 +57,8 @@ pub struct Speech {
     pub again: String,
     /// Put what was said where the user types; otherwise it is only copied.
     pub paste: bool,
+    /// A space after what is put there, for the next words to follow on.
+    pub space: bool,
     /// Sounds when it starts and stops listening.
     pub sounds: bool,
     /// Show what is heard at the bottom of the screen rather than at its top.
@@ -86,6 +88,7 @@ impl Default for Speech {
             hands_free: true,
             again: String::new(),
             paste: true,
+            space: false,
             sounds: true,
             below: false,
             fillers: true,

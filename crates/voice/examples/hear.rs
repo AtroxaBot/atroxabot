@@ -1,10 +1,12 @@
 //! Writes down WAV files with a speech model, as the app does, and says how long everything took:
 //!
 //! `cargo run --release -p atroxabot-voice --example hear -- <model.gguf> [--detector <silero.gguf>]
-//! [--language nl] [--words "AtroxaBot,Codex"] [--processor] [--talk] [--partials] <file.wav>...`
+//! [--language nl] [--words "AtroxaBot,Codex"] [--processor] [--talk] [--partials] [--with <atroxabot>]
+//! <file.wav>...`
 //!
 //! With `--talk` the sound is sent as fast as somebody speaks, so the words that show meanwhile come as
-//! they would in the app; without it, at once.
+//! they would in the app; without it, at once. With `--with` the built app is the process that hears, as it
+//! is for its user, rather than this program.
 
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -22,7 +24,7 @@ fn samples(file: &str) -> Vec<i16> {
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     let (mut files, mut model, mut how) = (Vec::new(), Model::default(), Listen::default());
-    let (mut talk, mut partials) = (false, false);
+    let (mut talk, mut partials, mut with) = (false, false, None);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             hear::ARGUMENT => return hear::serve(),
@@ -35,6 +37,7 @@ fn main() -> ExitCode {
             "--processor" => model.processor = true,
             "--talk" => talk = true,
             "--partials" => partials = true,
+            "--with" => with = arguments.next().map(std::path::PathBuf::from),
             file => files.push(file.to_owned()),
         }
     }
@@ -45,7 +48,7 @@ fn main() -> ExitCode {
     model.file = files.remove(0).into();
     how.live = talk;
     let (sender, heard) = mpsc::channel();
-    let program = std::env::current_exe().expect("this program");
+    let program = with.unwrap_or_else(|| std::env::current_exe().expect("this program"));
     let mut ears = Ears::new(program, move |what| drop(sender.send(what))).expect("a thread");
     let started = Instant::now();
     ears.hear_with(Some(model));
