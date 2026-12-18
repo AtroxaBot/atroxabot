@@ -1,0 +1,127 @@
+# Known limits
+
+Deliberate, for now.
+
+- **Codex accounts**: not everything was run against a signed-in account yet (see
+  [Codex accounts](ACCOUNTS.md#codex-accounts)). `/compact` is not sent to Codex (it summarises by itself), the context's breakdown and a reply's cost
+  are not known for it, and its sign-in status is read when the app starts and when you come back to the
+  settings.
+- **Antigravity accounts**: not run against the real binary yet, and what Google's terms allow an app
+  like this one is not settled (see [Antigravity accounts](ACCOUNTS.md#antigravity-accounts)). Its plan limits, who
+  is signed in, a reply's cost and the context's breakdown are not known for it; its sub-agents show as
+  one call with what they returned; the skill library is not given to it; it takes up to a minute to
+  start; and a session a used-up quota stopped never goes on by itself. Whether it is signed in is read
+  when you come back to the settings or click the account's refresh icon, and for your first account
+  that check does not ask Antigravity to use its sign-in: should it say "not signed in" although you
+  are, send a message, which does. An error of the model's provider that Antigravity writes as its
+  reply is shown as a reply, not as a failed turn.
+- **Grok Build accounts**: not run against the real binary yet, and what xAI's terms allow an app like this
+  one is not settled (see [Grok Build accounts](ACCOUNTS.md#grok-build-accounts)). Its plan limits, who is signed in,
+  a reply's cost and the context's breakdown are not known for it; its sub-agents and what it runs in the
+  background show only as far as the protocol's own updates say; the skill library is not given to it; it
+  wears no logo; and a session a used-up limit stopped never goes on by itself. How much it may do is set
+  as its process starts: a session's process is started anew when its agent changes.
+- **Worktrees**: merged work is recognised from what your repository knows, so a pull request merged on
+  the server counts once you have fetched or pulled (the app does not fetch); until then the
+  unused-worktree rule cleans it up. What git ignores in a worktree (build output, a local `.env`) goes
+  with it; what `.worktreeinclude` names is copied in again when the worktree is made again, anything else
+  is not. Nothing is installed in a new worktree by the app: the agent does that. A session that has started cannot move into or out of a worktree; start a new one.
+- **Agents**: no agent-to-agent handoff and no scheduled jobs.
+- **API agents**: their subagents share their agent's model and cannot ask you anything, keep a task list
+  or start subagents of their own; what they use is in the statistics but not in their session's total.
+  Of an API agent's other calls in one reply, only those that look (`read`, `list`, `search`) run side by
+  side. MCP servers behind OAuth are not supported for API agents: static headers only. Anthropic does not
+  document clearing old tool results beside its compaction: should it refuse the two together, the app
+  stops asking for the clearing until it is started again.
+- **`search`** reads the usual regular expressions (classes, groups, `|`, repetition, `\b`) but no
+  look-around or back-references: such a pattern is looked for as plain text, and the answer says so. It
+  matches within a line.
+- **Selection** does not reach into reasoning or a tool's details (finding with Ctrl+F does). Find looks
+  through what the conversation shows, so not through reasoning or details that are folded away, and not
+  through a subagent's conversation unless that is the one open.
+- **Edits as a diff** show what the agent's own edit calls say: a file a command changed (a formatter, a
+  script) is not in a turn's list, and the lines of an edit are compared within what the call quoted, not
+  with the file on disk.
+- **Pictures**: a reply shows only PNG, JPEG and WebP files on this computer, not GIFs or pictures online;
+  a picture in a heading or a table stays text. A JPEG turned by its EXIF data is laid out at its size
+  before turning. An opened picture is not zoomed past the window; a GIF is not decoded, so one you send
+  shows as a placeholder.
+- **Git**: the side panel shows the repository and switches branches; it does not commit, push, pull or
+  create a branch (ask the agent). A diff's long lines scroll sideways (a sideways wheel, or Shift and the
+  wheel) by columns of one width, so a long line of wide characters drifts. Of the commits that wait to
+  be pushed the newest 50 are read; more are only counted. A commit opens as one diff of all its files
+  (a merge against its first parent), cut after the first megabyte. The commits to pull are counted, not
+  listed.
+- **Statistics** count by UTC day, and a reply saved before replies were dated counts on the day its
+  session was last changed. What a session used before the usage log existed is only counted if the
+  session was still there when the log was started; for those replies the provider is only known for
+  Claude accounts.
+- **Files** that are not pictures go to the agent by path: an API agent asks before reading one outside
+  its folder. A picture is read from where it is each time it is sent, so one moved or deleted later is
+  only named. Pasting copied files works on Windows; elsewhere only a copied picture. A file named with
+  `@` is read into the message by Claude Code on a Claude account; an API agent gets its path and reads it
+  with its own tools.
+- **Skills**: a marketplace's plugins that come from npm, an archive or a command are not offered (only
+  their GitHub and Git sources are), and only a plugin's skills are taken, not its commands, agents, hooks
+  or MCP servers. A repository's `.json` address alone cannot be read; add the repository it is in.
+  Repositories are not looked at by themselves: those your skills came from are read once when the Skills
+  page first opens, to find updates.
+- **Per provider**: questions, subagents, the task list and `/compact` are Claude accounts' and API
+  agents' (Codex, Antigravity and Grok Build have their own), and the plan's limits are Claude and Codex
+  accounts' (skills work on every provider but Antigravity and Grok Build).
+- **Messages while it works** are read after the tool calls in progress: one long call (a test run, a
+  subagent) keeps a message waiting until it is done, unless you use *Send now*, which stops that call. A
+  Claude Code older than about 2.1.219 cannot drop a message it was handed when you press Stop: it answers
+  it after all. A turn's file changes cannot be undone (rewound) yet. A subagent's words show when Claude
+  Code sends them: piece by piece if it streams them, but Claude Code 2.1.322 sent none of a subagent's
+  text before its result when this was checked.
+- **Calls**: no echo cancellation; one text-to-speech request at a time; the speech filter's two spoken
+  phrases ("I've put the code on screen", "a link") are English.
+- **Text**: no complex-script shaping (Arabic joining, Indic reordering) and no bidi.
+- **Secrets on screen**: an API key shows as stars while it is typed and is never shown again once saved
+  (so does an answer Codex asks for as a secret);
+  the headers and variables of an MCP server are shown as typed.
+- **An agent's picture** is used from where it is on disk; move the file and the drawn face comes back.
+- **Diagrams** are drawn from Mermaid's syntax, not by Mermaid: what a kind's reader does not know is
+  left out and said, and a layout differs from Mermaid's. Sankey, block, packet, C4, requirement,
+  architecture, kanban and ZenUML diagrams are not drawn and stay code blocks. Words in a diagram cannot
+  be selected and are not found by Ctrl+F (*Copy* gives the text); Markdown and icons inside labels show
+  as plain words; an upright axis name stands level, since words are not turned; front-matter
+  configuration and themes are not read, since a diagram wears the app's theme. A Gantt chart has no
+  compact mode and draws no lines between tasks that wait on each other; the newest flowchart shapes
+  and kinds of participant are drawn as the nearest shape there is, or a box; a git graph's main branch
+  is always `main`, whatever its configuration names it; a pie's slices go by size, not in the order
+  written. The values at a chart's bars are left out where a line would run through them. What is read is capped (256 KB, 4000 lines, 400
+  characters a label, some hundreds of nodes and lines by kind), and in a diagram far larger than one
+  reads, very long lines run straight and dashed lines are drawn whole, so that none of it can stall
+  the app. A session resumed after this version tells its agent about diagrams, which changes its
+  system prompt once.
+- **Notifications**: on macOS they are Script Editor's (they are sent through `osascript`), and neither
+  there nor on Linux does a click on one open its session; both are written and unit-tested, and have
+  not been run. Windows' are tested up to Windows taking them: how they look in the notification centre
+  of each Windows version is not. Linux has no tray icon (that needs a D-Bus client), so there the
+  window still minimises.
+- **Keeping the computer awake** is tested on Windows. On macOS and Linux it is written and has not been
+  run; a Linux desktop that is neither GNOME nor one that listens to systemd's idle inhibitors may go to
+  sleep all the same.
+- **Pull request cards** read `gh` and the GitHub MCP server only: a pull request made another way (a
+  `curl` to the API, another host's own tool) shows as the plain call it was. A card says what the
+  conversation did, not how the pull request stands now: that is the side panel's. A command is read as
+  text, not run: what a script or a shell function did inside is not seen, and a merge the command line
+  skipped (`false && gh pr merge 5; true`) is believed when nothing it printed says otherwise. On GitHub
+  Enterprise Server (a company's own host) a card shows what the call said and is not completed from `gh`.
+- **Forks** of a Codex, Antigravity or Grok Build session start from what was said, not from the
+  engine's own record: their reasoning is not carried over. So does a fork of a Claude session from a
+  message it sent under another account than it uses now, and a fork made inside the part a fork took
+  over from its session: Claude Code's record of those is another conversation's. A fork of a session in
+  a worktree works in that worktree's folder until its first message makes its own: remove that worktree
+  in between and the fork starts from the repository instead.
+- **Speaking instead of typing** was run on Windows only. The macOS and Linux parts (the keys, the paste,
+  the bar) are written, and compiled, linted and unit-tested in CI, and have not been tried on a real desktop.
+  On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
+  until then the words are copied. A program that runs as administrator on Windows is not typed into (the
+  words are copied). There is no echo cancellation: what the speakers play is heard too.
+- **Releases** are not code-signed: Windows warns when the installer is first run (*More info*, *Run
+  anyway*), and macOS when the app is first opened. Only Windows has an installer. The app's own update is
+  tested on Windows up to the swap (the checks, the download, putting it in place); on macOS and Linux it
+  is written and unit-tested, and has not been run against a real release.

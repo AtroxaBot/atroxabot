@@ -4,8 +4,8 @@
 //! AtroxaBot starts that binary as published and talks to it in the Agent
 //! Client Protocol of `grok agent stdio` (the `atroxabot-grok` crate), which
 //! xAI documents for editors and for "your own bots and agent orchestration
-//! apps". What an app may do with a Grok account is xAI's to say: the README's
-//! "What xAI's terms allow" is the reference, with the pages it was read
+//! apps". What an app may do with a Grok account is xAI's to say:
+//! "What xAI's terms allow" in `docs/ACCOUNTS.md` is the reference, with the pages it was read
 //! from. Until those say more, a Grok session is treated as an Antigravity
 //! one is: a person drives every session (nothing here sends Grok a message
 //! by itself, and no account is switched by itself), and the sign-in never

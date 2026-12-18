@@ -4,7 +4,7 @@
 //! AtroxaBot starts that binary as published and talks to it in the Agent
 //! Client Protocol of `agy acp` (the `atroxabot-antigravity` crate). What it
 //! may do with it is Google's to say, not Anthropic's or OpenAI's: the
-//! README's "What Google's terms allow" is the reference, with the pages it
+//! "What Google's terms allow" in `docs/ACCOUNTS.md` is the reference, with the pages it
 //! was read from. In short: a person drives every session (nothing here
 //! sends Antigravity a message by itself, and no account is switched by
 //! itself), and the sign-in never leaves the binary. The user signs in with

@@ -1,6 +1,6 @@
 # Speaking instead of typing: what is built, and what is open
 
-The README says what it does for the user ("Speaking instead of typing"). This file is for whoever works
+`docs/FEATURES.md` says what it does for the user ("Speaking instead of typing"). This file is for whoever works
 on it next: how it is put together, what was decided, and what is left.
 
 ## How it is put together

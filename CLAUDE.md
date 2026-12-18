@@ -8,8 +8,11 @@ agent that speaks it), `crates/antigravity` (the installed Antigravity CLI's `ag
 `crates/grok` (the installed Grok Build CLI's `grok agent stdio`, on `crates/acp`), `crates/mcp` (a small MCP client), `crates/diagram` (diagrams from Mermaid's text: one module per kind, laid out
 into a `Scene`; std only, no GUI), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (hearing on
 this computer with the speech engine, dictation, Fish Audio and ElevenLabs, the call loop, audio devices) and `crates/desktop` (the app; package and binary
-`atroxabot`). `README.md` describes every feature, the crate layout and the storage format: read it before
-changing behaviour, and keep it current when you do.
+`atroxabot`). `README.md` is the front page: what the app is, how to get it and what it does, in a few lines
+each. Keep it short: a new feature is a line there at most. The reference is in `docs/`: `FEATURES.md` describes
+every feature, `ACCOUNTS.md` how each account's tool is run and what its maker's terms allow, `DEVELOPING.md` the
+build, the crate layout, the storage format and releases, and `LIMITS.md` what is not done. Read them before
+changing behaviour, and keep them current when you do.
 
 ```sh
 cargo run --release -p atroxabot
@@ -31,7 +34,7 @@ cargo fmt --all --check
   SDK does, `CLAUDE_CODE_SDK_READS_SESSION_STATE`. Whatever else the official SDK does is fine to do when
   it serves the app better than our own way; but do not set `CLAUDE_CODE_ENTRYPOINT` or
   `CLAUDE_AGENT_SDK_VERSION`, which would say the app is Anthropic's SDK. The UI says "Claude", never "Claude Code" as a
-  product name of ours (a plain statement that it runs the user's Claude Code is fine). The README's
+  product name of ours (a plain statement that it runs the user's Claude Code is fine). `docs/ACCOUNTS.md`'s
   section on this is the reference; re-read Anthropic's pages linked there before changing how the binary
   is started.
 - **Codex accounts, the same way.** Run the user's installed Codex binary as published (`codex
@@ -44,7 +47,7 @@ cargo fmt --all --check
   names none) is for the run only: nothing is written to an account's configuration. Who answers an approval
   is always said (`Reviewer`: Codex's own review only at *Auto*), and what "always allow" covers
   (`command_kind`) is never wider than the button says.
-- **Antigravity accounts, by Google's terms**, which are not Anthropic's: the README's "What Google's
+- **Antigravity accounts, by Google's terms**, which are not Anthropic's: `docs/ACCOUNTS.md`'s "What Google's
   terms allow" is the reference, with the pages it was read from. Read them again before changing how
   the binary is started, how it signs in, or what a session does by itself, and never take a rule over
   from Claude or Codex without checking it there. Run the user's installed Antigravity binary as
@@ -65,7 +68,7 @@ cargo fmt --all --check
   which files are its copies (`share_rules`, `.atroxabot-rules.json`), and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
   every start: never start it only to ask what an account offers when that is kept already
   (`antigravity_info`, `antigravity.json`).
-- **Grok Build accounts, by xAI's terms**, which are not settled: the README's "What xAI's terms allow" is
+- **Grok Build accounts, by xAI's terms**, which are not settled: `docs/ACCOUNTS.md`'s "What xAI's terms allow" is
   the reference, with the pages it was read from; read them again before changing how the binary is
   started, how it signs in, or what a session does by itself. Run the user's installed Grok binary as
   published (`grok agent stdio`), never a `.cmd` launcher, and say the app is AtroxaBot. Until xAI says
