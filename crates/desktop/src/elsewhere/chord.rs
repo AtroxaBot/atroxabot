@@ -213,6 +213,18 @@ impl Chord {
         (!is_modifier(key) && KEYS.iter().any(|(code, _)| *code == key)).then_some(Self { mods, key: Some(key) })
     }
 
+    /// Whether letting go of `key` is letting go of the chord: its key, or one of its modifiers.
+    #[must_use]
+    pub fn lets_go(self, key: KeyCode) -> bool {
+        let one = Mods::default().with(key, true);
+        let mods = self.mods;
+        self.key == Some(key)
+            || (one.ctrl && mods.ctrl)
+            || (one.alt && mods.alt)
+            || (one.shift && mods.shift)
+            || (one.meta && mods.meta)
+    }
+
     /// Why it cannot be taken from every other program, if it cannot.
     #[must_use]
     pub fn problem(self) -> Option<&'static str> {
@@ -517,6 +529,17 @@ mod tests {
         }
         assert_eq!(Chord::parse("Ctrl+Alt").is_some(), cfg!(windows));
         assert_eq!(Chord::parse("Right Ctrl").is_some(), cfg!(windows));
+    }
+
+    #[test]
+    fn a_chord_is_let_go_of_with_any_of_its_keys() {
+        let chord = Chord::parse("Ctrl+Space").expect("a chord");
+        for key in [KeyCode::Space, KeyCode::ControlLeft, KeyCode::ControlRight] {
+            assert!(chord.lets_go(key), "{key:?}");
+        }
+        for key in [KeyCode::ShiftLeft, KeyCode::AltLeft, KeyCode::KeyA, KeyCode::Escape] {
+            assert!(!chord.lets_go(key), "{key:?} is none of them");
+        }
     }
 
     #[test]

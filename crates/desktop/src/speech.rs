@@ -154,8 +154,9 @@ pub enum SpeechEvent {
     Moved(PathBuf),
     /// The folder picker closed with this folder, if any.
     FolderPicked(Option<PathBuf>),
-    /// The user pressed one of their dictation keys.
-    Keys(Pressed),
+    /// The user pressed one of their dictation keys, and when: said by whoever watches them, so that how
+    /// long they were held is never how long the app took to hear of it.
+    Keys(Pressed, Instant),
     /// What came of putting a text where the user types.
     Pasted(Result<Pasted, String>),
 }
@@ -240,7 +241,8 @@ impl Voice {
 
     fn elsewhere(&mut self) -> &Elsewhere {
         let tell = self.teller();
-        self.elsewhere.get_or_insert_with(|| Elsewhere::new(move |pressed| tell(SpeechEvent::Keys(pressed))))
+        let heard = move |pressed| tell(SpeechEvent::Keys(pressed, Instant::now()));
+        self.elsewhere.get_or_insert_with(|| Elsewhere::new(heard))
     }
 
     /// Shows `picture` over every program, or takes it away.
@@ -250,7 +252,7 @@ impl Voice {
         }
     }
 
-    /// Esc is taken from the other programs while the user dictates in one: it stops that.
+    /// Esc is taken from the other programs while a dictation into one of them goes on: it forgets that.
     pub fn take_escape(&self, on: bool) {
         if let Some(elsewhere) = &self.elsewhere {
             elsewhere.take_escape(on);

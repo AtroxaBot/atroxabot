@@ -501,7 +501,8 @@ impl Hook {
     }
 
     /// Windows takes out a hook that once took too long, and says nothing: one that hears nothing while
-    /// there is input is put in again.
+    /// there is input is put in again. Also while keys count as down: one whose way up the hook no longer
+    /// heard would otherwise keep it out for good, and with it every key of the user's.
     fn look_after(&mut self) {
         if self.0.is_null() {
             return;
@@ -512,7 +513,7 @@ impl Hook {
         let deaf = hooked(|hooked| {
             let silent = now.wrapping_sub(hooked.heard) > DEAF;
             let input = last.time.wrapping_sub(hooked.heard).cast_signed() > 0;
-            let deaf = known && silent && input && !hooked.watcher.is_busy();
+            let deaf = known && silent && input;
             if deaf {
                 hooked.heard = now;
             }

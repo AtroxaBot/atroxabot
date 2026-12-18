@@ -61,13 +61,13 @@ cargo fmt --all --check
   (`authenticate` with `oauth-personal`): a session does when it is told it needs one, and the
   settings' check does only for an added account, never where it could open a browser the user did not
   ask for. Signing in is `agy acp --login`, started in a terminal the user sees, and installing is
-  Google's own installer (`ANTIGRAVITY_INSTALL`), the same way; no update is offered, since Google documents
-  no command for one. The app gives an extra account a folder
+  Google's own installer (`ANTIGRAVITY_INSTALL`), and updating its own `agy update`, the same way. The app
+  gives an extra account a folder
   of its own (`--gemini-dir`, with `SSH_CONNECTION` so that Antigravity keeps the sign-in there); in an
   account's folder it only puts copies of the user's global `AGENTS.md` and `GEMINI.md`, with a note of
   which files are its copies (`share_rules`, `.atroxabot-rules.json`), and removes the empty conversation its own check left (`forget_conversation`). It unpacks itself at
   every start: never start it only to ask what an account offers when that is kept already
-  (`antigravity_info`, `antigravity.json`).
+  (`antigravity_info`, `antigravity.json`): only the user's refresh, or their update of it, asks anew.
 - **Grok Build accounts, by xAI's terms**, which are not settled: `docs/ACCOUNTS.md`'s "What xAI's terms allow" is
   the reference, with the pages it was read from; read them again before changing how the binary is
   started, how it signs in, or what a session does by itself. Run the user's installed Grok binary as
@@ -131,7 +131,10 @@ cargo fmt --all --check
   hands-on account, and never in the way of the words). **A person sends every message**: what is dictated
   lands in the message box or where the user types, and nothing sends it. Of what the user presses in other
   programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and what a platform
-  cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). The bar over other programs is drawn by the
+  cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
+  microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
+  can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
+  dropped without a word. The bar over other programs is drawn by the
   app's own painter (`pill.rs`, `Renderer::draw_aside`), never by a second renderer.
 - **Updates only when asked** (`core/src/update.rs`, whose module comment is the rule book). The app never
   looks for a release by itself: not at start, not on a timer, not in the background. Looking, downloading

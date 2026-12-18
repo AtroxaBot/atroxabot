@@ -1289,7 +1289,8 @@ fn snapshots() {
             });
             write_png(&dir.join(format!("{name}-{}.png", scheme.key())), pixel_size(), &pixels);
         }
-        // The pill over other programs: listening with words, without, working, and what became of it.
+        // The pill over other programs: listening with words, without, working, words that take their time,
+        // and what became of it.
         let floating = [
             Pill { levels: (0..40u8).map(|at| (f32::from(at) * 0.7).sin().abs() * 0.8).collect(), ..Pill::default() },
             Pill {
@@ -1299,6 +1300,12 @@ fn snapshots() {
                 ..Pill::default()
             },
             Pill { mode: Mode::Working, on_its_way: 0.4, hint: "Tidying".into(), ..Pill::default() },
+            Pill {
+                mode: Mode::Working,
+                on_its_way: 0.7,
+                hint: "Getting the model ready, Esc to cancel".into(),
+                ..Pill::default()
+            },
             Pill { mode: Mode::Done, hint: "Copied: press Ctrl+V.".into(), ..Pill::default() },
             Pill {
                 mode: Mode::Problem,

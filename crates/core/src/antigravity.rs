@@ -90,6 +90,16 @@ pub fn antigravity_install() -> TerminalCommand {
     TerminalCommand::shell_line(ANTIGRAVITY_INSTALL.0, ANTIGRAVITY_INSTALL.1)
 }
 
+/// The command that updates Antigravity: its own `agy update`, which the app
+/// only starts, in a terminal the user sees. It also updates itself as it
+/// runs; this is for not waiting for that. `None` when it is not installed.
+#[must_use]
+pub fn antigravity_update() -> Option<TerminalCommand> {
+    let program = sdk::find_cli()?;
+    let args = sdk::update_args().iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    Some(TerminalCommand { program, args, env: Vec::new() })
+}
+
 /// The command that signs the user in to the Antigravity account
 /// `connection`: Antigravity's own `agy acp --login`, which shows Google's
 /// sign-in. The app only starts it, in a terminal the user sees. `None` when
@@ -383,5 +393,14 @@ mod tests {
             assert_eq!(installer.args[1], "curl -fsSL https://antigravity.google/cli/install.sh | bash");
         }
         assert_eq!(PRODUCT.known, "antigravity.json");
+    }
+
+    #[test]
+    fn the_update_is_antigravitys_own_and_for_every_account() {
+        // Not installed here: nothing to update, and nothing is fetched in its place.
+        let Some(update) = antigravity_update() else { return };
+        assert_eq!(Some(update.program), sdk::find_cli(), "the binary the user installed, as published");
+        assert_eq!(update.args, ["update"]);
+        assert!(update.env.is_empty(), "one binary for every account: no account's folder goes with it");
     }
 }

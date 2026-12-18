@@ -71,10 +71,10 @@ impl Cli {
         }
     }
 
-    /// Whether it has a command that updates it (Grok Build's is `grok
-    /// update`). Google documents none for Antigravity, so the app offers none.
-    fn updates(self) -> bool {
-        !matches!(self, Self::Antigravity)
+    /// Whether it also updates itself as it runs, as its maker says of it:
+    /// its row then says what *Update* is for.
+    fn updates_itself(self) -> bool {
+        matches!(self, Self::Claude | Self::Antigravity)
     }
 }
 
@@ -237,7 +237,7 @@ impl Shell {
         let (title, detail) = match &tool {
             Tool::Installed(version) => {
                 let title = if version.is_empty() { name.to_owned() } else { format!("{name} {version}") };
-                let updates = if cli == Cli::Claude { "Updates itself; Update does it now." } else { "" };
+                let updates = if cli.updates_itself() { "Updates itself; Update does it now." } else { "" };
                 (title, format!("{whose}{updates}").trim_end().to_owned())
             }
             Tool::Missing if installing => (
@@ -251,12 +251,12 @@ impl Shell {
             Tool::Unknown => (format!("Looking for {name}…"), String::new()),
         };
         let offer = match tool {
-            Tool::Installed(_) if cli.updates() => Some(("Update", ButtonStyle::Secondary, Action::UpdateTool(cli))),
+            Tool::Installed(_) => Some(("Update", ButtonStyle::Secondary, Action::UpdateTool(cli))),
             Tool::Missing => {
                 let style = if loud && !installing { ButtonStyle::Primary } else { ButtonStyle::Secondary };
                 Some(("Install", style, Action::Install(cli)))
             }
-            _ => None,
+            Tool::Unknown => None,
         };
         row(p, rect, (icon::TERMINAL, None), &title, &detail, if offer.is_some() { 108.0 } else { 0.0 });
         self.picture_of(p, &family.to_lowercase(), Rect::new(rect.x + 12.0, rect.y + 12.0, 34.0, 34.0));

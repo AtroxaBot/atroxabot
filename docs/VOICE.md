@@ -20,6 +20,17 @@ on it next: how it is put together, what was decided, and what is left.
 - **Off until asked.** No model in the installer, nothing at start: no thread, no process, no hook before
   a model is chosen. Keys in other programs are watched only once a model is chosen, for the keys the Voice page
   shows: Ctrl+Space until the user chooses others, and not at all once they chose none.
+- **A dictation can always be left, and no press is lost** (`shell/speech.rs`, whose module comment has
+  the rules). Esc is the app's from the keys going down until the words are there, also while they are
+  written or the model is loaded (`Shell::dictating_elsewhere`, followed before every wait of the event
+  loop by `App::follow_speech`, so it never depends on which event came last). Keys pressed while words
+  are written wait for those (`Next`). A tap is told from a hold by the times whoever watches the keys
+  stamped on them (`SpeechEvent::Keys`), never by when the drawing thread got to them.
+- **The app's own window hears its keys too** (`Shell::own_speech_key`), and they speak to the message
+  box. Keys taken from every program never reach the window, so a press is heard once; should both hear
+  one, it counts once (`SAME`). On Wayland it is the only way the keys work at all, and on Windows what is
+  left when the hook hears nothing. That hook is put in again when it was silent while there was input,
+  also while keys count as down (`Hook::look_after`): Windows takes out a hook that was slow once.
 - **A process of its own for the engine.** A model that crashes, or a graphics driver that does, ends that
   process and never the app; putting the model away frees everything by ending it.
 - **The wait is this computer's** (`core/src/speech/pace.rs`). The engine says how quick it is here:
