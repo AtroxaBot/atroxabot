@@ -7,7 +7,14 @@
 //! * **The user sends, nobody else.** What was said lands in the message box. It goes off only when they press
 //!   Enter or the arrow, also while it is still being written down.
 //! * **Hold, or tap.** Keys (or the button) held down listen until they are let go of; tapped, until they are
-//!   pressed again. Esc forgets it.
+//!   pressed again. Which it was is told by when the keys went down and up, never by when the app heard of it.
+//! * **There is always a way out.** Esc forgets a dictation at any moment until its words are there, also
+//!   while they are still being written or the model is still being loaded, and wherever it is pressed.
+//! * **No press is lost.** Keys pressed while the last words are still being written begin the next
+//!   dictation as soon as those are there.
+//! * **In this app the keys always work.** With the app in front its own window hears them too
+//!   ([`Shell::own_speech_key`]): where the system lets no program watch the keys of another, and where
+//!   whoever watches them stopped hearing. A press both heard is one press.
 //! * **Nothing said is lost.** Words that cannot be put where they should go are on the clipboard, and what
 //!   was said last can be had again.
 //! * **Words go where they were meant to.** Looking at another session ends the dictation, and its words go
@@ -30,11 +37,15 @@ use crate::speech::{Fetched, Found, Speak, SpeechEvent};
 use crate::theme;
 use crate::tip::Tip;
 use crate::ui::{Ui, icon, icon_button, id};
+use winit::keyboard::{KeyCode, ModifiersState};
 
 /// Keys held for less than this were tapped.
 const TAP: Duration = Duration::from_millis(350);
 /// Pressed again this soon after a tap, they were tapped twice: that too means to go on listening.
 const TWICE: Duration = Duration::from_millis(400);
+/// Told of this soon after one another by whoever watches the keys in every program and by the app's own
+/// window, the keys went down once: both heard the same press.
+const SAME: Duration = Duration::from_millis(150);
 /// How long a bar of the sound lasts.
 const BAR: Duration = Duration::from_millis(66);
 /// How many of them are kept: more than the message box is wide.
@@ -44,6 +55,8 @@ const BAR_W: f32 = 2.5;
 const BAR_STEP: f32 = 5.0;
 /// How long the pill says what became of a dictation that did not simply land where the user types.
 const TOLD: Duration = Duration::from_millis(3_800);
+/// Words that take longer than this to be there: the pill says what forgets them.
+const WAITS: Duration = Duration::from_secs(2);
 
 /// Where what is said goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +126,8 @@ struct Dictating {
     pressed: Instant,
     locked_at: Instant,
     since: Instant,
+    /// Since when the user is done, and their words are waited for.
+    done: Option<Instant>,
     levels: Levels,
     /// Nothing at all comes from the microphone.
     silent: bool,
@@ -123,6 +138,23 @@ struct Dictating {
     send: bool,
     /// The mouse began it, on the microphone, and has not let go since.
     by_mouse: bool,
+}
+
+/// Who told that the user's keys went down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Teller {
+    /// Whoever watches them in every program ([`crate::elsewhere`]).
+    Watcher,
+    /// The app's own window, which has the keyboard.
+    Window,
+}
+
+/// Keys that went down while the last words were still being written: what they begin waits for those.
+struct Next {
+    to: To,
+    /// When they went down, and when up again, if they did.
+    pressed: Instant,
+    let_go: Option<Instant>,
 }
 
 /// What the engine does, as far as it was heard of.
@@ -166,6 +198,8 @@ impl Fetching {
 #[derive(Default)]
 pub(super) struct SpeechView {
     now: Option<Dictating>,
+    /// What begins once the words of that one are there.
+    next: Option<Next>,
     take: u64,
     /// What to say of a dictation elsewhere that is over: a problem or not, the words, and since when.
     told: Option<(bool, String, Instant)>,
@@ -194,6 +228,13 @@ pub(super) struct SpeechView {
     pub trouble: Option<String>,
     /// The app was told that the user chooses their keys.
     choosing: bool,
+    /// Who told last that the user's keys went down, and when.
+    keys: Option<(Teller, Instant)>,
+    /// The keys that dictate went down in the app's own window, which waits for their way up.
+    held: bool,
+    /// A model is there to speak to, for a test: none is looked for on disk.
+    #[cfg(test)]
+    able: bool,
 }
 
 impl SpeechView {
@@ -223,6 +264,10 @@ pub(super) struct Live {
 impl Shell {
     /// Whether there is a model to speak to.
     pub(super) fn can_speak(&self) -> bool {
+        #[cfg(test)]
+        if self.speech.able {
+            return true;
+        }
         self.config.speech.model_in_use().is_some()
     }
 
@@ -231,9 +276,21 @@ impl Shell {
         self.speech.now.as_ref().is_some_and(|now| now.to != To::Elsewhere)
     }
 
-    /// Whether the user dictates in another program right now: Esc is then this app's.
-    pub fn speaking_elsewhere(&self) -> bool {
-        self.speech.now.as_ref().is_some_and(|now| now.to == To::Elsewhere && now.phase == Phase::Listening)
+    /// Whether a dictation into another program goes on, from the keys going down until its words are
+    /// there: Esc is this app's for that long, also while the words are written or the model is loaded, so
+    /// that there is always a way out of it.
+    pub fn dictating_elsewhere(&self) -> bool {
+        self.speech.now.as_ref().is_some_and(|now| now.to == To::Elsewhere)
+    }
+
+    /// Esc was pressed in the app's own window: a dictation into another program is forgotten, as it is
+    /// when Esc is pressed there. Returns whether there was one, and the key was this.
+    pub(super) fn escape_forgets(&mut self, actions: &mut Vec<Action>) -> bool {
+        let forgets = self.dictating_elsewhere();
+        if forgets {
+            self.unsay(actions);
+        }
+        forgets
     }
 
     /// Opens the settings where a model is chosen.
@@ -274,8 +331,8 @@ impl Shell {
         }
     }
 
-    /// Starts to listen, for the message box or elsewhere.
-    fn speak(&mut self, to: To, actions: &mut Vec<Action>) {
+    /// Starts to listen, for the message box or elsewhere; `pressed` is when the keys or the button went down.
+    fn speak(&mut self, to: To, pressed: Instant, actions: &mut Vec<Action>) {
         if self.call.is_some() {
             return;
         }
@@ -296,9 +353,10 @@ impl Shell {
             to,
             phase: Phase::Listening,
             locked: false,
-            pressed: now,
-            locked_at: now,
+            pressed,
+            locked_at: pressed,
             since: now,
+            done: None,
             levels: Levels::new(),
             silent: false,
             sure: String::new(),
@@ -328,7 +386,7 @@ impl Shell {
         if now.phase != Phase::Listening {
             return;
         }
-        now.phase = Phase::Writing;
+        (now.phase, now.done) = (Phase::Writing, Some(Instant::now()));
         let elsewhere = now.to == To::Elsewhere;
         actions.push(Action::Speech(Speak::Stop));
         if elsewhere {
@@ -336,9 +394,10 @@ impl Shell {
         }
     }
 
-    /// Forgets what is being said. What was already written down and only waits to be tidied is kept as it
-    /// was heard: that is done at once.
+    /// Forgets what is being said, and what was to begin after it. What was already written down and only
+    /// waits to be tidied is kept as it was heard: that is done at once.
     pub(super) fn unsay(&mut self, actions: &mut Vec<Action>) {
+        self.speech.next = None;
         let Some(now) = &mut self.speech.now else { return };
         if let Phase::Tidying(heard) = &mut now.phase {
             let heard = std::mem::take(heard);
@@ -360,46 +419,78 @@ impl Shell {
         }
     }
 
-    /// The keys or the button went down: they start, or end what a tap started.
-    fn press_to_speak(&mut self, to: To, actions: &mut Vec<Action>) {
+    /// The keys or the button went down at `at`: they start, or end what a tap started.
+    fn press_to_speak(&mut self, to: To, at: Instant, actions: &mut Vec<Action>) {
         match &self.speech.now {
             Some(now) if now.phase == Phase::Listening => {
-                if now.locked && now.locked_at.elapsed() > TWICE {
+                if now.locked && at.saturating_duration_since(now.locked_at) > TWICE {
                     self.spoken_out(false, actions);
                 }
             }
-            // The last words are still being written down: they go where they should before the next.
-            Some(_) => {}
-            None => self.speak(to, actions),
+            // The last words are still being written down: they go where they should first, and what these
+            // keys begin waits for that rather than being lost.
+            Some(_) => self.speech.next = Some(Next { to, pressed: at, let_go: None }),
+            None => self.speak(to, at, actions),
         }
     }
 
-    /// And up again: held, that was it; tapped, it goes on by itself.
-    fn let_go_to_speak(&mut self, hands_free: bool, actions: &mut Vec<Action>) {
+    /// And up again at `at`: held, that was it; tapped, it goes on by itself.
+    fn let_go_to_speak(&mut self, hands_free: bool, at: Instant, actions: &mut Vec<Action>) {
+        // Of keys that wait for the last words, this is all there is to know until those are there.
+        if let Some(next) = self.speech.next.as_mut().filter(|next| next.let_go.is_none()) {
+            next.let_go = Some(at);
+            return;
+        }
         let Some(now) = self.speech.now.as_mut().filter(|now| now.phase == Phase::Listening && !now.locked) else {
             return;
         };
-        if now.pressed.elapsed() >= TAP {
+        if at.saturating_duration_since(now.pressed) >= TAP {
             self.spoken_out(false, actions);
         } else if hands_free {
-            (now.locked, now.locked_at) = (true, Instant::now());
+            (now.locked, now.locked_at) = (true, at);
         } else {
             self.unsay(actions);
         }
     }
 
-    /// One of the user's dictation keys was pressed, in whatever program they are; `focused` when it is this
-    /// one.
-    fn speech_key(&mut self, pressed: Pressed, focused: bool, actions: &mut Vec<Action>) {
+    /// The last words are there: what was pressed while they were written begins. Keys that are still down
+    /// are listened to until they are let go of, and a tap goes on by itself. Keys held and let go of
+    /// meanwhile were heard by nobody, which the pill says.
+    fn speak_next(&mut self, actions: &mut Vec<Action>) {
+        let Some(Next { to, pressed, let_go }) = self.speech.next.take() else { return };
+        let tapped = let_go.map(|up| up.saturating_duration_since(pressed) < TAP);
+        match tapped {
+            None => self.speak(to, pressed, actions),
+            Some(true) if self.config.speech.hands_free => {
+                self.speak(to, pressed, actions);
+                if let Some(now) = &mut self.speech.now {
+                    (now.locked, now.locked_at) = (true, Instant::now());
+                }
+            }
+            Some(true) => {}
+            Some(false) => {
+                if to == To::Elsewhere {
+                    let why = "Not heard: the words before it were still being written.";
+                    self.speech.told = Some((true, why.to_owned(), Instant::now()));
+                }
+            }
+        }
+    }
+
+    /// One of the user's dictation keys was pressed at `at`, in whatever program they are; `focused` when it
+    /// is this one. With this app in front and the message box what the user works in, the keys are the
+    /// microphone of that box: no pill, no sound, and the words stand at the caret. Anywhere else, in this
+    /// app too (the settings, a name being changed), the words go where the user types.
+    fn speech_key(&mut self, pressed: Pressed, at: Instant, focused: bool, actions: &mut Vec<Action>) {
         match pressed {
             Pressed::Down => {
                 let to = match (focused && self.in_the_box(), self.draft_owner()) {
                     (true, Some(owner)) => To::Box(owner),
                     _ => To::Elsewhere,
                 };
-                self.press_to_speak(to, actions);
+                self.press_to_speak(to, at, actions);
             }
-            Pressed::Up => self.let_go_to_speak(self.config.speech.hands_free, actions),
+            Pressed::Up => self.let_go_to_speak(self.config.speech.hands_free, at, actions),
             Pressed::Aborted | Pressed::Escape => self.unsay(actions),
             // A command has no key to hold: what it begins goes on until it is told to end.
             Pressed::Toggle | Pressed::Begin | Pressed::End => {
@@ -407,9 +498,9 @@ impl Shell {
                 if listening && pressed != Pressed::Begin {
                     self.spoken_out(false, actions);
                 } else if self.speech.now.is_none() && pressed != Pressed::End {
-                    self.speak(To::Elsewhere, actions);
+                    self.speak(To::Elsewhere, at, actions);
                     if let Some(now) = &mut self.speech.now {
-                        (now.locked, now.locked_at) = (true, Instant::now());
+                        (now.locked, now.locked_at) = (true, at);
                     }
                 }
             }
@@ -427,6 +518,73 @@ impl Shell {
             }
             Pressed::Choosing(chord) => self.choosing_keys(chord),
             Pressed::Chosen(chord) => self.keys_chosen(chord, actions),
+        }
+    }
+
+    /// Whether keys that went down at `at`, as `by` tells, were told of already by the other: both heard the
+    /// same press, which is one. Otherwise `by` is who told of them.
+    fn told_already(&mut self, by: Teller, at: Instant) -> bool {
+        let told = |(other, when): (Teller, Instant)| other != by && at.saturating_duration_since(when) < SAME;
+        let twice = self.speech.keys.is_some_and(told);
+        if !twice {
+            self.speech.keys = Some((by, at));
+        }
+        twice
+    }
+
+    /// Whoever watches the keys in every program tells what the user did with theirs.
+    fn watched_key(&mut self, pressed: Pressed, at: Instant, focused: bool, actions: &mut Vec<Action>) {
+        if matches!(pressed, Pressed::Down | Pressed::Again) && self.told_already(Teller::Watcher, at) {
+            // The app's own window began it: who watches them everywhere says when they are let go of.
+            self.speech.held = false;
+            return;
+        }
+        self.speech_key(pressed, at, focused, actions);
+    }
+
+    /// A key of the app's own window went `down` or up at `at`, with `mods` down. With the app in front its
+    /// keys work by themselves: where the system lets no program watch the keys of another, and where
+    /// whoever watches them stopped hearing. Keys taken from every program never arrive here, so a press is
+    /// heard once; should both hear one, it is one ([`SAME`]). Only once the user chose a model, as
+    /// everywhere. Returns whether the key was one of the user's keys, and so nothing else's.
+    pub(super) fn own_speech_key(
+        &mut self,
+        (key, down, repeat): (KeyCode, bool, bool),
+        mods: ModifiersState,
+        at: Instant,
+        actions: &mut Vec<Action>,
+    ) -> bool {
+        if self.speech.choosing || !self.can_speak() {
+            return false;
+        }
+        let settings = &self.config.speech;
+        let (dictate, again) = (Chord::parse(&settings.shortcut), Chord::parse(&settings.again));
+        if !down {
+            // Letting go of any of them is letting go: of a modifier too, whose way up is everybody's.
+            let ends = self.speech.held && dictate.is_none_or(|chord| chord.lets_go(key));
+            if ends {
+                self.speech.held = false;
+                self.speech_key(Pressed::Up, at, true, actions);
+            }
+            return ends && dictate.is_some_and(|chord| chord.key == Some(key));
+        }
+        let pressed = match Chord::pressed(key, mods) {
+            Some(chord) if Some(chord) == dictate => Pressed::Down,
+            Some(chord) if Some(chord) == again => Pressed::Again,
+            _ => return false,
+        };
+        if !repeat && !self.told_already(Teller::Window, at) {
+            self.speech.held = pressed == Pressed::Down;
+            self.speech_key(pressed, at, true, actions);
+        }
+        true
+    }
+
+    /// The window no longer has the keyboard: keys that went down in it are let go of, for their way up is
+    /// not heard here any more.
+    pub fn lost_the_keyboard(&mut self, actions: &mut Vec<Action>) {
+        if std::mem::take(&mut self.speech.held) {
+            self.speech_key(Pressed::Up, Instant::now(), false, actions);
         }
     }
 
@@ -496,10 +654,11 @@ impl Shell {
                     actions.push(Action::Speech(Speak::TakeAlong { from: now, to: folder }));
                 }
             }
-            SpeechEvent::Keys(pressed) => self.speech_key(pressed, focused, actions),
+            SpeechEvent::Keys(pressed, at) => self.watched_key(pressed, at, focused, actions),
             SpeechEvent::Pasted(result) => {
                 self.speech.told = match result {
-                    Ok(Pasted::There) => None,
+                    // A problem that was told meanwhile is another dictation's, and stays.
+                    Ok(Pasted::There) => self.speech.told.take().filter(|(problem, ..)| *problem),
                     Ok(Pasted::Copied(why)) if why.is_empty() => Some((false, "Copied".to_owned(), Instant::now())),
                     Ok(Pasted::Copied(why)) => Some((false, why, Instant::now())),
                     Err(why) => Some((true, why, Instant::now())),
@@ -647,7 +806,7 @@ impl Shell {
             }
             DictationEvent::Ended(why) => {
                 if let Some(now) = now {
-                    now.phase = Phase::Writing;
+                    (now.phase, now.done) = (Phase::Writing, Some(Instant::now()));
                     self.notify(why);
                 }
             }
@@ -666,6 +825,8 @@ impl Shell {
             }
             DictationEvent::Failed(why) => {
                 self.speech.engine = Engine::Failed(why.clone());
+                // Nothing begins after what did not work.
+                self.speech.next = None;
                 let Some(now) = self.speech.now.take() else { return };
                 actions.push(Action::Speech(Speak::Cancel));
                 if now.to == To::Elsewhere {
@@ -677,8 +838,14 @@ impl Shell {
         }
     }
 
-    /// Puts what was said where it goes.
+    /// Puts what was said where it goes, and begins what was pressed while it was written.
     fn deliver(&mut self, text: &str, actions: &mut Vec<Action>) {
+        self.land(text, actions);
+        self.speak_next(actions);
+    }
+
+    /// Puts what was said where it goes.
+    fn land(&mut self, text: &str, actions: &mut Vec<Action>) {
         let Some(now) = self.speech.now.take() else { return };
         if !text.is_empty() {
             text.clone_into(&mut self.speech.last);
@@ -761,10 +928,13 @@ impl Shell {
             let keys = keys.replace('+', " + ");
             Tip::text(if keys.is_empty() { "Speak".to_owned() } else { format!("Speak · {keys}") })
         });
-        if ui.pressed && ui.hovered(rect) {
+        // Words that are still being written are not the mouse's to follow with more: nothing would say when
+        // it let go of them.
+        let free = self.speech.now.as_ref().is_none_or(|now| now.phase == Phase::Listening);
+        if ui.pressed && ui.hovered(rect) && free {
             let to = self.draft_owner().map(To::Box);
             if let Some(to) = to {
-                self.press_to_speak(to, actions);
+                self.press_to_speak(to, Instant::now(), actions);
             }
             if let Some(now) = &mut self.speech.now {
                 now.by_mouse = true;
@@ -788,7 +958,7 @@ impl Shell {
         // The button it was pressed on is gone from under the mouse: it is let go of here, and that click is
         // nothing else's.
         if now.by_mouse && !ui.down {
-            self.let_go_to_speak(true, actions);
+            self.let_go_to_speak(true, Instant::now(), actions);
             ui.released = false;
         }
         let Some(now) = &mut self.speech.now else { return };
@@ -853,14 +1023,20 @@ impl Shell {
     pub fn pill(&self) -> Option<Pill> {
         if let Some(now) = self.speech.now.as_ref().filter(|now| now.to == To::Elsewhere) {
             let listening = now.phase == Phase::Listening;
+            // Words that take their time: what goes on, and that Esc is the way out of it.
+            let waited = now.done.is_some_and(|done| done.elapsed() >= WAITS);
+            let waits = |what: &str, out: &str| if waited { format!("{what}, {out}") } else { what.to_owned() };
             let hint = match &now.phase {
                 Phase::Listening if now.silent => "Nothing comes from your microphone. Is it muted?".to_owned(),
                 Phase::Listening if now.locked && now.since.elapsed() < Duration::from_secs(6) => {
                     format!("{} to finish, Esc to cancel", self.config.speech.shortcut.replace('+', " + "))
                 }
-                Phase::Writing if self.speech.engine == Engine::Loading => "Getting the model ready".to_owned(),
-                Phase::Tidying(_) => "Tidying".to_owned(),
-                _ => String::new(),
+                Phase::Listening => String::new(),
+                Phase::Writing if self.speech.engine == Engine::Loading => {
+                    waits("Getting the model ready", "Esc to cancel")
+                }
+                Phase::Writing => waits("Writing", "Esc to cancel"),
+                Phase::Tidying(_) => waits("Tidying", "Esc to keep it as heard"),
             };
             return Some(Pill {
                 mode: if listening { Mode::Listening } else { Mode::Working },
@@ -907,6 +1083,7 @@ impl Shell {
             pressed: began,
             locked_at: began,
             since: began,
+            done: (phase != 0).then(Instant::now),
             levels,
             silent: false,
             sure: sure.to_owned(),
@@ -960,6 +1137,11 @@ mod tests {
 
     use super::*;
 
+    /// The user's keys do `pressed`, now.
+    fn keys(pressed: Pressed) -> SpeechEvent {
+        SpeechEvent::Keys(pressed, Instant::now())
+    }
+
     /// The sounds `shell` asked for since `actions` was last emptied.
     fn cues(actions: &mut Vec<Action>) -> Vec<Cue> {
         let asked = actions.drain(..).filter_map(|action| match action {
@@ -982,15 +1164,15 @@ mod tests {
 
         // The click falls when the microphone is open, not when the keys go down: from then on they are heard.
         shell.speak_for_a_picture(("", ""), 0);
-        assert!(shell.speaking_elsewhere());
+        assert!(shell.dictating_elsewhere());
         assert_eq!(tell(&mut shell, listening()), [Cue::Start]);
         // The keys again: that was it.
-        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Down)), [Cue::Stop]);
-        assert!(!shell.speaking_elsewhere());
+        assert_eq!(tell(&mut shell, keys(Pressed::Down)), [Cue::Stop]);
+        assert_eq!(shell.pill().map(|pill| pill.mode), Some(Mode::Working), "the words are being written");
         // Esc forgets what is being said.
         shell.speak_for_a_picture(("", ""), 0);
         assert_eq!(tell(&mut shell, listening()), [Cue::Start]);
-        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Escape)), [Cue::Cancel]);
+        assert_eq!(tell(&mut shell, keys(Pressed::Escape)), [Cue::Cancel]);
         assert!(shell.speech.now.is_none());
         // A microphone that opens for nobody says nothing.
         assert_eq!(tell(&mut shell, listening()), []);
@@ -999,9 +1181,9 @@ mod tests {
         shell.config.speech.sounds = false;
         shell.speak_for_a_picture(("", ""), 0);
         assert_eq!(tell(&mut shell, listening()), []);
-        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Down)), []);
+        assert_eq!(tell(&mut shell, keys(Pressed::Down)), []);
         shell.speak_for_a_picture(("", ""), 0);
-        assert_eq!(tell(&mut shell, SpeechEvent::Keys(Pressed::Escape)), []);
+        assert_eq!(tell(&mut shell, keys(Pressed::Escape)), []);
     }
 
     #[test]
@@ -1012,8 +1194,254 @@ mod tests {
         shell.speak_for_a_picture(("", ""), 0);
         assert!(shell.speaking_here());
         shell.speech_event(SpeechEvent::Dictation(DictationEvent::Listening), true, &mut actions);
-        shell.speech_event(SpeechEvent::Keys(Pressed::Down), true, &mut actions);
+        shell.speech_event(keys(Pressed::Down), true, &mut actions);
         assert!(actions.iter().any(|action| matches!(action, Action::Speech(Speak::Stop))), "it did end");
         assert_eq!(cues(&mut actions), []);
+    }
+
+    /// A shell with an agent whose message box shows, a speech model to speak to, and a moment to count from.
+    fn speaker() -> (Shell, Instant) {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        shell.start(&mut Vec::new());
+        shell.speech.able = true;
+        (shell, Instant::now())
+    }
+
+    /// The user's keys do `pressed`, `ms` milliseconds after `from`, with this app in front or not. Returns
+    /// what the app is asked to do about speaking.
+    fn key(shell: &mut Shell, pressed: Pressed, (from, ms): (Instant, u64), focused: bool) -> Vec<String> {
+        let mut actions = Vec::new();
+        let event = SpeechEvent::Keys(pressed, from + Duration::from_millis(ms));
+        shell.speech_event(event, focused, &mut actions);
+        asked(&actions)
+    }
+
+    /// The engine has written down `text`.
+    fn said(shell: &mut Shell, text: &str) -> Vec<String> {
+        let mut actions = Vec::new();
+        let event = SpeechEvent::Dictation(DictationEvent::Said(text.to_owned()));
+        shell.speech_event(event, false, &mut actions);
+        asked(&actions)
+    }
+
+    /// What `actions` ask of speaking, by name: starting, stopping, forgetting and pasting.
+    fn asked(actions: &[Action]) -> Vec<String> {
+        let name = |action: &Action| match action {
+            Action::Speech(Speak::Start { .. }) => Some("start".to_owned()),
+            Action::Speech(Speak::Stop) => Some("stop".to_owned()),
+            Action::Speech(Speak::Cancel) => Some("cancel".to_owned()),
+            Action::Speech(Speak::Paste { text, .. }) => Some(format!("paste {text}")),
+            _ => None,
+        };
+        actions.iter().filter_map(name).collect()
+    }
+
+    #[test]
+    fn with_the_app_in_front_the_keys_are_the_microphone_of_the_message_box() {
+        let (mut shell, t) = speaker();
+        // Held: the box listens, with no pill and no sound, until they are let go of.
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 0), true), ["start"]);
+        assert!(shell.speaking_here() && !shell.dictating_elsewhere() && shell.pill().is_none());
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 900), true), ["stop"]);
+        assert_eq!(said(&mut shell, "Rename the parser"), [] as [&str; 0], "nothing is pasted, and nothing sent");
+        assert_eq!(shell.composer.editor.text(), "Rename the parser");
+        assert!(shell.speech.now.is_none());
+        // Tapped: it goes on by itself, and the keys again end it.
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 2_000), true), ["start"]);
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 2_100), true), [] as [&str; 0]);
+        assert!(shell.speaking_here(), "it listens on");
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 5_000), true), ["stop"]);
+        said(&mut shell, "");
+
+        // In another program, or with something else of this app open, the words go where the user types.
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 6_000), false), ["start"]);
+        assert!(shell.dictating_elsewhere() && !shell.speaking_here() && shell.pill().is_some());
+        key(&mut shell, Pressed::Escape, (t, 6_500), false);
+        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Voice))));
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 7_000), true), ["start"]);
+        assert!(shell.dictating_elsewhere(), "the settings are open: there is no message box to speak to");
+    }
+
+    #[test]
+    fn a_tap_is_told_from_a_hold_by_when_the_keys_went_down_and_up() {
+        // The app hears of both a moment later, as when it was busy drawing: that changes nothing.
+        let (mut shell, t) = speaker();
+        key(&mut shell, Pressed::Down, (t, 0), false);
+        std::thread::sleep(TAP + Duration::from_millis(60));
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 120), false), [] as [&str; 0], "a tap: it listens on");
+        let now = shell.speech.now.as_ref().expect("it listens");
+        assert!(now.locked && now.phase == Phase::Listening);
+        // And keys held for longer than a tap were held, however soon the app heard of it.
+        let (mut shell, t) = speaker();
+        key(&mut shell, Pressed::Down, (t, 0), false);
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 600), false), ["stop"]);
+    }
+
+    #[test]
+    fn esc_forgets_a_dictation_at_any_moment_until_its_words_are_there() {
+        let (mut shell, t) = speaker();
+        // The keys were let go of, and the words are waited for: the model may still be loading.
+        key(&mut shell, Pressed::Down, (t, 0), false);
+        key(&mut shell, Pressed::Up, (t, 500), false);
+        shell.speech_event(SpeechEvent::Dictation(DictationEvent::Loading), false, &mut Vec::new());
+        assert!(shell.dictating_elsewhere(), "Esc is still the app's: that is the way out");
+        let pill = shell.pill().expect("it shows");
+        assert_eq!((pill.mode, pill.hint.as_str()), (Mode::Working, "Getting the model ready"));
+        // After a while it says how to give up on them.
+        let earlier = Instant::now().checked_sub(WAITS).expect("the computer runs for longer than that");
+        shell.speech.now.as_mut().expect("it waits").done = Some(earlier);
+        assert_eq!(shell.pill().expect("it shows").hint, "Getting the model ready, Esc to cancel");
+        assert_eq!(key(&mut shell, Pressed::Escape, (t, 4_000), false), ["cancel"]);
+        assert!(shell.speech.now.is_none() && !shell.dictating_elsewhere() && shell.pill().is_none());
+        // Words that come after all are nobody's.
+        assert_eq!(said(&mut shell, "too late"), [] as [&str; 0]);
+
+        // Esc in the app's own window does the same, where no key of another program is watched.
+        key(&mut shell, Pressed::Down, (t, 5_000), false);
+        key(&mut shell, Pressed::Up, (t, 5_600), false);
+        let mut actions = Vec::new();
+        assert!(shell.escape_forgets(&mut actions));
+        assert_eq!(asked(&actions), ["cancel"]);
+        assert!(shell.speech.now.is_none());
+        assert!(!shell.escape_forgets(&mut actions), "with nothing dictated elsewhere, Esc is whatever else it is");
+        // What is said to the message box is the box's to forget, with its own Esc.
+        key(&mut shell, Pressed::Down, (t, 7_000), true);
+        assert!(!shell.escape_forgets(&mut actions) && shell.speaking_here());
+    }
+
+    #[test]
+    fn keys_pressed_while_the_last_words_are_written_begin_when_those_are_there() {
+        // Still held when the words are there: they are listened to until they are let go of.
+        let (mut shell, t) = speaker();
+        key(&mut shell, Pressed::Down, (t, 0), false);
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 800), false), ["stop"]);
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 900), false), [] as [&str; 0], "the first is not disturbed");
+        assert_eq!(said(&mut shell, "one"), ["paste one", "start"]);
+        assert!(shell.speech.now.as_ref().is_some_and(|now| now.phase == Phase::Listening && !now.locked));
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 2_400), false), ["stop"]);
+        assert_eq!(said(&mut shell, "two"), ["paste two"]);
+        assert!(shell.speech.now.is_none() && shell.speech.next.is_none());
+
+        // Tapped meanwhile: it begins, and goes on by itself.
+        key(&mut shell, Pressed::Down, (t, 3_000), false);
+        key(&mut shell, Pressed::Up, (t, 3_800), false);
+        key(&mut shell, Pressed::Down, (t, 3_900), false);
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 4_000), false), [] as [&str; 0]);
+        assert_eq!(said(&mut shell, ""), ["start"]);
+        assert!(shell.speech.now.as_ref().is_some_and(|now| now.locked));
+        key(&mut shell, Pressed::Escape, (t, 5_000), false);
+
+        // Held and let go of meanwhile: nobody heard it, and the pill says so rather than nothing.
+        key(&mut shell, Pressed::Down, (t, 6_000), false);
+        key(&mut shell, Pressed::Up, (t, 6_800), false);
+        key(&mut shell, Pressed::Down, (t, 6_900), false);
+        key(&mut shell, Pressed::Up, (t, 7_900), false);
+        assert_eq!(said(&mut shell, "three"), ["paste three"]);
+        let pill = shell.pill().expect("it says so");
+        assert_eq!((pill.mode, pill.hint.contains("Not heard")), (Mode::Problem, true));
+        // That the first words were typed where they belong does not take that away.
+        shell.speech_event(SpeechEvent::Pasted(Ok(Pasted::There)), false, &mut Vec::new());
+        assert!(shell.pill().is_some());
+
+        // Esc forgets what waits along with what is written.
+        key(&mut shell, Pressed::Down, (t, 9_000), false);
+        key(&mut shell, Pressed::Up, (t, 9_800), false);
+        key(&mut shell, Pressed::Down, (t, 9_900), false);
+        assert_eq!(key(&mut shell, Pressed::Escape, (t, 10_000), false), ["cancel"]);
+        assert_eq!(said(&mut shell, "four"), [] as [&str; 0]);
+        assert!(shell.speech.now.is_none() && shell.speech.next.is_none());
+    }
+
+    /// A key of the app's own window goes `down` or up, `ms` milliseconds after `from`, with Ctrl down or
+    /// not once it did. Returns whether the key was taken, and what the app is asked to do about speaking.
+    fn own(
+        shell: &mut Shell,
+        (key, down): (KeyCode, bool),
+        ctrl: bool,
+        (from, ms): (Instant, u64),
+    ) -> (bool, Vec<String>) {
+        let mut actions = Vec::new();
+        let mods = if ctrl { ModifiersState::CONTROL } else { ModifiersState::empty() };
+        let at = from + Duration::from_millis(ms);
+        let taken = shell.own_speech_key((key, down, false), mods, at, &mut actions);
+        (taken, asked(&actions))
+    }
+
+    #[test]
+    fn the_apps_own_window_hears_its_keys_where_nobody_watches_them() {
+        const NOTHING: Vec<String> = Vec::new();
+        let (space, ctrl) = (KeyCode::Space, KeyCode::ControlLeft);
+        let (mut shell, t) = speaker();
+        assert_eq!(shell.config.speech.shortcut, "Ctrl+Space");
+
+        // Held in the window: the message box listens until one of them is let go of, here the modifier.
+        assert_eq!(own(&mut shell, (ctrl, true), true, (t, 0)), (false, NOTHING), "Ctrl alone is everybody's");
+        assert_eq!(own(&mut shell, (space, true), true, (t, 10)), (true, vec!["start".to_owned()]));
+        assert!(shell.speaking_here() && shell.pill().is_none());
+        let mut actions = Vec::new();
+        let repeat = shell.own_speech_key((space, true, true), ModifiersState::CONTROL, t, &mut actions);
+        assert!(repeat && actions.is_empty(), "a key that repeats types no spaces and begins nothing");
+        assert_eq!(own(&mut shell, (ctrl, false), false, (t, 900)), (false, vec!["stop".to_owned()]));
+        assert_eq!(own(&mut shell, (space, false), false, (t, 950)), (false, NOTHING), "they were let go of already");
+        said(&mut shell, "From the window");
+        assert_eq!(shell.composer.editor.text(), "From the window");
+
+        // Tapped: it goes on by itself until they are pressed again.
+        assert_eq!(own(&mut shell, (space, true), true, (t, 2_000)).1, ["start"]);
+        assert_eq!(own(&mut shell, (space, false), true, (t, 2_100)), (true, NOTHING), "the key's way up is theirs");
+        assert!(shell.speech.now.as_ref().is_some_and(|now| now.locked));
+        assert_eq!(own(&mut shell, (space, true), true, (t, 4_000)).1, ["stop"]);
+        own(&mut shell, (space, false), true, (t, 4_100));
+        said(&mut shell, "");
+        assert!(shell.speech.now.is_none());
+
+        // Other keys are not theirs: a space, and Ctrl with another key.
+        assert_eq!(own(&mut shell, (space, true), false, (t, 5_000)), (false, NOTHING));
+        assert_eq!(own(&mut shell, (KeyCode::KeyK, true), true, (t, 5_100)), (false, NOTHING));
+
+        // The window loses the keyboard while they are held: that is letting go of them.
+        own(&mut shell, (space, true), true, (t, 6_000));
+        assert!(shell.speech.held);
+        let mut actions = Vec::new();
+        shell.lost_the_keyboard(&mut actions);
+        assert!(!shell.speech.held && shell.speech.now.as_ref().is_some_and(|now| now.phase == Phase::Listening));
+        own(&mut shell, (space, true), true, (t, 9_000));
+        said(&mut shell, "");
+
+        // Nothing of it before a model was chosen, nor while the user chooses their keys, nor with no keys.
+        shell.speech.choosing = true;
+        assert_eq!(own(&mut shell, (space, true), true, (t, 10_000)), (false, NOTHING));
+        shell.speech.choosing = false;
+        shell.config.speech.shortcut.clear();
+        assert_eq!(own(&mut shell, (space, true), true, (t, 10_100)), (false, NOTHING));
+        shell.config.speech.shortcut = "Ctrl+Space".to_owned();
+        shell.speech.able = false;
+        assert_eq!(own(&mut shell, (space, true), true, (t, 10_200)), (false, NOTHING));
+        assert!(shell.modal.is_none(), "and no settings open by themselves");
+    }
+
+    #[test]
+    fn a_press_that_the_window_and_the_watcher_both_heard_is_one() {
+        let space = KeyCode::Space;
+        // The watcher first: the window's is the same press, and ends nothing a tap began.
+        let (mut shell, t) = speaker();
+        key(&mut shell, Pressed::Down, (t, 0), true);
+        key(&mut shell, Pressed::Up, (t, 100), true);
+        assert!(shell.speech.now.as_ref().is_some_and(|now| now.locked));
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 3_000), true), ["stop"]);
+        assert_eq!(own(&mut shell, (space, true), true, (t, 3_004)), (true, Vec::new()), "taken, and nothing more");
+        assert!(shell.speech.next.is_none() && !shell.speech.held, "nothing waits to begin after it");
+        said(&mut shell, "");
+        assert!(shell.speech.now.is_none());
+
+        // The window first: the watcher says when they are let go of, and the window's way up is nothing.
+        assert_eq!(own(&mut shell, (space, true), true, (t, 5_000)).1, ["start"]);
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 5_003), true), [] as [&str; 0]);
+        assert!(!shell.speech.held);
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 5_900), true), ["stop"]);
+        assert_eq!(own(&mut shell, (space, false), true, (t, 5_903)), (false, Vec::new()));
+        // Pressed again later, it is a press of its own.
+        said(&mut shell, "");
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 8_000), true), ["start"]);
     }
 }

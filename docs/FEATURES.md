@@ -607,12 +607,16 @@ into any program.
 - **In the message box.** Click the microphone and speak: your words show at the caret as they are heard,
   those that may still change fainter. Click the tick when you are done, or hold the microphone down while
   you speak and let go. Enter finishes and sends as soon as it is written; Esc forgets what was said. What
-  you say only ever lands in the message box: sending stays yours.
+  you say only ever lands in the message box: sending stays yours. With AtroxaBot in front, the keys below
+  are this microphone: held or tapped, your words stand at the caret, with no bar and no sound.
 - **In any program.** Once you chose a model, Ctrl+Space dictates wherever you are; choose other keys on
   the Voice page (any chord; on Windows modifier keys alone too), or none. Hold them while
   you speak and let go: the words are typed where your cursor is. A short press keeps listening until you
-  press again (a switch), and Esc forgets it. A small bar at the top of the screen (or the bottom) shows
-  that you are heard and what was heard so far. Other keys of your choosing type what you said last once
+  press again (a switch). Esc forgets it at any moment until the words are there: while you speak, while
+  they are written and while the model is still being loaded. A small bar at the top of the screen (or the
+  bottom) shows that you are heard and what was heard so far, then what it waits for, and after two seconds
+  of waiting that Esc is the way out. Keys pressed while the last words are still being written start the
+  next dictation as soon as those are there. Other keys of your choosing type what you said last once
   more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
   leave them out); with typing off, or where the program in front does not let the app type, they are
   copied and the bar says so. A soft click says when it starts listening (two taps), and one when it stops.
@@ -626,7 +630,8 @@ into any program.
   `~/.atroxabot/speech.json`, and listed on the Voice page to copy again.
 - **Linux.** Under X11 it works as above. A Wayland desktop lets no program watch the keys: bind a key of
   your desktop to `atroxabot --dictate toggle` (or `start`, `stop`, `cancel`) instead; the words are typed
-  with `wtype` where it is installed and copied otherwise.
+  with `wtype` where it is installed and copied otherwise. In AtroxaBot's own window your keys work there
+  too.
 
 ## Voice calls
 
@@ -720,6 +725,6 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | Ctrl + / Ctrl - | Zoom |
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
 | Enter / Esc while you speak to the message box | Finish and send / forget what was said |
-| The keys you chose in Settings, Voice | In any program: hold to dictate there, a short press to keep listening; Esc forgets it |
+| The keys you chose in Settings, Voice | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the message box |
 | M / Esc on a call | Mute / hang up |
 | Ctrl+Q | Quit |

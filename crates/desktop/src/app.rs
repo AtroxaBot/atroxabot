@@ -522,7 +522,7 @@ pub struct App {
     pill: Floating,
     /// When that is drawn next.
     pill_at: Option<Instant>,
-    /// Esc is taken from the other programs: the user dictates into one.
+    /// Esc is taken from the other programs: a dictation into one of them goes on.
     escape_taken: bool,
     scheme: Scheme,
     /// Colours drawn this frame; differs from `scheme` during a cross-fade.
@@ -753,10 +753,13 @@ impl App {
         self.shell.speech_trouble(self.voice.trouble());
     }
 
-    /// What follows whatever happened with speaking: Esc is the app's while the user dictates into another
-    /// program, and the pill shows there.
-    fn after_speech(&mut self) {
-        let taken = self.shell.speaking_elsewhere();
+    /// Has Esc and the pill follow what is dictated: Esc is the app's for as long as a dictation into
+    /// another program goes on, and the pill shows there. Looked at before every wait of the event loop,
+    /// whatever changed it (a key, a click in the window, the engine): one that is over never keeps Esc
+    /// from the other programs, and none is left without its way out. It costs two comparisons while
+    /// nobody speaks.
+    fn follow_speech(&mut self) {
+        let taken = self.shell.dictating_elsewhere();
         if std::mem::replace(&mut self.escape_taken, taken) != taken {
             self.voice.take_escape(taken);
         }
@@ -850,6 +853,9 @@ impl App {
                     self.spawn(|| WorkerEvent::Motion(platform::reduce_motion()));
                     // Whatever a notification said is on screen now.
                     self.end_notice();
+                }
+                if !focused {
+                    self.shell.lost_the_keyboard(&mut actions);
                 }
                 self.ui.focused = focused;
                 // What was seen of it without the keyboard says nothing of now.
@@ -1048,6 +1054,7 @@ impl App {
     /// computer is kept awake while the settings ask for it and an agent works.
     pub fn settle(&mut self) {
         self.awake.set(self.shell.config.keep_awake && self.shell.is_busy());
+        self.follow_speech();
     }
 
     /// The new version to start now that the app closes, if an update was moved in.
@@ -1060,8 +1067,8 @@ impl App {
         let mut actions = Vec::new();
         // The pace a frame is asked for at, for what arrives many times a second.
         let mut pace = None;
-        // Whether it was about speaking, and of that only something the window does not show.
-        let (mut spoken, mut unseen) = (false, false);
+        // Whether it was something about speaking that the window does not show.
+        let mut unseen = false;
         match event {
             WorkerEvent::Tray(TrayEvent::Open) => self.restore(),
             // A click on a notification leads to what it was about.
@@ -1136,7 +1143,7 @@ impl App {
                 if anew {
                     self.follow_voice(true);
                 }
-                (spoken, unseen) = (true, level || (words && !self.shell.speaking_here()));
+                unseen = level || (words && !self.shell.speaking_here());
                 pace = Some(STREAM_FPS);
             }
             WorkerEvent::FolderPicked(folder) => self.shell.folder_picked(folder, &mut actions),
@@ -1218,9 +1225,6 @@ impl App {
             WorkerEvent::Tools(found) => self.shell.tools_found(found, &mut actions),
         }
         self.apply(actions);
-        if spoken {
-            self.after_speech();
-        }
         if unseen {
             return;
         }

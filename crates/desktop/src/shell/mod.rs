@@ -53,7 +53,7 @@ use atroxabot_core::{
 };
 use atroxabot_voice::CallEvent;
 use winit::event::KeyEvent;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
 
 use self::agent_form::AgentForm;
@@ -2342,6 +2342,20 @@ impl Shell {
             if event.state.is_pressed() && !event.repeat {
                 self.toggle_streamer(actions);
             }
+            return;
+        }
+        // The user's dictation keys, where this window is the one that hears them.
+        if let PhysicalKey::Code(code) = event.physical_key
+            && self.own_speech_key((code, event.state.is_pressed(), event.repeat), mods, Instant::now(), actions)
+        {
+            return;
+        }
+        // Esc forgets a dictation into another program here too, whatever is open: where no key of another
+        // program is watched, this window is the only one that hears it.
+        if event.state.is_pressed()
+            && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+            && self.escape_forgets(actions)
+        {
             return;
         }
         self.show_draft();

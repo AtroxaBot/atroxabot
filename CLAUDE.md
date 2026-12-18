@@ -131,7 +131,10 @@ cargo fmt --all --check
   hands-on account, and never in the way of the words). **A person sends every message**: what is dictated
   lands in the message box or where the user types, and nothing sends it. Of what the user presses in other
   programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and what a platform
-  cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). The bar over other programs is drawn by the
+  cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
+  microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
+  can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
+  dropped without a word. The bar over other programs is drawn by the
   app's own painter (`pill.rs`, `Renderer::draw_aside`), never by a second renderer.
 - **Updates only when asked** (`core/src/update.rs`, whose module comment is the rule book). The app never
   looks for a release by itself: not at start, not on a timer, not in the background. Looking, downloading
