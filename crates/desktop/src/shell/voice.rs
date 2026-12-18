@@ -432,7 +432,7 @@ impl Settings {
         }
         y += 66.0;
         let processor = "Slower. For when the graphics card gives trouble, or is busy with something else.";
-        if switch(p, ui, y, (icon::CPU, "Hear with the processor only", processor), settings.processor) {
+        if switch(p, ui, y, (icon::CPU, "Listen with processor only", processor), settings.processor) {
             settings.processor = !settings.processor;
         }
         y += 66.0;
