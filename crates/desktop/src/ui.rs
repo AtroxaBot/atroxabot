@@ -361,8 +361,6 @@ pub mod icon {
     pub const HOURGLASS: char = '\u{e296}';
     /// A window: the app's own.
     pub const APP_WINDOW: char = '\u{e426}';
-    /// A paper plane: send.
-    pub const SEND: char = '\u{e152}';
     /// A cup of coffee: stay awake.
     pub const COFFEE: char = '\u{e096}';
     /// A screen: what is on it.
@@ -675,7 +673,6 @@ mod tests {
             icon::VOLUME,
             icon::HOURGLASS,
             icon::APP_WINDOW,
-            icon::SEND,
             icon::COFFEE,
             icon::MONITOR,
             icon::PULL,

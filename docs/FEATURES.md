@@ -666,8 +666,8 @@ your voice stays here and hearing costs nothing, while the agent's voice still c
   when: while you are in another app (the default), only while the window is hidden or minimised, or
   always, which leaves out only the session on screen. *Leave out short turns* keeps quick answers
   quiet; a turn you stopped yourself, and one that goes straight on with what you sent meanwhile, is
-  never told. *Play a sound* and *Send a test* are there too, and so is whether the taskbar button
-  flashes (the Dock icon bounces) for the same news.
+  never told. *Play a sound* is there too, and so is whether the taskbar button flashes (the Dock
+  icon bounces) for the same news.
   - Windows shows them through the tray icon, so the icon is by the clock while one may still be
     answered: a click on the notification opens the session it is about, and coming back to the window
     takes both away.

@@ -421,8 +421,6 @@ pub enum Action {
     /// Something happened that the user may need telling of while they look elsewhere: a
     /// notification from the system and a flash of the window, as the settings say.
     Notify(Notice),
-    /// Show a notification now, whatever the window does: the settings' test.
-    TestNotice,
 }
 
 /// Failure to start the app.
@@ -1016,38 +1014,28 @@ impl App {
         if flash && !self.ui.focused {
             self.window.request_user_attention(Some(UserAttentionType::Informational));
         }
-        let standing = Standing {
-            focused: self.ui.focused,
-            hidden: self.put_away(),
-            shows: notice.session.as_ref().is_some_and(|(_, session)| self.shell.shows(session)),
-        };
+        let standing =
+            Standing { focused: self.ui.focused, hidden: self.put_away(), shows: self.shell.shows(&notice.session.1) };
         if !off && when.tells(standing) {
-            self.deliver(notice, silent, false);
+            self.deliver(notice, silent);
         }
     }
 
-    /// Hands `notice` to the system. A `test` says so in the window when it could not be shown;
-    /// any other only in the log.
-    fn deliver(&mut self, notice: Notice, silent: bool, test: bool) {
+    /// Hands `notice` to the system. That it could not be shown is said in the log only: it came while
+    /// the user looked elsewhere.
+    #[cfg_attr(not(windows), allow(clippy::unused_self, reason = "only Windows keeps what a click leads to"))]
+    fn deliver(&mut self, notice: Notice, silent: bool) {
         #[cfg(windows)]
-        match &self.tray {
-            Some(tray) => {
-                tray.notify(&notice.title, &notice.body(), silent);
-                self.notice_for.add(notice.session);
-                self.notice_at = Some(Instant::now());
-            }
-            None if test => self.shell.notify("Notifications need the tray icon, which could not be started.".into()),
-            None => {}
+        if let Some(tray) = &self.tray {
+            tray.notify(&notice.title, &notice.body(), silent);
+            self.notice_for.add(notice.session);
+            self.notice_at = Some(Instant::now());
         }
         #[cfg(not(windows))]
         {
-            let proxy = self.proxy.clone();
             let shown = std::thread::Builder::new().name("atroxabot-notice".into()).spawn(move || {
                 if let Err(e) = platform::notify(&notice.title, &notice.about, &notice.text, silent) {
                     log::error(format!("cannot show a notification: {e}"));
-                    if test {
-                        let _ = proxy.send_event(WorkerEvent::Problem(format!("Could not show a notification: {e}")));
-                    }
                 }
             });
             if let Err(e) = shown {
@@ -1569,10 +1557,6 @@ impl App {
             },
             Action::Copy(text) => copy(&mut self.clipboard, &text),
             Action::Notify(notice) => self.tell(notice),
-            Action::TestNotice => {
-                let silent = self.shell.config.notifications.silent;
-                self.deliver(Notice::test(), silent, true);
-            }
         }
     }
 

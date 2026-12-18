@@ -673,13 +673,6 @@ impl Settings {
                 settings.hide_text = !settings.hide_text;
             }
             y += 66.0;
-            let rect = Rect::new(x, y, w, 58.0);
-            row(p, rect, (icon::SEND, None), "Try it", "Shows one now, as it is set here.", 130.0);
-            let send = Rect::new(rect.right() - 122.0, rect.y + 13.0, 110.0, 32.0);
-            if button(p, ui, send, "Send a test", ButtonStyle::Secondary, true) {
-                actions.push(Action::TestNotice);
-            }
-            y += 66.0;
         }
         y += 26.0;
 

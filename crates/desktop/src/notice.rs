@@ -20,8 +20,8 @@ pub enum Leads {
     /// None is out.
     #[default]
     Nowhere,
-    /// All that are out are about this agent and session; `None` is the window alone (a test).
-    To(Option<(String, String)>),
+    /// All that are out are about this agent and session.
+    To((String, String)),
     /// They are about several: a click only brings the window back.
     Apart,
 }
@@ -29,7 +29,7 @@ pub enum Leads {
 impl Leads {
     /// Another notification is out, about `session`.
     #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows tells the app of a click"))]
-    pub fn add(&mut self, session: Option<(String, String)>) {
+    pub fn add(&mut self, session: (String, String)) {
         *self = match std::mem::take(self) {
             Self::Nowhere => Self::To(session),
             Self::To(known) if known == session => Self::To(known),
@@ -40,7 +40,7 @@ impl Leads {
     /// The agent and session a click opens, with none left out.
     pub fn take(&mut self) -> Option<(String, String)> {
         match std::mem::take(self) {
-            Self::To(session) => session,
+            Self::To(session) => Some(session),
             Self::Nowhere | Self::Apart => None,
         }
     }
@@ -202,8 +202,8 @@ const LINE: usize = 180;
 /// One message for the system to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// The agent and the session it is about: a click opens them. None for a test.
-    pub session: Option<(String, String)>,
+    /// The agent and the session it is about: a click opens them.
+    pub session: (String, String),
     /// Its first line: who, and what happened.
     pub title: String,
     /// The session's title, unless the settings keep what was said out of notices.
@@ -226,20 +226,10 @@ impl Notice {
         let (about, said) =
             if settings.hide_text { (String::new(), String::new()) } else { (brief(title, TITLE), brief(said, LINE)) };
         Self {
-            session: Some((agent.to_owned(), session.to_owned())),
+            session: (agent.to_owned(), session.to_owned()),
             title: brief(&kind.headline(name), TITLE),
             about,
             text: if said.is_empty() { kind.plain().to_owned() } else { said },
-        }
-    }
-
-    /// What the settings' button sends, to show how a notice looks here.
-    pub fn test() -> Self {
-        Self {
-            session: None,
-            title: "AtroxaBot".to_owned(),
-            about: String::new(),
-            text: "This is how a notification from your agents looks.".to_owned(),
         }
     }
 
@@ -286,20 +276,18 @@ mod tests {
     #[test]
     fn a_notice_is_shown_only_when_the_user_is_not_looking() {
         // A click leads to a session only while every notification that is out is about it.
-        let about = |session: &str| Some(("scout".to_owned(), session.to_owned()));
+        let about = |session: &str| ("scout".to_owned(), session.to_owned());
         let mut leads = Leads::default();
         assert_eq!(leads.take(), None);
         leads.add(about("one"));
         leads.add(about("one"));
-        assert_eq!(leads.take(), about("one"));
+        assert_eq!(leads.take(), Some(about("one")));
         assert_eq!(leads, Leads::Nowhere, "taken: the next click opens nothing of it");
         leads.add(about("one"));
         leads.add(about("two"));
         leads.add(about("two"));
         assert_eq!(leads, Leads::Apart, "which one was clicked is not told");
-        assert_eq!(leads.take(), None);
-        leads.add(None);
-        assert_eq!((leads.take(), &leads), (None, &Leads::Nowhere), "a test leads to the window alone");
+        assert_eq!((leads.take(), &leads), (None, &Leads::Nowhere));
 
         let window = |focused, hidden, shows| Standing { focused, hidden, shows };
         // In another app: the default tells, whatever the session.
@@ -326,7 +314,7 @@ mod tests {
         let notice = Notice::new(Kind::Finished, ("a1", "Coding"), ("s1", "Fix the build"), said, &settings);
         assert_eq!(notice.title, "Coding is done");
         assert_eq!(notice.body(), "Fix the build\nDone: three files changed, and cargo test passes.");
-        assert_eq!(notice.session, Some(("a1".to_owned(), "s1".to_owned())));
+        assert_eq!(notice.session, ("a1".to_owned(), "s1".to_owned()));
         // Nothing to quote: it still says something, since Windows shows nothing for an empty text.
         let silent = Notice::new(Kind::Approval, ("a1", "Coding"), ("s1", ""), " \n ", &settings);
         assert_eq!(silent.body(), "A tool call waits for your yes or no.");
