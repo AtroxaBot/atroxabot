@@ -333,7 +333,7 @@ impl Keeper {
         match launch(&self.program, self.number, &self.orders) {
             Ok(engine) => self.engine = Some(engine),
             Err(e) => {
-                self.lost(&format!("the process that hears could not be started: {e}"));
+                self.lost(&format!("the process that listens could not be started: {e}"));
                 return;
             }
         }

@@ -637,7 +637,7 @@ back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
 
 With a speech model on this computer (see above) a call hears with it rather than through the provider:
 your voice stays here and hearing costs nothing, while the agent's voice still comes from the provider.
-*Calls hear on this computer* in Settings, Voice turns that off.
+*Calls listen on this computer* in Settings, Voice turns that off.
 
 ## The app
 

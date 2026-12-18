@@ -193,7 +193,7 @@ impl Heard {
     fn at(path: PathBuf, tell: Tell) -> Result<Self, String> {
         // Whoever answers there is another AtroxaBot; a file nobody answers on was left by one that is gone.
         if UnixStream::connect(&path).is_ok() {
-            return Err("another AtroxaBot hears it already".to_owned());
+            return Err("another AtroxaBot listens for it already".to_owned());
         }
         let _ = fs::remove_file(&path);
         let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
@@ -772,7 +772,7 @@ impl Desk {
         };
         match command {
             // Neither keys nor the command: nothing of it works.
-            Err(why) if server.is_none() => Err(format!("The command to dictate is not heard: {why}.")),
+            Err(why) if server.is_none() => Err(format!("The command to dictate cannot be listened for: {why}.")),
             command => Ok(Self { _command: command.ok(), server, without }),
         }
     }

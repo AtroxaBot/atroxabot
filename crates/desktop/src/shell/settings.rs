@@ -1096,8 +1096,8 @@ impl Settings {
         } else if shell.speech.installed.iter().any(|model| *model == shell.config.speech.model) {
             // With a speech model on this computer a call need not hear through its provider.
             let rect = Rect::new(x, y, w, 58.0);
-            let about = "With your speech model: your voice stays here, and hearing costs nothing.";
-            row(p, rect, (icon::MIC, None), "Calls hear on this computer", about, 70.0);
+            let about = "With your speech model: your voice stays here, and listening costs nothing.";
+            row(p, rect, (icon::MIC, None), "Calls listen on this computer", about, 70.0);
             if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.config.speech.calls, "calls-hear-here") {
                 shell.config.speech.calls = !shell.config.speech.calls;
                 changed = true;

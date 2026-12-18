@@ -291,7 +291,7 @@ impl Settings {
         }
 
         let rect = Rect::new(x, y, w, 58.0);
-        row(p, rect, (icon::LANGUAGES, None), "You speak", "A model made for it hears it best.", 256.0);
+        row(p, rect, (icon::LANGUAGES, None), "You speak", "A model made for it understands it best.", 256.0);
         let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
         if dropdown(p, ui, anchor, None, language_name(&settings.language), shell.menu_open(Menu::SpeechLanguage)) {
             shell.toggle_menu(Menu::SpeechLanguage, anchor);
@@ -343,7 +343,7 @@ impl Settings {
             settings.sounds = !settings.sounds;
         }
         y += 66.0;
-        let shown = "What is heard shows in a small bar over the program you are in. Off, at the top.";
+        let shown = "What you say shows in a small bar over the program you are in. Off, at the top.";
         if switch(p, ui, y, (icon::MONITOR, "Show it at the bottom of the screen", shown), settings.below) {
             settings.below = !settings.below;
         }
@@ -754,7 +754,7 @@ impl Settings {
             }
             y += card_h + 22.0;
         } else {
-            y = Self::empty(p, (x, y, w), "No model hears this language yet.");
+            y = Self::empty(p, (x, y, w), "No model for this language yet.");
         }
 
         // What is on this computer or on its way is never behind a click, whichever language it is for.
