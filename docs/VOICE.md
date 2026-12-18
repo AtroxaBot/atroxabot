@@ -22,7 +22,11 @@ on it next: how it is put together, what was decided, and what is left.
 - **A process of its own for the engine.** A model that crashes, or a graphics driver that does, ends that
   process and never the app; putting the model away frees everything by ending it.
 - **The catalog is data.** A model is a row of `SPEECH_MODELS`; which three stand in front for a language
-  comes from its numbers (`models_for`), never from a list by hand.
+  comes from its numbers (`models_for`), never from a list by hand. Of two that get as many words wrong,
+  the one whose text is tied to the sound (a transducer or CTC model, `SpeechModel::steady`) stands before
+  one that writes like a language model and so may add or repeat words, and only then the smaller one:
+  for English that is Parakeet Unified before Cohere Transcribe 2 Nano (3.99% and 4.05% of 647 sentences,
+  which is no difference), as Handy and Hex have it too.
 - **A person speaks, a person sends.** Dictated text lands in the message box or where the user types.
   Nothing sends it, which keeps the hands-on accounts inside their terms; the tidying is never offered
   for those accounts either.

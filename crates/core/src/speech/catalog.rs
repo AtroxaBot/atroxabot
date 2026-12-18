@@ -4,6 +4,11 @@
 //! reading sentences aloud ([FLEURS](https://huggingface.co/datasets/google/fleurs)), and how long eleven
 //! seconds of speech took the processor of a laptop. A file is one revision of one repository, with its size
 //! and SHA-256, so a model is the one that was tried here or it is refused ([`super::store`]).
+//!
+//! Which model stands first comes from these figures alone ([`models_for`]), and they are read for what
+//! they can tell: a few hundred sentences tell two models apart only when they differ by about half a word
+//! in a hundred. Where two get as many words wrong, what decides is how they write, not how small they are
+//! ([`SpeechModel::steady`]).
 
 /// A speech model that can be downloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +40,11 @@ pub struct SpeechModel {
     pub detects: bool,
     /// It can be told which names and words to expect.
     pub words: bool,
+    /// Its text is tied to the sound, piece by piece (a transducer or a CTC model): it cannot write on by
+    /// itself, say a sentence over and over, or add a few polite words after the last one, as a model that
+    /// writes its text the way a language model does now and then will. For dictation that is worth more
+    /// than a few megabytes.
+    pub steady: bool,
     /// Milliseconds a laptop's processor takes for eleven seconds of speech.
     pub work: u32,
     /// Its licence.
@@ -56,6 +66,7 @@ pub const DETECTOR: SpeechModel = SpeechModel {
     languages: &[],
     detects: false,
     words: false,
+    steady: false,
     work: 0,
     licence: "MIT",
 };
@@ -114,12 +125,14 @@ impl SpeechModel {
 }
 
 /// The models that hear `language`, in the order to consider them: the one to take first, then the one with
-/// the fewest mistakes where that is another, then the rest from good to bad.
+/// the fewest mistakes where that is another, then the rest from good to bad. Of those that get as many
+/// words wrong, one whose text is tied to the sound stands before one that may write what nobody said, and
+/// only then a smaller before a larger.
 #[must_use]
 pub fn models_for(language: &str) -> Vec<&'static SpeechModel> {
     let mut models: Vec<_> = SPEECH_MODELS.iter().filter(|model| model.hears(language)).collect();
     // One that was not measured stands behind those that were.
-    models.sort_by_key(|model| (model.wrong(language).unwrap_or(u16::MAX), model.size));
+    models.sort_by_key(|model| (model.wrong(language).unwrap_or(u16::MAX), !model.steady, model.size));
     let made_for = MADE_FOR.iter().find(|(code, _)| *code == language).map(|(_, id)| *id);
     let first = models.iter().position(|model| Some(model.id) == made_for).or_else(|| {
         // The best of those that are quick anywhere, unless it is wrong twice as often as the best of all.
@@ -233,6 +246,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("en", 40)],
         detects: false,
         words: false,
+        steady: true,
         work: 712,
         licence: "NVIDIA Open Model License",
     },
@@ -265,6 +279,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: false,
         work: 528,
         licence: "Apache-2.0",
     },
@@ -297,6 +312,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: false,
         work: 1972,
         licence: "Apache-2.0",
     },
@@ -340,6 +356,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: true,
         work: 733,
         licence: "CC-BY-4.0",
     },
@@ -383,6 +400,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: true,
         work: 729,
         licence: "CC-BY-4.0",
     },
@@ -426,6 +444,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: true,
         work: 730,
         licence: "CC-BY-SA-4.0",
     },
@@ -469,6 +488,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: true,
         work: 787,
         licence: "OpenMDW-1.1",
     },
@@ -515,6 +535,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: false,
+        steady: true,
         work: 951,
         licence: "OpenMDW-1.1",
     },
@@ -557,6 +578,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: true,
+        steady: false,
         work: 1860,
         licence: "Apache-2.0",
     },
@@ -605,6 +627,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: true,
+        steady: false,
         work: 4102,
         licence: "Apache-2.0",
     },
@@ -677,6 +700,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: true,
         words: true,
+        steady: false,
         work: 9850,
         licence: "MIT",
     },
@@ -694,6 +718,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("en", 61)],
         detects: false,
         words: false,
+        steady: true,
         work: 199,
         licence: "CC-BY-4.0",
     },
@@ -730,6 +755,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         ],
         detects: false,
         words: false,
+        steady: true,
         work: 1229,
         licence: "MIT",
     },
@@ -747,6 +773,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("ru", 44), ("en", 49)],
         detects: false,
         words: false,
+        steady: true,
         work: 375,
         licence: "MIT",
     },
@@ -764,6 +791,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("de", 0), ("en", 0), ("es", 0), ("fr", 0), ("it", 0), ("ja", 0), ("pt", 0)],
         detects: true,
         words: false,
+        steady: true,
         work: 450,
         licence: "Apache-2.0",
     },
@@ -781,6 +809,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("sv", 0)],
         detects: false,
         words: true,
+        steady: false,
         work: 6000,
         licence: "Apache-2.0",
     },
@@ -798,6 +827,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("no", 0)],
         detects: false,
         words: true,
+        steady: false,
         work: 6000,
         licence: "Apache-2.0",
     },
@@ -815,6 +845,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("he", 0)],
         detects: false,
         words: true,
+        steady: false,
         work: 9850,
         licence: "Apache-2.0",
     },
@@ -832,6 +863,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         languages: &[("ar", 0)],
         detects: false,
         words: true,
+        steady: false,
         work: 4102,
         licence: "Apache-2.0",
     },
@@ -860,13 +892,34 @@ mod tests {
     #[test]
     fn the_first_model_for_a_language_is_the_one_to_take() {
         let ids = |language| models_for(language).iter().map(|model| model.id).collect::<Vec<_>>();
-        assert_eq!(ids("en")[0], "cohere-2-nano", "as good as any quick one, and smaller");
+        assert_eq!(ids("en")[0], "parakeet-unified-en", "as good as any quick one, and it writes only what it hears");
         assert_eq!(ids("")[0], "cohere-2-nano", "for who speaks several");
         assert_eq!(ids("de")[..2], ["cohere-2-nano", "cohere-2"], "then the one with the fewest mistakes");
         assert_eq!(ids("sv")[0], "kb-whisper");
         assert_eq!(ids("tr")[0], "whisper-large-v3-turbo", "nothing quick comes near it");
         for (language, name) in languages() {
             assert!(!ids(language).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn of_two_that_hear_as_well_the_one_tied_to_the_sound_stands_first() {
+        let (unified, nano) = (SpeechModel::by_id("parakeet-unified-en"), SpeechModel::by_id("cohere-2-nano"));
+        let (Some(unified), Some(nano)) = (unified, nano) else { panic!("both are offered") };
+        // The case the rule is for: the same mistakes in English, and the smaller one is not the steady one.
+        assert_eq!(unified.wrong("en"), nano.wrong("en"));
+        assert!(unified.steady && !nano.steady && nano.size < unified.size);
+        let english = models_for("en");
+        let place = |id: &str| english.iter().position(|model| model.id == id);
+        assert!(place(unified.id) < place(nano.id));
+        // Fewer mistakes still count for more than how a model writes.
+        let german = models_for("de");
+        let place = |id: &str| german.iter().position(|model| model.id == id);
+        assert!(place("cohere-2-nano") < place("parakeet-ultra"));
+        // What writes like a language model is never called steady.
+        for model in SPEECH_MODELS {
+            let writes_freely = ["whisper", "qwen", "cohere"].iter().any(|kind| model.id.contains(kind));
+            assert!(!(writes_freely && model.steady), "{}", model.id);
         }
     }
 
