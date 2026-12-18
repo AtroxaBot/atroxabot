@@ -84,6 +84,9 @@ const TAKEOVER_BUDGET: usize = 24_000;
 /// How long a turn gets to stop when asked, before Stop pressed again ends it in the app: longer than any
 /// engine takes to stop, and than a second press that was not meant.
 const STOP_PATIENCE: Duration = Duration::from_secs(3);
+/// How full a window of an account's plan may be for the app to still ask it for a guess at the next
+/// message: what is left after that is for the work.
+const GUESS_UNTIL: f64 = 0.9;
 
 /// What is open over the screen.
 enum Modal {
@@ -1551,25 +1554,15 @@ impl Shell {
         // What a subagent's response used is logged too, apart: it is no reply of the session's.
         if let AgentEvent::Sub { event: inner, .. } = &event
             && let AgentEvent::ReplyEnded { model, usage, cost, .. } = inner.as_ref()
+            && let Some(record) = used_apart(&thread.session, model, *usage, *cost)
         {
-            let reply = atroxabot_core::Reply {
-                model: model.clone(),
-                usage: *usage,
-                cost: *cost,
-                at: unix_now(),
-                ..atroxabot_core::Reply::default()
-            };
-            let spent = Session {
-                id: thread.session.id.clone(),
-                agent: thread.session.agent.clone(),
-                entries: vec![atroxabot_core::Entry::from(reply)],
-                ..Session::default()
-            };
-            if let Some(record) = Ledger::collect(std::slice::from_ref(&spent)).records.pop()
-                && record.input + record.output > 0
-            {
-                actions.push(log_usage(record, thread, &self.agents, &self.config));
-            }
+            actions.push(log_usage(record, thread, &self.agents, &self.config));
+        }
+        // So is what a guess at the next message used: tokens of the account's, and no response to count.
+        if let AgentEvent::Guessed { model, usage } = &event
+            && let Some(record) = used_apart(&thread.session, model, *usage, 0.0)
+        {
+            actions.push(log_usage(Record { part: true, ..record }, thread, &self.agents, &self.config));
         }
         // What a response used goes to the usage log, which outlives the session: a record, or one
         // for each model its turn's requests were counted for.
@@ -1586,6 +1579,8 @@ impl Shell {
             thread.begin_turn();
         }
         let (mut resend, mut give_back, mut send_waiting, mut out_of_usage) = (None, false, None, false);
+        // The turn ended as it should: neither stopped, nor failed, nor out of usage.
+        let mut ended_well = false;
         // What the user may need telling of while they look elsewhere, in the conversation's words.
         let mut news: Option<(Kind, String)> = None;
         let ended = matches!(event, AgentEvent::TurnEnded { .. });
@@ -1665,6 +1660,7 @@ impl Shell {
                 }
                 let took = thread.started.map_or(Duration::ZERO, |at| at.elapsed());
                 let failed = problem.clone();
+                ended_well = failed.is_none() && !stopped && !out;
                 thread.end_turn(problem);
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
                 // A Claude account's process is asked what its context holds now (an API engine said so itself).
@@ -1753,6 +1749,30 @@ impl Shell {
         if let Some((kind, said)) = news {
             self.tell(session, kind, &said, actions);
         }
+        // Last, when it is known that nothing went on by itself: the account is asked what comes next.
+        if ended_well && self.asks_for_a_guess(session) {
+            actions.push(Action::Suggest(session.to_owned()));
+        }
+    }
+
+    /// Whether the account of `session`, whose turn just ended well, is asked to guess the user's next
+    /// message: a Codex account (Claude Code guesses by itself, and nothing is ever asked of Antigravity
+    /// or Grok that a person did not send), while the setting is on, the session waits for the user with
+    /// nothing in line, no call is on in it, and the account's plan has room left. A guess is a request
+    /// on the account: one that would not be shown, or that takes from the last of a window, is not made.
+    fn asks_for_a_guess(&self, session: &str) -> bool {
+        let Some(thread) = self.threads.get(session) else { return false };
+        let waits = thread.live && !thread.busy && thread.queued.is_none() && thread.follow_ups.is_empty();
+        let codex = self.config.connection(&thread.sent_on).is_some_and(|on| on.kind == ConnectionKind::Codex);
+        let on_call = self.call.as_ref().is_some_and(|call| call.session == session);
+        let now = unix_now();
+        // A window that has started over since it was last said is not the one that was full.
+        let full = |window: &LimitWindow| window.used >= GUESS_UNTIL && (window.resets == 0 || window.resets > now);
+        let short = self
+            .limits
+            .get(&thread.session.account)
+            .is_some_and(|limits| limits.status == "rejected" || limits.windows.iter().any(full));
+        self.suggesting() && waits && codex && !on_call && !short
     }
 
     /// Asks for the user to be told that `kind` happened in `session`, in the words `said`:
@@ -2686,6 +2706,25 @@ fn last_words(session: &Session) -> &str {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+/// The record of a response that is no reply of `session`'s own (a subagent's, a guess at the next
+/// message): what `model` used for it, counted today. None when it used nothing.
+fn used_apart(session: &Session, model: &str, usage: atroxabot_core::Usage, cost: f64) -> Option<Record> {
+    let reply = atroxabot_core::Reply {
+        model: model.to_owned(),
+        usage,
+        cost,
+        at: unix_now(),
+        ..atroxabot_core::Reply::default()
+    };
+    let spent = Session {
+        id: session.id.clone(),
+        agent: session.agent.clone(),
+        entries: vec![atroxabot_core::Entry::from(reply)],
+        ..Session::default()
+    };
+    Ledger::collect(std::slice::from_ref(&spent)).records.pop().filter(|record| record.input + record.output > 0)
 }
 
 /// What logs `record` of what the turn of `thread` used: under the provider it runs on, with that
@@ -4943,6 +4982,90 @@ mod tests {
         };
         shell.codex_info(&account.id, Ok(info), &mut actions);
         (shell, actions)
+    }
+
+    /// A Codex account guesses the next message when the app asks it to, which costs a request: it is
+    /// asked after a turn that ended well, while the user is awaited and the plan has room, and never
+    /// otherwise. The guess shows in the empty message box, and what it used is logged as no response.
+    #[test]
+    fn a_codex_account_is_asked_for_a_guess_only_when_one_would_be_used() {
+        let (mut shell, mut actions) = on_codex();
+        let account = shell.config.connections[0].clone();
+        let CodexAccount::Ready(info) = shell.codex[&account.id].clone() else { panic!("known") };
+        let info = CodexInfo { account: Some(atroxabot_codex_account("me@example.com", "plus")), ..*info };
+        shell.codex_info(&account.id, Ok(info), &mut actions);
+        let asked = |actions: &[Action]| actions.iter().filter(|a| matches!(a, Action::Suggest(_))).count();
+        let begin = |shell: &mut Shell, actions: &mut Vec<Action>| {
+            actions.clear();
+            shell.send("Go on", false, Vec::new(), actions);
+            let session = shell.current.clone().expect("a session");
+            shell.agent_event(&session, AgentEvent::ReplyStarted, actions);
+            session
+        };
+        let end = |problem: Option<&str>| AgentEvent::TurnEnded { problem: problem.map(str::to_owned) };
+
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert!(matches!(actions.last(), Some(Action::Suggest(of)) if *of == session), "asked last of all");
+        actions.clear();
+        let usage = Usage { input_tokens: 9000, output_tokens: 12, cached_tokens: 8800, cache_write_tokens: 0 };
+        shell.agent_event(&session, AgentEvent::Guessed { model: "sol".into(), usage }, &mut actions);
+        shell.agent_event(&session, AgentEvent::Suggestion("Run the tests".into()), &mut actions);
+        assert_eq!(shell.suggestion_shown(), Some("Run the tests"));
+        let logged: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::LogUsage(used) => Some((used.model.clone(), used.input, used.cached, used.output, used.part)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(logged, [("sol".to_owned(), 9000, 8800, 12, true)]);
+        assert!(matches!(&actions[0], Action::LogUsage(used) if used.provider == account.id && used.prompts == 0));
+
+        // A turn that failed, and one the user stopped, are not followed by a guess.
+        let session = begin(&mut shell, &mut actions);
+        assert_eq!(shell.suggestion_shown(), None, "a guess goes when the next turn starts");
+        shell.agent_event(&session, end(Some("It broke.")), &mut actions);
+        assert_eq!(asked(&actions), 0);
+        let session = begin(&mut shell, &mut actions);
+        shell.stop(&mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
+        // Nor is a turn after which the session goes straight on with what was sent meanwhile.
+        let session = begin(&mut shell, &mut actions);
+        shell.send("And the docs", false, Vec::new(), &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert!(shell.threads[&session].busy && asked(&actions) == 0);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 1, "its own end is");
+
+        // The last tenth of a window is for the work; a window that has started over since is not full.
+        let limits = |used: f64, resets: u64| {
+            let window = LimitWindow { name: "five_hour".into(), used, resets, ..LimitWindow::default() };
+            AgentEvent::Limits(Limits { status: "allowed".into(), windows: vec![window], ..Limits::default() })
+        };
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, limits(0.93, unix_now() + 600), &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, limits(0.93, unix_now() - 5), &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 1);
+
+        // Switched off, nothing is asked, and it is off at once: no process has to start again for it.
+        shell.set_suggesting(false);
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
+
+        // Claude Code guesses by itself: it is never asked.
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
     }
 
     #[test]

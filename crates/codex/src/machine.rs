@@ -40,6 +40,11 @@ pub(crate) enum Command {
     Interrupt,
     /// Summarise the conversation.
     Compact,
+    /// Ask what the agent would answer this, on a copy of the conversation that is thrown away.
+    Sample {
+        /// What it is asked.
+        prompt: String,
+    },
     /// Any other request.
     Call {
         /// Its method.
@@ -81,6 +86,10 @@ enum Awaiting {
     Interrupt(String),
     /// The answer to a request of the caller's; a refusal is reported under this name.
     Call(String),
+    /// The answer to the `thread/sample` with this id: what the agent would say.
+    Sample(u64),
+    /// An answer that changes nothing, whatever it is (to withdrawing a sample).
+    Unheeded,
 }
 
 /// The Windows sandboxes a session is given when its account names none, best first. `mxc` is Windows' own:
@@ -127,6 +136,8 @@ pub(crate) struct Machine {
     unsteerable: bool,
     /// Whether the running turn is being stopped.
     stop: Stop,
+    /// The `thread/sample` that is not answered yet, by its id.
+    sampling: Option<u64>,
     /// What waits: anything until the thread is open, then only messages (for the id of the turn being
     /// started, or for the end of a turn that is being stopped or takes no input).
     held: Vec<Command>,
@@ -153,6 +164,7 @@ impl Machine {
             ended: None,
             unsteerable: false,
             stop: Stop::No,
+            sampling: None,
             held: Vec::new(),
             asked: HashMap::new(),
             news: Vec::new(),
@@ -277,7 +289,9 @@ impl Machine {
                 }
                 Command::Steer(message) => self.steer(&message, lines),
                 Command::Interrupt => self.interrupt(lines),
+                Command::Sample { prompt } => self.sample(&prompt, lines),
                 Command::Compact => {
+                    self.forget_sample(lines);
                     let params = json!({"threadId": self.thread});
                     lines.push(self.request("thread/compact/start", params, Awaiting::Call("compacting".into())));
                 }
@@ -340,8 +354,40 @@ impl Machine {
         }
         // Without it some models keep their reasoning to themselves.
         params.insert("summary".into(), "auto".into());
+        // What was asked about the conversation as it stood is not worth its tokens any more.
+        self.forget_sample(lines);
         self.starting = true;
         lines.push(self.request("turn/start", params.into(), Awaiting::TurnStart(message)));
+    }
+
+    /// Asks what the agent would answer `prompt` after the turn that ended last, on a copy of the
+    /// conversation Codex makes for it and throws away. Only between turns, and after a turn whose end
+    /// Codex said: otherwise nothing is asked. One asked before and not answered yet is withdrawn for it.
+    ///
+    /// The request thinks little (where the model lets that change without losing the conversation's
+    /// cache), and says of itself that no person typed it.
+    fn sample(&mut self, prompt: &str, lines: &mut Vec<Value>) {
+        let idle = self.active.is_none() && !self.starting;
+        let Some(turn) = self.ended.clone().filter(|turn| idle && !turn.is_empty()) else { return };
+        self.forget_sample(lines);
+        let params = json!({
+            "threadId": self.thread,
+            "expectedTurnId": turn,
+            "prompt": prompt,
+            "effort": "low",
+            "turnTrigger": "automation",
+        });
+        let id = self.next_id;
+        lines.push(self.request("thread/sample", params, Awaiting::Sample(id)));
+        self.sampling = Some(id);
+    }
+
+    /// Withdraws the sample that is not answered yet, if there is one: Codex stops the request, and what
+    /// it would have used is not used.
+    fn forget_sample(&mut self, lines: &mut Vec<Value>) {
+        if let Some(id) = self.sampling.take() {
+            lines.push(self.request("thread/sample/cancel", json!({"requestId": id}), Awaiting::Unheeded));
+        }
     }
 
     /// Stops the running turn, now or as soon as it can be. With no turn running there is nothing to stop,
@@ -476,8 +522,27 @@ impl Machine {
             (Awaiting::Call(method), Err(refusal)) => {
                 out.events.push(Event::Warning(format!("{method} failed: {}", refusal.message)));
             }
+            (Awaiting::Sample(id), outcome) => {
+                if self.sampling == Some(id) {
+                    self.sampling = None;
+                }
+                // Refused, it is a Codex that does not know the request, or one withdrawn, or a turn began
+                // under it: there is no answer, and nothing the user needs telling.
+                if let Ok(result) = outcome {
+                    // Words for a conversation that has moved on since are no answer to it.
+                    let current = self.active.is_none()
+                        && !self.starting
+                        && self.ended.as_deref() == field(&result, "sourceTurnId").as_str();
+                    let words = opt_text(&result, "text").filter(|_| current);
+                    let mut usage = parse::token_usage(&result);
+                    usage.total = usage.input + usage.output;
+                    out.events.push(Event::Sampled { text: words, usage });
+                }
+            }
             // A steer that is not tried again: taken, the message shows as a user message; refused, it is gone.
-            (Awaiting::Steered, _) | (Awaiting::Steer(_) | Awaiting::Interrupt(_) | Awaiting::Call(_), Ok(_)) => {}
+            // And what changes nothing whichever way it is answered.
+            (Awaiting::Steered | Awaiting::Unheeded, _)
+            | (Awaiting::Steer(_) | Awaiting::Interrupt(_) | Awaiting::Call(_), Ok(_)) => {}
         }
     }
 
@@ -675,7 +740,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::{Approval, ApprovalKind};
+    use crate::{Approval, ApprovalKind, TokenUsage};
 
     const THREAD: &str = "01a1cb92-b7b0-75c2-8488-611c6d419a4a";
     const TURN: &str = "01a1cb92-b7d1-7f63-afd5-752fc44d7bdf";
@@ -1073,6 +1138,63 @@ mod tests {
         let out = refuse(&mut machine, 5, "invalid input");
         assert_eq!(out.events, [Event::Warning("A message could not be sent: invalid input".into())]);
         assert!(out.lines.is_empty());
+    }
+
+    /// What the agent would say next is asked between turns only, about the turn that ended last, and a
+    /// turn that begins meanwhile withdraws the question: its answer is for a conversation that moved on.
+    #[test]
+    fn sampling() {
+        let sample = || Command::Sample { prompt: "Guess.".into() };
+        let answer = |words: &str| {
+            json!({"sourceTurnId": TURN, "responseId": "r", "text": words,
+                   "inputTokens": 9000, "cachedInputTokens": 8800, "outputTokens": 12})
+        };
+        let used = TokenUsage { input: 9000, cached_input: 8800, output: 12, total: 9012, ..TokenUsage::default() };
+
+        // Before any turn ended there is nothing to ask about, and while one runs it is not asked.
+        let mut machine = ready();
+        assert!(machine.command(sample()).is_empty());
+        let mut machine = running();
+        assert!(machine.command(sample()).is_empty());
+
+        notify(&mut machine, "turn/completed", &turn(TURN, "completed"));
+        let params = json!({"threadId": THREAD, "expectedTurnId": TURN, "prompt": "Guess.", "effort": "low",
+                            "turnTrigger": "automation"});
+        assert_eq!(machine.command(sample()), [json!({"method": "thread/sample", "id": 4, "params": params})]);
+        let out = ok(&mut machine, 4, &answer("Run the tests"));
+        assert_eq!(out.events, [Event::Sampled { text: Some("Run the tests".into()), usage: used }]);
+        assert!(out.lines.is_empty());
+
+        // Asked again before the answer, the older question is withdrawn; a Codex that knows none says nothing.
+        machine.command(sample());
+        let again = machine.command(sample());
+        assert_eq!(again[0], json!({"method": "thread/sample/cancel", "id": 6, "params": {"requestId": 5}}));
+        assert_eq!(again[1]["id"], 7);
+        assert!(refuse(&mut machine, 5, "sample canceled").events.is_empty());
+        assert!(ok(&mut machine, 6, &json!({})).events.is_empty());
+        assert!(refuse(&mut machine, 7, "Method not found").events.is_empty());
+
+        // The user writes before the answer: it is withdrawn ahead of the turn, and words that still come
+        // are not passed on, though what they cost is.
+        machine.command(sample());
+        let sent = machine.command(text_message("pong", None));
+        assert_eq!(sent[0], json!({"method": "thread/sample/cancel", "id": 9, "params": {"requestId": 8}}));
+        assert_eq!(sent[1]["method"], "turn/start");
+        let late = ok(&mut machine, 8, &answer("Run the tests"));
+        assert_eq!(late.events, [Event::Sampled { text: None, usage: used }]);
+        // Nothing is left to withdraw once it was answered.
+        ok(&mut machine, 10, &json!({"turn": {"id": "t2", "status": "inProgress"}}));
+        notify(&mut machine, "turn/started", &turn("t2", "inProgress"));
+        notify(&mut machine, "turn/completed", &turn("t2", "completed"));
+        let next = machine.command(text_message("again", None));
+        assert!(matches!(&next[..], [line] if line["method"] == "turn/start"), "{next:?}");
+        // An answer about a turn that is not the last one is no answer either.
+        let mut machine = running();
+        notify(&mut machine, "turn/completed", &turn(TURN, "completed"));
+        machine.command(sample());
+        let mut other = answer("Run the tests");
+        other["sourceTurnId"] = "another".into();
+        assert_eq!(ok(&mut machine, 4, &other).events, [Event::Sampled { text: None, usage: used }]);
     }
 
     #[test]

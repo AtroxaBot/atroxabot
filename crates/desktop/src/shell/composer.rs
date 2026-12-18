@@ -247,14 +247,15 @@ impl Shell {
         if effort.is_empty() { model.label } else { format!("{} · {}", model.label, effort_label(&effort)) }
     }
 
-    /// Whether Claude accounts guess the user's next message after a turn.
+    /// Whether Claude and Codex accounts guess the user's next message after a turn.
     pub fn suggesting(&self) -> bool {
         !self.config.hide_suggestions
     }
 
     /// Turns the guessing on or off. Off, what was guessed goes at once; a
-    /// running process goes on guessing until the session's next message,
+    /// running Claude Code goes on guessing until the session's next message,
     /// which starts one without it (`Thread::guessing`), and is not shown meanwhile.
+    /// Codex guesses only when asked (`Shell::asks_for_a_guess`), so it stops at once.
     pub(super) fn set_suggesting(&mut self, on: bool) {
         self.config.hide_suggestions = !on;
         if !on {
@@ -265,17 +266,18 @@ impl Shell {
     }
 
     /// What the agent guesses the user writes next, while the message box
-    /// would show it: the open session is between turns on a Claude account,
-    /// nothing is written or attached, and nothing else waits for an answer.
+    /// would show it: the open session is between turns on a Claude or Codex
+    /// account, nothing is written or attached, and nothing else waits for an answer.
     pub(super) fn suggestion_shown(&self) -> Option<&str> {
         let thread = self.thread().filter(|thread| thread.loaded && !thread.busy && thread.asks.is_empty())?;
         let guess = thread.suggestion.as_deref().filter(|_| self.suggesting())?;
         let composer = &self.composer;
         let empty = composer.editor.text().is_empty() && composer.files.is_empty() && composer.preedit.is_none();
-        let claude = self.agent_in_use().is_some_and(|agent| {
-            self.config.connection(&agent.connection).is_some_and(|c| c.kind == ConnectionKind::ClaudeAgent)
+        let guesses = self.agent_in_use().is_some_and(|agent| {
+            let kind = self.config.connection(&agent.connection).map(|connection| connection.kind);
+            matches!(kind, Some(ConnectionKind::ClaudeAgent | ConnectionKind::Codex))
         });
-        (empty && claude && self.renaming.is_none() && self.call.is_none()).then_some(guess)
+        (empty && guesses && self.renaming.is_none() && self.call.is_none()).then_some(guess)
     }
 
     /// Writes the guess into the message box, to send or change; it is

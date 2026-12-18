@@ -339,6 +339,14 @@ pub enum Event {
     Warning(String),
     /// The conversation was summarised to make room.
     Compacted,
+    /// The answer to a [`Session::sample`], and what asking used.
+    Sampled {
+        /// What the agent would say. `None` when it had no words (it wanted a tool, or said nothing), and
+        /// when a turn began since it was asked: the conversation it answers has moved on.
+        text: Option<String>,
+        /// The tokens of the request: most of the input is read from the conversation's cache.
+        usage: TokenUsage,
+    },
     /// Codex answered with another model than the one asked for.
     ModelRerouted {
         /// The model asked for.

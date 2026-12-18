@@ -250,6 +250,9 @@ pub enum Action {
     /// Let go of whatever runs this session's turn, which the shell ended itself: it was asked to stop and
     /// did not. Nothing it still says is heard, and an account's process is closed.
     Abandon(String),
+    /// Ask this session's account to guess the user's next message, where it guesses only when asked
+    /// (Codex). The guess comes back as an [`AgentEvent::Suggestion`].
+    Suggest(String),
     /// Hand a message the user sent while it works to the turn of a session.
     FollowUp {
         /// The session's id.
@@ -1264,6 +1267,11 @@ impl App {
             Action::Stop(session) => self.halt(&session, true),
             Action::Interrupt(session) => self.halt(&session, false),
             Action::Abandon(session) => self.abandon(&session),
+            Action::Suggest(session) => {
+                if let Some(live) = self.live.get(&session) {
+                    live.suggest();
+                }
+            }
             Action::FollowUp { session, message } => {
                 if let Some(live) = self.live.get(&session) {
                     live.follow_up(*message);
@@ -2215,6 +2223,14 @@ impl Live {
             Self::Claude(agent) => agent.decide(id, verdict),
             Self::Codex(agent) => agent.decide(id, verdict),
             Self::Acp(agent) => agent.decide(id, verdict),
+        }
+    }
+
+    /// Asks for a guess at the user's next message, of an agent that guesses when asked. (Claude Code
+    /// guesses by itself; Antigravity and Grok are never asked anything a person did not send.)
+    fn suggest(&self) {
+        if let Self::Codex(agent) = self {
+            agent.suggest();
         }
     }
 

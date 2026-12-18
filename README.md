@@ -480,15 +480,21 @@ page lists every worktree on disk, with what it holds and how much room it takes
   and the conversation names the task in hand. Rest the mouse on a task that is cut short (or that the
   agent described) to see it whole. Claude Code gives an app's session those tools only when they are
   named as allowed (`--allowedTools`), so AtroxaBot names them.
-- **Suggested next message** (Claude accounts). After a reply, Claude Code guesses what you will write
-  next, and the empty message box shows it a shade lighter, with a *Tab* key beside it. Tab writes it in,
+- **Suggested next message** (Claude and Codex accounts). After a reply, the account guesses what you
+  will write next, and the empty message box shows it a shade lighter, with a *Tab* key beside it. Tab writes it in,
   to send or change (the key beside it is only a hint: a click in the box never takes it); Esc puts it
   away; typing hides it. It goes when the next turn starts and is not saved. Each guess is a small extra request on the account, mostly read from the
   prompt cache; Claude Code skips it early in a session, when the cache has gone cold, when the account is
-  near its limit or on extra usage, and more often when its guesses go unused. Turn it off in Settings,
-  General, *Suggest what to say next* (a session's Claude Code then restarts without it at its next
-  message). Not offered for API providers, where every guess would be a request the app pays for, nor for
-  Codex, whose app server does not offer it yet.
+  near its limit or on extra usage, and more often when its guesses go unused. Codex guesses when the
+  app asks it to (its experimental `thread/sample`, Codex 0.165 and later; an older one just shows none):
+  the app asks after a turn that ended well, while the session waits for you with nothing in line and
+  every window of the plan is under nine tenths, and withdraws the question when you write first. There
+  too it is one small request, read mostly from the conversation's cache, put to a copy of the
+  conversation that Codex throws away: nothing is added to the thread and no tool runs. What it used is
+  counted in the statistics. Turn it off in Settings, General, *Suggest what to say next* (a session's
+  Claude Code then restarts without it at its next message; Codex is simply no longer asked). Not offered
+  for API providers, where every guess would be a request the app pays for, nor for Antigravity and Grok
+  Build, which are never sent anything a person did not send.
 
 ### Providers and models
 
