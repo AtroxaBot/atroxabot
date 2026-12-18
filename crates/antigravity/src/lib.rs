@@ -8,8 +8,8 @@
 //! The crate never sees a credential: the binary inherits the parent environment (plus [`Options::env`]) and
 //! is signed in however the user set it up with `agy`. When the binary says a sign-in is needed it is asked
 //! to use the one it has, where the caller allows that ([`Options::authenticate`]), and otherwise the session
-//! ends with [`Event::SignInRequired`]; signing in is `agy acp --login` ([`login_args`]), started by the
-//! caller in a terminal the user sees.
+//! ends with [`Event::SignInRequired`]; signing in is `agy acp --login` ([`login_args`]) and updating
+//! `agy update` ([`update_args`]), each started by the caller in a terminal the user sees.
 //!
 //! Blocking I/O and std threads only.
 
@@ -23,7 +23,7 @@ pub use atroxabot_acp::{
     PlanStatus, PlanStep, Question, QuestionRequest, Session, SlashCommand, TokenUsage, Tool, ToolKind, ToolStatus,
     TurnStatus, Value,
 };
-pub use cli::{find_cli, login_args, profile_env};
+pub use cli::{find_cli, login_args, profile_env, update_args};
 
 /// How to launch the Antigravity binary. `Options::default()` is a plain session in the current directory.
 #[derive(Debug, Clone, Default)]
