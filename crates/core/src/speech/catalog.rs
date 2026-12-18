@@ -38,7 +38,10 @@ pub struct SpeechModel {
     pub languages: &'static [(&'static str, u16)],
     /// It hears by itself which of them is spoken.
     pub detects: bool,
-    /// It can be told which names and words to expect.
+    /// It can be told which names and words to expect: in what it is told came before (Whisper, Qwen), or
+    /// as words it leans towards once it has begun one by itself (the transducers of the Parakeet family).
+    /// The engine says so of the file it loaded, and that is what counts when it runs; this is for the
+    /// list, where nothing is loaded.
     pub words: bool,
     /// Its text is tied to the sound, piece by piece (a transducer or a CTC model): it cannot write on by
     /// itself, say a sentence over and over, or add a few polite words after the last one, as a model that
@@ -245,7 +248,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
         languages: &[("en", 40)],
         detects: false,
-        words: false,
+        words: true,
         steady: true,
         work: 712,
         licence: "NVIDIA Open Model License",
@@ -355,7 +358,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
             ("el", 322),
         ],
         detects: true,
-        words: false,
+        words: true,
         steady: true,
         work: 733,
         licence: "CC-BY-4.0",
@@ -399,7 +402,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
             ("el", 353),
         ],
         detects: true,
-        words: false,
+        words: true,
         steady: true,
         work: 729,
         licence: "CC-BY-4.0",
@@ -443,7 +446,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
             ("el", 331),
         ],
         detects: true,
-        words: false,
+        words: true,
         steady: true,
         work: 730,
         licence: "CC-BY-SA-4.0",
@@ -487,7 +490,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
             ("el", 290),
         ],
         detects: true,
-        words: false,
+        words: true,
         steady: true,
         work: 787,
         licence: "OpenMDW-1.1",
@@ -534,7 +537,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
             ("hu", 321),
         ],
         detects: true,
-        words: false,
+        words: true,
         steady: true,
         work: 951,
         licence: "OpenMDW-1.1",
@@ -717,7 +720,7 @@ pub const SPEECH_MODELS: &[SpeechModel] = &[
         sha256: "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
         languages: &[("en", 61)],
         detects: false,
-        words: false,
+        words: true,
         steady: true,
         work: 199,
         licence: "CC-BY-4.0",
@@ -921,6 +924,18 @@ mod tests {
             let writes_freely = ["whisper", "qwen", "cohere"].iter().any(|kind| model.id.contains(kind));
             assert!(!(writes_freely && model.steady), "{}", model.id);
         }
+    }
+
+    #[test]
+    fn the_list_says_of_a_model_what_the_engine_does_with_your_words() {
+        // The engine gives its Parakeet family's transducers the words (`docs/prompting.md` of transcribe.cpp,
+        // and proven here with Parakeet Unified: "Bond X" is written "BondX" once that is one of them).
+        let told = |id: &str| SpeechModel::by_id(id).is_some_and(|model| model.words);
+        let family = ["parakeet-unified-en", "parakeet-ultra", "parakeet-v3", "orukeet", "nemotron-unified"];
+        assert!(family.iter().chain(&["nemotron-3.5", "parakeet-110m"]).all(|id| told(id)));
+        assert!(told("qwen3-1.7b") && told("whisper-large-v3-turbo"));
+        // Cohere's has no place for them, nor have the others' own decoders.
+        assert!(!told("cohere-2") && !told("cohere-2-nano") && !told("gigaam-v4") && !told("granite-5"));
     }
 
     #[test]
