@@ -24,9 +24,10 @@ use atroxabot_core::worktree;
 use atroxabot_core::{
     AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, ClaudeAgent, ClaudeError, ClaudeInfo, ClaudeMcpServer,
     Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error, FollowUp, Kept,
-    Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore, SessionSummary, Verdict,
+    KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore,
+    SessionSummary, Verdict,
 };
-use atroxabot_voice::{Call, CallEvent, CallOptions, VoiceConfig};
+use atroxabot_voice::{Call, CallEvent, CallOptions, DictationEvent, VoiceConfig};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
@@ -38,9 +39,11 @@ use crate::image::{self, ImageAtlas, ImageKey};
 use crate::log;
 use crate::notice::{Leads, Notice, Standing, When};
 use crate::paint::{Painter, Rect};
+use crate::pill::{Floating, Tools};
 use crate::platform;
 use crate::shell::{Cli, Shell};
 use crate::sight::{self, Sight};
+use crate::speech::{Fetched, Speak, SpeechEvent, Voice};
 use crate::text::{Fonts, GlyphAtlas};
 use crate::theme::{Palette, Scheme};
 use crate::titlebar::{self, Command, Grab};
@@ -113,6 +116,8 @@ pub enum WorkerEvent {
     },
     /// Something happened on the voice call.
     Call(CallEvent),
+    /// Something came of speaking to the app: a dictation, a model's download, the user's keys.
+    Speech(SpeechEvent),
     /// The folder picker closed with this folder, if any.
     FolderPicked(Option<String>),
     /// The file picker closed with these files to send along, if any.
@@ -242,6 +247,12 @@ pub enum Action {
     /// Stop the step in progress in this session, so the agent reads at once
     /// what was sent to it meanwhile (it is answered next).
     Interrupt(String),
+    /// Let go of whatever runs this session's turn, which the shell ended itself: it was asked to stop and
+    /// did not. Nothing it still says is heard, and an account's process is closed.
+    Abandon(String),
+    /// Ask this session's account to guess the user's next message, where it guesses only when asked
+    /// (Codex). The guess comes back as an [`AgentEvent::Suggestion`].
+    Suggest(String),
     /// Hand a message the user sent while it works to the turn of a session.
     FollowUp {
         /// The session's id.
@@ -349,6 +360,8 @@ pub enum Action {
     LogUsage(Box<Record>),
     /// Keep the accounts' plan limits for the next start.
     SaveLimits(HashMap<String, Limits>),
+    /// Keep what models the accounts offer for the next start.
+    SaveModels(KnownModels),
     /// Have git do something in a folder.
     Git {
         /// The folder.
@@ -389,6 +402,8 @@ pub enum Action {
     StopSpeaking,
     /// Mute or unmute the microphone.
     Mute(bool),
+    /// Something to do with speaking to the app: listen, download a model, put the words somewhere.
+    Speech(Speak),
     /// Switch and persist the colour scheme.
     SetTheme(Scheme),
     /// Show the data folder in the file manager.
@@ -406,8 +421,6 @@ pub enum Action {
     /// Something happened that the user may need telling of while they look elsewhere: a
     /// notification from the system and a flash of the window, as the settings say.
     Notify(Notice),
-    /// Show a notification now, whatever the window does: the settings' test.
-    TestNotice,
 }
 
 /// Failure to start the app.
@@ -503,6 +516,14 @@ pub struct App {
     mcp: Option<(Vec<McpServer>, McpHub)>,
     /// The voice call in progress.
     call: Option<Call>,
+    /// What listens when the user dictates, once they have a model for it.
+    voice: Voice,
+    /// What shows over the other programs while they dictate into one.
+    pill: Floating,
+    /// When that is drawn next.
+    pill_at: Option<Instant>,
+    /// Esc is taken from the other programs: the user dictates into one.
+    escape_taken: bool,
     scheme: Scheme,
     /// Colours drawn this frame; differs from `scheme` during a cross-fade.
     palette: Palette,
@@ -640,6 +661,10 @@ impl App {
             atlas: GlyphAtlas::default(),
             images: ImageAtlas::default(),
             instances: Vec::new(),
+            voice: Voice::new(proxy.clone()),
+            pill: Floating::default(),
+            pill_at: None,
+            escape_taken: false,
             proxy,
             clipboard: None,
             ui: Ui::default(),
@@ -681,11 +706,14 @@ impl App {
         app.ui.focused = true;
         app.shell.set_icons(provider_icons());
         app.shell.set_limits(stats::load_limits());
+        app.shell.set_models(atroxabot_core::load_models());
         // What the sessions used so far starts the usage log, once.
         app.writer.send(Job::StartUsageLog);
         let mut actions = Vec::new();
         app.shell.start(&mut actions);
         app.apply(actions);
+        // Nothing of it starts unless the user has a model to speak to.
+        app.follow_voice(false);
         app.spawn(|| WorkerEvent::Motion(platform::reduce_motion()));
         // Draw the first frame directly: hidden windows never receive
         // `RedrawRequested` on Windows, so waiting for one would keep the
@@ -716,6 +744,46 @@ impl App {
 
     fn save_config(&mut self) {
         self.writer.send(Job::SaveConfig(Box::new(self.shell.config.clone())));
+        self.follow_voice(false);
+    }
+
+    /// Has what listens go by the settings as they are now; `anew` also when only the models on disk changed.
+    fn follow_voice(&mut self, anew: bool) {
+        self.voice.follow(&self.shell.config, anew);
+        self.shell.speech_trouble(self.voice.trouble());
+    }
+
+    /// What follows whatever happened with speaking: Esc is the app's while the user dictates into another
+    /// program, and the pill shows there.
+    fn after_speech(&mut self) {
+        let taken = self.shell.speaking_elsewhere();
+        if std::mem::replace(&mut self.escape_taken, taken) != taken {
+            self.voice.take_escape(taken);
+        }
+        // One that is on its way is drawn at its own pace.
+        if self.pill_at.is_none() {
+            self.float();
+        }
+    }
+
+    /// Draws the pill over the other programs as it is now, if there is one.
+    fn float(&mut self) {
+        let wanted = self.shell.pill();
+        if wanted.is_none() && !self.pill.is_up() {
+            self.pill_at = None;
+            return;
+        }
+        let tools = Tools {
+            fonts: &self.fonts,
+            atlases: (&mut self.atlas, &mut self.images),
+            palette: &self.palette,
+            renderer: self.renderer.as_mut(),
+            zoom: f32::from(self.zoom) / 100.0,
+            still: self.ui.still,
+            below: self.shell.config.speech.below,
+        };
+        let voice = &self.voice;
+        self.pill_at = self.pill.step(wanted, tools, |picture| voice.show(picture));
     }
 
     /// Runs `job` on a worker thread and posts its result to the event loop.
@@ -946,38 +1014,28 @@ impl App {
         if flash && !self.ui.focused {
             self.window.request_user_attention(Some(UserAttentionType::Informational));
         }
-        let standing = Standing {
-            focused: self.ui.focused,
-            hidden: self.put_away(),
-            shows: notice.session.as_ref().is_some_and(|(_, session)| self.shell.shows(session)),
-        };
+        let standing =
+            Standing { focused: self.ui.focused, hidden: self.put_away(), shows: self.shell.shows(&notice.session.1) };
         if !off && when.tells(standing) {
-            self.deliver(notice, silent, false);
+            self.deliver(notice, silent);
         }
     }
 
-    /// Hands `notice` to the system. A `test` says so in the window when it could not be shown;
-    /// any other only in the log.
-    fn deliver(&mut self, notice: Notice, silent: bool, test: bool) {
+    /// Hands `notice` to the system. That it could not be shown is said in the log only: it came while
+    /// the user looked elsewhere.
+    #[cfg_attr(not(windows), allow(clippy::unused_self, reason = "only Windows keeps what a click leads to"))]
+    fn deliver(&mut self, notice: Notice, silent: bool) {
         #[cfg(windows)]
-        match &self.tray {
-            Some(tray) => {
-                tray.notify(&notice.title, &notice.body(), silent);
-                self.notice_for.add(notice.session);
-                self.notice_at = Some(Instant::now());
-            }
-            None if test => self.shell.notify("Notifications need the tray icon, which could not be started.".into()),
-            None => {}
+        if let Some(tray) = &self.tray {
+            tray.notify(&notice.title, &notice.body(), silent);
+            self.notice_for.add(notice.session);
+            self.notice_at = Some(Instant::now());
         }
         #[cfg(not(windows))]
         {
-            let proxy = self.proxy.clone();
             let shown = std::thread::Builder::new().name("atroxabot-notice".into()).spawn(move || {
                 if let Err(e) = platform::notify(&notice.title, &notice.about, &notice.text, silent) {
                     log::error(format!("cannot show a notification: {e}"));
-                    if test {
-                        let _ = proxy.send_event(WorkerEvent::Problem(format!("Could not show a notification: {e}")));
-                    }
                 }
             });
             if let Err(e) = shown {
@@ -1002,6 +1060,8 @@ impl App {
         let mut actions = Vec::new();
         // The pace a frame is asked for at, for what arrives many times a second.
         let mut pace = None;
+        // Whether it was about speaking, and of that only something the window does not show.
+        let (mut spoken, mut unseen) = (false, false);
         match event {
             WorkerEvent::Tray(TrayEvent::Open) => self.restore(),
             // A click on a notification leads to what it was about.
@@ -1062,6 +1122,23 @@ impl App {
                 }
                 self.shell.call_event(event, &mut actions);
             }
+            WorkerEvent::Speech(event) => {
+                // How loud it is moves what is drawn while they speak anyway; words only show in the window
+                // when they are for it.
+                let level = matches!(event, SpeechEvent::Dictation(DictationEvent::Level(_)));
+                let words = matches!(event, SpeechEvent::Dictation(DictationEvent::Partial { .. }));
+                // What listens is set up for the models that are there: these say that they changed.
+                let anew = matches!(
+                    event,
+                    SpeechEvent::Fetched(_, Fetched::Done) | SpeechEvent::Moved(_) | SpeechEvent::Found(_)
+                );
+                self.shell.speech_event(event, self.ui.focused, &mut actions);
+                if anew {
+                    self.follow_voice(true);
+                }
+                (spoken, unseen) = (true, level || (words && !self.shell.speaking_here()));
+                pace = Some(STREAM_FPS);
+            }
             WorkerEvent::FolderPicked(folder) => self.shell.folder_picked(folder, &mut actions),
             WorkerEvent::PicturePicked(picture) => self.shell.picture_picked(picture),
             WorkerEvent::FilesPicked(files) => self.shell.files_picked(files),
@@ -1070,18 +1147,21 @@ impl App {
                     log::error(format!("Claude Code could not be asked about an account: {e}"));
                 }
                 self.shell.claude_info(&connection, result);
+                self.shell.keep_models(&connection, &mut actions);
             }
             WorkerEvent::CodexInfo { connection, result } => {
                 if let Err(e) = &result {
                     log::error(format!("Codex could not be asked about an account: {e}"));
                 }
                 self.shell.codex_info(&connection, result, &mut actions);
+                self.shell.keep_models(&connection, &mut actions);
             }
             WorkerEvent::AcpInfo { connection, result } => {
                 if let Err(e) = &result {
                     log::error(format!("An account of Antigravity or Grok Build could not be asked about: {e}"));
                 }
                 self.shell.acp_info(&connection, result);
+                self.shell.keep_models(&connection, &mut actions);
             }
             WorkerEvent::LimitsChecked { connection, result } => {
                 match &result {
@@ -1138,6 +1218,12 @@ impl App {
             WorkerEvent::Tools(found) => self.shell.tools_found(found, &mut actions),
         }
         self.apply(actions);
+        if spoken {
+            self.after_speech();
+        }
+        if unseen {
+            return;
+        }
         match pace {
             Some(fps) => self.frame_within(frame_interval(self.refresh, fps)),
             None => self.window.request_redraw(),
@@ -1168,6 +1254,12 @@ impl App {
             Action::StopJobs(session) => self.stop_jobs(&session),
             Action::Stop(session) => self.halt(&session, true),
             Action::Interrupt(session) => self.halt(&session, false),
+            Action::Abandon(session) => self.abandon(&session),
+            Action::Suggest(session) => {
+                if let Some(live) = self.live.get(&session) {
+                    live.suggest();
+                }
+            }
             Action::FollowUp { session, message } => {
                 if let Some(live) = self.live.get(&session) {
                     live.follow_up(*message);
@@ -1350,6 +1442,7 @@ impl App {
             }
             Action::LogUsage(record) => self.writer.send(Job::LogUsage(record)),
             Action::SaveLimits(limits) => self.writer.send(Job::SaveLimits(limits)),
+            Action::SaveModels(models) => self.writer.send(Job::SaveModels(models)),
             Action::Git { folder, job } => {
                 self.spawn(move || WorkerEvent::Git { report: git::run(std::path::Path::new(&folder), job), folder });
             }
@@ -1402,6 +1495,7 @@ impl App {
                 }
             }
             Action::EndCall => self.hang_up(),
+            Action::Speech(asked) => self.voice.run(asked, &self.shell.config),
             Action::Say(text) => {
                 if let Some(call) = &self.call {
                     call.say(&text);
@@ -1463,10 +1557,6 @@ impl App {
             },
             Action::Copy(text) => copy(&mut self.clipboard, &text),
             Action::Notify(notice) => self.tell(notice),
-            Action::TestNotice => {
-                let silent = self.shell.config.notifications.silent;
-                self.deliver(Notice::test(), silent, true);
-            }
         }
     }
 
@@ -1483,6 +1573,23 @@ impl App {
         }
         if let Some(live) = self.live.get(session) {
             live.interrupt(cancel_queued);
+        }
+    }
+
+    /// Lets go of whatever runs the turn of `session`, which the shell has ended: an engine that was asked
+    /// to stop and did not. What it says from now on is not heard (it could begin a turn nobody asked for,
+    /// or end the next one), an API turn is told once more to stop, and an account's process is closed.
+    fn abandon(&mut self, session: &str) {
+        self.renew(session);
+        self.preparing.remove(session);
+        self.retuning.remove(session);
+        if let Some(turn) = self.turns.remove(session) {
+            turn.stop();
+        }
+        // Its worktree is let go once the process has ended.
+        let lease = self.leases.remove(session);
+        if let Some(live) = self.live.remove(session) {
+            retire(live, lease);
         }
     }
 
@@ -1961,6 +2068,14 @@ impl App {
     /// How long the event loop may sleep: until the caret blinks next, a
     /// tooltip shows, or something the shell waits for is due.
     pub fn control_flow(&self) -> ControlFlow {
+        match self.window_due().into_iter().chain(self.pill_at).min() {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        }
+    }
+
+    /// When the window or the shell next has something due, if ever.
+    fn window_due(&self) -> Option<Instant> {
         // Unseen, nothing on screen is due: the caret, a tooltip and the next frame wait until it is seen.
         let seen = !self.unseen() && !self.covered;
         let blink = (seen && self.ui.focused)
@@ -1978,14 +2093,19 @@ impl App {
         // While a frame is put off, waking for the screen any sooner would only spin.
         let screen = blink.into_iter().chain(tip).chain(next_frame).min();
         let screen = screen.map(|at| self.hold.map_or(at, |hold| at.max(hold)));
-        match screen.into_iter().chain(self.gpu_retry).chain(self.look_at).chain(due).min() {
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        }
+        screen.into_iter().chain(self.gpu_retry).chain(self.look_at).chain(due).min()
     }
 
     /// A timer fired: does what the shell has due, and redraws for the caret.
     pub fn wake(&mut self) {
+        let now = Instant::now();
+        if self.pill_at.is_some_and(|at| at <= now) {
+            self.float();
+            // It was the pill's alone: the window shows nothing new.
+            if self.window_due().is_none_or(|at| at > now) {
+                return;
+            }
+        }
         let mut actions = Vec::new();
         self.shell.tick(&mut actions);
         self.apply(actions);
@@ -2087,6 +2207,14 @@ impl Live {
             Self::Claude(agent) => agent.decide(id, verdict),
             Self::Codex(agent) => agent.decide(id, verdict),
             Self::Acp(agent) => agent.decide(id, verdict),
+        }
+    }
+
+    /// Asks for a guess at the user's next message, of an agent that guesses when asked. (Claude Code
+    /// guesses by itself; Antigravity and Grok are never asked anything a person did not send.)
+    fn suggest(&self) {
+        if let Self::Codex(agent) = self {
+            agent.suggest();
         }
     }
 
@@ -2257,6 +2385,8 @@ enum Job {
     LogUsage(Box<Record>),
     /// Keep the accounts' plan limits.
     SaveLimits(HashMap<String, Limits>),
+    /// Keep what models the accounts offer.
+    SaveModels(KnownModels),
     /// List the saved sessions and send them back, with how many files
     /// could not be read.
     ListSessions(mpsc::Sender<(Vec<SessionSummary>, usize)>),
@@ -2282,7 +2412,8 @@ impl Job {
             | Self::DeleteAgent(..)
             | Self::ForgetNotes(..)
             | Self::LogUsage(_)
-            | Self::SaveLimits(_) => false,
+            | Self::SaveLimits(_)
+            | Self::SaveModels(_) => false,
         }
     }
 
@@ -2333,6 +2464,9 @@ impl Job {
                 Ledger::path().and_then(|path| Ledger::append(&path, &record)).map_err(|e| ("log what was used", e))
             }
             (Self::SaveLimits(limits), _) => stats::save_limits(&limits).map_err(|e| ("keep the plan limits", e)),
+            (Self::SaveModels(models), _) => {
+                atroxabot_core::save_models(&models).map_err(|e| ("keep the list of models", e))
+            }
             (Self::Written(done), _) => {
                 // Whoever waited is gone only if the app is closing.
                 let _ = done.send(());

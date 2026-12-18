@@ -32,6 +32,7 @@ mod engine;
 mod error;
 pub mod git;
 mod grok;
+mod known;
 mod mcp;
 mod messages;
 pub mod notes;
@@ -43,6 +44,7 @@ pub mod pull;
 mod responses;
 mod session;
 pub mod skills;
+pub mod speech;
 mod sse;
 pub mod stats;
 pub mod tools;
@@ -75,6 +77,7 @@ pub use config::{Config, Connection, ConnectionKind, McpServer, Notifications, V
 pub use engine::{AgentEvent, ApiEngine, Ask, Control, DISMISSED, FollowUp, Inbox, LimitWindow, Limits, Verdict};
 pub use error::{Error, Result, Told};
 pub use grok::{GROK_INSTALL, connect_grok, find_grok, grok_install, grok_update};
+pub use known::{KnownModel, KnownModels, load_models, save_models};
 pub use mcp::{McpHub, claude_mcp_config};
 pub use responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,

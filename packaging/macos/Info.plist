@@ -24,7 +24,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>AtroxaBot listens to you while you are on a voice call with an agent.</string>
+	<string>AtroxaBot listens to you while you dictate, and while you are on a voice call with an agent.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

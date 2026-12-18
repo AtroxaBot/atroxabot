@@ -186,6 +186,12 @@ impl Ui {
         }
     }
 
+    /// Whether the tooltip of `key` shows this frame.
+    #[must_use]
+    pub fn tells(&self, key: u64) -> bool {
+        self.tip.as_ref().is_some_and(|(shown, ..)| *shown == key)
+    }
+
     /// The tooltip offered this frame, taken to be drawn: what it is of (its key and where it is),
     /// what it says, and for how many seconds it has shown.
     pub fn take_tip(&mut self) -> Option<(u64, Rect, Tip, f32)> {
@@ -355,8 +361,6 @@ pub mod icon {
     pub const HOURGLASS: char = '\u{e296}';
     /// A window: the app's own.
     pub const APP_WINDOW: char = '\u{e426}';
-    /// A paper plane: send.
-    pub const SEND: char = '\u{e152}';
     /// A cup of coffee: stay awake.
     pub const COFFEE: char = '\u{e096}';
     /// A screen: what is on it.
@@ -381,6 +385,26 @@ pub mod icon {
     pub const LAYERS: char = '\u{e529}';
     /// A pulse line: activity.
     pub const ACTIVITY: char = '\u{e038}';
+    /// A keyboard: keys to press.
+    pub const KEYBOARD: char = '\u{e284}';
+    /// Two scripts: the language spoken.
+    pub const LANGUAGES: char = '\u{e0fe}';
+    /// A letter: what is typed.
+    pub const TYPE: char = '\u{e198}';
+    /// The space bar.
+    pub const SPACE: char = '\u{e3dd}';
+    /// An eraser: what is left out.
+    pub const ERASER: char = '\u{e28f}';
+    /// A stopwatch: for how long.
+    pub const TIMER: char = '\u{e1e0}';
+    /// A chip: the processor.
+    pub const CPU: char = '\u{e0a9}';
+    /// Two bars: pause.
+    pub const PAUSE: char = '\u{e12e}';
+    /// A padlock: held in place.
+    pub const LOCK: char = '\u{e10b}';
+    /// A book: words of one's own.
+    pub const BOOK: char = '\u{e05e}';
 }
 
 /// A square ghost button showing `glyph`, faint until hovered. Returns
@@ -649,7 +673,6 @@ mod tests {
             icon::VOLUME,
             icon::HOURGLASS,
             icon::APP_WINDOW,
-            icon::SEND,
             icon::COFFEE,
             icon::MONITOR,
             icon::PULL,
@@ -662,6 +685,16 @@ mod tests {
             icon::MESSAGE,
             icon::LAYERS,
             icon::ACTIVITY,
+            icon::KEYBOARD,
+            icon::LANGUAGES,
+            icon::TYPE,
+            icon::SPACE,
+            icon::ERASER,
+            icon::TIMER,
+            icon::CPU,
+            icon::PAUSE,
+            icon::LOCK,
+            icon::BOOK,
         ];
         for glyph in all {
             assert_eq!(fonts.resolve(FontId::ICON, glyph, None).0, FontId::ICON, "{:x}", u32::from(glyph));

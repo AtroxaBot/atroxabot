@@ -209,6 +209,21 @@ impl Session {
         self.shared.command(Command::Compact)
     }
 
+    /// Asks what the agent would answer `prompt` after the turn that ended last, on a copy of the
+    /// conversation that Codex throws away: nothing of it lands in the thread, and it runs no tools. The
+    /// answer is an [`Event::Sampled`]. It is one request to the model, most of it read from the
+    /// conversation's cache, and it counts towards the account's usage.
+    ///
+    /// Only between turns: asked while one runs or is being started, or before any turn ended, nothing is
+    /// sent. A turn that starts meanwhile withdraws it. Codex's `thread/sample` is experimental (0.165 and
+    /// later): refused, there is no answer and nothing is said.
+    ///
+    /// # Errors
+    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
+    pub fn sample(&self, prompt: &str) -> Result<(), Error> {
+        self.shared.command(Command::Sample { prompt: prompt.to_owned() })
+    }
+
     /// Sends any other request of the app-server protocol; `params` of `null` sends none. Its answer is dropped,
     /// a refusal arrives as an [`Event::Warning`].
     ///

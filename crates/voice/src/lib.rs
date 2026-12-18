@@ -12,7 +12,10 @@
 
 mod audio;
 mod call;
+mod cue;
+mod dictation;
 mod dsp;
+pub mod hear;
 mod provider;
 mod textfilter;
 mod turn;
@@ -21,7 +24,9 @@ mod wav;
 use std::fmt;
 
 pub use audio::{Device, input_devices, output_devices};
-pub use call::{Call, CallEvent, CallOptions, CallState};
+pub use call::{Call, CallEvent, CallOptions, CallState, Hearing};
+pub use cue::{Cue, play};
+pub use dictation::{Dictation, DictationEvent, Setup};
 pub use provider::{PLAYBACK_RATE, synthesize, transcribe};
 
 /// A speech provider.
@@ -140,6 +145,8 @@ pub enum Error {
     Device(String),
     /// A worker thread could not be started.
     Thread(std::io::Error),
+    /// The speech model on this computer could not write down what was said.
+    Hearing(String),
 }
 
 impl fmt::Display for Error {
@@ -151,6 +158,7 @@ impl fmt::Display for Error {
             Self::Response { provider, message } => write!(f, "unexpected answer from {}: {message}", provider.label()),
             Self::Device(message) => write!(f, "audio device: {message}"),
             Self::Thread(source) => write!(f, "could not start a thread: {source}"),
+            Self::Hearing(why) => write!(f, "the speech model: {why}"),
         }
     }
 }

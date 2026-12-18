@@ -278,7 +278,7 @@ fn error_info(info: &Value) -> (String, Option<u16>) {
     }
 }
 
-fn token_usage(usage: &Value) -> TokenUsage {
+pub(crate) fn token_usage(usage: &Value) -> TokenUsage {
     TokenUsage {
         input: number(usage, "inputTokens"),
         cached_input: number(usage, "cachedInputTokens"),

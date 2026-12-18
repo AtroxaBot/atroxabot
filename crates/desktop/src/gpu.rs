@@ -112,6 +112,8 @@ pub struct Renderer {
     /// Raised when the device is lost (driver reset or update, GPU
     /// switched): the renderer must be created again.
     lost: Arc<AtomicBool>,
+    /// What was last drawn beside the window ([`Renderer::draw_aside`]), kept for the next of its size.
+    aside: Option<Aside>,
     /// The window changed size since the surface was set up: it is set up
     /// again once, before the next frame, however many sizes passed by.
     resized: bool,
@@ -204,7 +206,8 @@ impl Renderer {
             return Err(GpuError::Configure(error.to_string()));
         }
         let draw = Draw::new(&device, format);
-        Ok(Self { surface, device, queue, config, draw, lost, resized: false, hidden: false, retried: false })
+        let aside = None;
+        Ok(Self { surface, device, queue, config, draw, lost, aside, resized: false, hidden: false, retried: false })
     }
 
     /// The device was lost: drawing does nothing until the renderer is
@@ -277,6 +280,110 @@ impl Renderer {
         self.queue.present(frame);
         self.retried = false;
         Frame::Drawn
+    }
+
+    /// Draws `instances` over nothing into a picture of `size` pixels that is not the window's, and gives
+    /// its pixels back: blue, green, red and alpha, each colour multiplied by its alpha, row by row from the
+    /// top. For what the app shows outside its window. `None` when there is no GPU to draw with, or it draws
+    /// in a format this cannot read.
+    pub fn draw_aside(
+        &mut self,
+        size: (u32, u32),
+        instances: &[Instance],
+        glyphs: &mut Vec<Upload>,
+        images: &mut Vec<Upload>,
+        scale: f32,
+    ) -> Option<Vec<u8>> {
+        if self.is_lost() || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let format = self.config.format;
+        let swap = match format {
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => false,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => true,
+            _ => return None,
+        };
+        self.draw.upload(&self.queue, glyphs, images);
+        let aside = match self.aside.take() {
+            Some(aside) if aside.size == size => aside,
+            _ => Aside::new(&self.device, format, size),
+        };
+        let mut pixels = aside.drawn(&mut self.draw, &self.device, &self.queue, instances, scale, [0.0; 4]);
+        self.aside = Some(aside);
+        if swap && let Some(pixels) = &mut pixels {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        pixels
+    }
+}
+
+/// A picture beside the window's: what is drawn into, and what its pixels are read back through.
+struct Aside {
+    size: (u32, u32),
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    buffer: wgpu::Buffer,
+    /// Bytes from one row to the next in the buffer: rows are copied out padded to what copies need.
+    row: u32,
+}
+
+impl Aside {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> Self {
+        let (width, height) = size;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("aside"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aside"),
+            size: u64::from(row * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Self { size, texture, view, buffer, row }
+    }
+
+    /// Draws `instances` over `clear` and waits for the pixels, in the texture's own order of colours.
+    fn drawn(
+        &self,
+        draw: &mut Draw,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        instances: &[Instance],
+        scale: f32,
+        clear: [f32; 4],
+    ) -> Option<Vec<u8>> {
+        let (width, height) = self.size;
+        let drawn = draw.encode(device, queue, (&self.view, self.size), instances, scale, clear);
+        let mut copy = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("aside") });
+        copy.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.row), rows_per_image: None },
+            },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        );
+        queue.submit([drawn, copy.finish()]);
+        self.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let pixels = {
+            let mapped = self.buffer.slice(..).get_mapped_range().ok()?;
+            mapped.chunks(self.row as usize).flat_map(|line| &line[..(width * 4) as usize]).copied().collect()
+        };
+        self.buffer.unmap();
+        Some(pixels)
     }
 }
 
@@ -551,41 +658,10 @@ impl Offscreen {
         clear: [f32; 4],
     ) -> Vec<u8> {
         self.draw.upload(&self.queue, glyphs, images);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("snapshot"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: Self::FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let draw = self.draw.encode(&self.device, &self.queue, (&view, (width, height)), instances, scale, clear);
-        // Rows are copied out padded to the alignment copies need.
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("snapshot"),
-            size: u64::from(row * height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut copy = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("snapshot") });
-        copy.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
-            },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        self.queue.submit([draw, copy.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mapped = buffer.slice(..).get_mapped_range().expect("the snapshot buffer was mapped");
-        mapped.chunks(row as usize).flat_map(|line| &line[..(width * 4) as usize]).copied().collect()
+        let aside = Aside::new(&self.device, Self::FORMAT, (width, height));
+        aside
+            .drawn(&mut self.draw, &self.device, &self.queue, instances, scale, clear)
+            .expect("the snapshot buffer was mapped")
     }
 
     /// Draws `instances` `frames` times into a texture of `size`, to measure: the time it took to hand

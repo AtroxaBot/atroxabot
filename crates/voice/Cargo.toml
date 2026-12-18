@@ -14,5 +14,11 @@ ureq.workspace = true
 # why: microphone capture and speaker playback; WASAPI, CoreAudio and ALSA are large unsafe FFI surfaces.
 cpal.workspace = true
 
+# why: hearing on this computer; see the workspace's Cargo.toml. Metal on macOS, Vulkan elsewhere.
+[target.'cfg(target_os = "macos")'.dependencies]
+transcribe-cpp = { workspace = true, features = ["metal"] }
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+transcribe-cpp = { workspace = true, features = ["vulkan"] }
+
 [lints]
 workspace = true

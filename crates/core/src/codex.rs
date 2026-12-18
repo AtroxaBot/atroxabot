@@ -29,6 +29,15 @@ use crate::session::{Session, Spent, ToolUse};
 const INFO_TIMEOUT: Duration = Duration::from_secs(40);
 /// Most of a command's streamed output kept until the command ends and says it whole.
 const OUTPUT_KEPT: usize = 200_000;
+/// Most calls remembered as left running by turns that ended: more than a session has going at once.
+const LEFT_KEPT: usize = 64;
+/// What Codex is asked for a guess at the user's next message ([`CodexAgent::suggest`]). It is put to a
+/// copy of the conversation and never becomes part of it.
+const NEXT_MESSAGE: &str = "Guess the message the user is most likely to send next, in their own words and in \
+    under 20 words. Answer with that message alone: no quotes, no explanation, no tools. If nothing clearly \
+    follows, answer with nothing at all.";
+/// The longest guess worth showing, in characters: more is not a message one takes with a key.
+const GUESS_MOST: usize = 200;
 
 /// Where the user's Codex binary is, if it is installed.
 #[must_use]
@@ -137,6 +146,8 @@ struct Shared {
     questions: HashMap<String, Vec<(String, String)>>,
     /// A message was sent and its turn has not ended.
     awaiting: bool,
+    /// The model the user chose for the turns from now on, until the next turn has taken it.
+    model: Option<String>,
     /// What "always allow" would cover of the commands Codex waits on, by request ([`command_kind`]).
     scopes: HashMap<String, String>,
     /// The kinds of command the user always allows, for as long as the process runs.
@@ -313,7 +324,21 @@ impl CodexAgent {
     /// nothing is started again.
     pub fn retune(&self, model: &str, effort: &str) {
         let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        // The replies from the next turn on are that model's: Codex says a model only when the thread opens.
+        if let Some(model) = some(model) {
+            lock(&self.shared).model = Some(model);
+        }
         self.session.retune(some(model), some(effort));
+    }
+
+    /// Asks Codex to guess the user's next message, which arrives as an [`AgentEvent::Suggestion`] if
+    /// it has one, with what the guess used ([`AgentEvent::Guessed`]). It is one small request on the
+    /// account, mostly read from the conversation's cache, put to a copy of the conversation that Codex
+    /// throws away: nothing is added to the thread and no tool runs. Only between turns; a turn that
+    /// starts meanwhile withdraws it. A Codex that does not know the request (before 0.165) says nothing.
+    pub fn suggest(&self) {
+        // Fails only if the process is gone.
+        let _ = self.session.sample(NEXT_MESSAGE);
     }
 
     /// Stops the turn in progress; the session stays usable.
@@ -537,6 +562,11 @@ struct Mapper {
     text_of: Option<String>,
     /// The calls reported so far, so that none is reported twice.
     calls: HashSet<String>,
+    /// Those of them that have not said their end yet.
+    running: HashSet<String>,
+    /// The calls earlier turns ended without the end of (a command left running in the background, which
+    /// reports when it is done): what one says later is its result, whenever that is. At most [`LEFT_KEPT`].
+    left: HashSet<String>,
     /// What each command printed so far, until it ends and says it whole.
     printed: HashMap<String, String>,
     /// What each file change is, for the approval that asks about it.
@@ -564,6 +594,17 @@ fn search_done(action: Option<&Value>) -> String {
         (url, "") => format!("Opened {url}"),
         (url, pattern) => format!("Looked for \"{pattern}\" in {url}"),
     }
+}
+
+/// What of a guess at the next message is worth showing: its words on one line, without the quotes a
+/// model may put around them. Nothing when it has no words (asked to say nothing, a model may answer
+/// with a dash or with dots), or more of them than a message one takes with a key.
+fn offerable(guess: &str) -> Option<String> {
+    let line = guess.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quote = |c: char| matches!(c, '"' | '`' | '\u{201c}' | '\u{201d}' | '\u{ab}' | '\u{bb}');
+    let line = line.trim_matches(quote).trim();
+    let says = line.chars().any(char::is_alphanumeric);
+    (says && line.chars().count() <= GUESS_MOST).then(|| line.to_owned())
 }
 
 /// What a failed turn is called: the user's to fix where it can be.
@@ -631,6 +672,7 @@ impl Mapper {
     /// Reports the call `id` of `tool` with `input`, once.
     fn call(&mut self, id: &str, tool: &str, input: &Value, out: &mut Vec<AgentEvent>) {
         if self.calls.insert(id.to_owned()) {
+            self.running.insert(id.to_owned());
             self.begin(out);
             self.text_of = None;
             let call =
@@ -644,6 +686,8 @@ impl Mapper {
         let failed = |status: sdk::ItemStatus| {
             matches!(status, sdk::ItemStatus::Failed | sdk::ItemStatus::Declined | sdk::ItemStatus::Interrupted)
         };
+        // Looked at once the item is read: one that is only ever said complete is a call first.
+        let ended = done.then(|| item.id().to_owned());
         let result = |id: String, output: String, is_error: bool| AgentEvent::ToolResult { id, output, is_error };
         match item {
             // A message that streamed was written already. A plan it proposes is words of its reply too.
@@ -761,6 +805,9 @@ impl Mapper {
             sdk::Item::Compaction { .. } => self.summarised(out),
             // The user's own words are reported apart; what else there is has no place in a conversation.
             sdk::Item::UserMessage { .. } | sdk::Item::Other { .. } => {}
+        }
+        if let Some(id) = ended {
+            self.running.remove(&id);
         }
     }
 
@@ -891,6 +938,11 @@ impl Mapper {
         self.changes.clear();
         self.refused.clear();
         self.refusals = 0;
+        // What the turn began and did not see the end of may still say it: a build goes on without its turn.
+        if self.left.len() + self.running.len() > LEFT_KEPT {
+            self.left.clear();
+        }
+        self.left.extend(self.running.drain().take(LEFT_KEPT));
     }
 
     /// What a turn that ended still says: a command it left running in the background reports when it
@@ -899,14 +951,28 @@ impl Mapper {
     /// stop) ends nothing.
     fn late(&mut self, event: sdk::Event) -> Vec<AgentEvent> {
         let sdk::Event::ItemCompleted(item) = event else { return Vec::new() };
-        let mut out = Vec::new();
-        self.item(item, true, &mut out);
-        // Reporting it began a reply and kept what a turn keeps: none runs.
-        self.replying = false;
-        self.text_of = None;
+        let result = self.result_of(item);
+        // Nothing of a turn is kept between turns.
         self.calls.clear();
         self.printed.clear();
-        self.changes.clear();
+        result
+    }
+
+    /// The result of a call an earlier turn made, which ends only now: it goes to that call, in the reply
+    /// that holds it. The turn that runs meanwhile, if one does, is left as it is: the call is not one of
+    /// its own, and no words of its reply are broken off for it.
+    fn result_of(&mut self, item: sdk::Item) -> Vec<AgentEvent> {
+        let id = item.id().to_owned();
+        self.left.remove(&id);
+        let own = self.calls.contains(&id);
+        let (replying, text_of, compacted) = (self.replying, self.text_of.take(), self.compacted);
+        let mut out = Vec::new();
+        self.item(item, true, &mut out);
+        (self.replying, self.text_of, self.compacted) = (replying, text_of, compacted);
+        if !own {
+            self.calls.remove(&id);
+        }
+        self.changes.remove(&id);
         out.retain(|event| matches!(event, AgentEvent::ToolResult { .. }));
         out
     }
@@ -927,6 +993,11 @@ impl Mapper {
         if of_a_turn && between_turns() {
             return self.late(event);
         }
+        // A command an earlier turn left running ends during this one: no call of this turn's.
+        let event = match event {
+            sdk::Event::ItemCompleted(item) if self.left.contains(item.id()) => return self.result_of(item),
+            event => event,
+        };
         let mut out = Vec::new();
         match event {
             sdk::Event::Ready { thread_id, model, resumed, .. } => {
@@ -938,6 +1009,9 @@ impl Mapper {
                 }
             }
             sdk::Event::TurnStarted { .. } => {
+                if let Some(model) = lock(&self.shared).model.take() {
+                    self.model = model;
+                }
                 self.output_before = self.total.output;
                 self.spent = Usage::default();
                 out.push(AgentEvent::Working);
@@ -988,6 +1062,7 @@ impl Mapper {
                 self.plans += 1;
                 let id = format!("plan-{}-{}", crate::session::new_id(), self.plans);
                 self.call(&id, "TodoWrite", &json!({ "todos": todos }), &mut out);
+                self.running.remove(&id);
                 out.push(AgentEvent::ToolResult { id, output: "The plan was updated.".to_owned(), is_error: false });
             }
             sdk::Event::TokenUsage { last, total, context_window } => {
@@ -1098,6 +1173,22 @@ impl Mapper {
             }
             sdk::Event::Warning(text) if self.replying => out.push(AgentEvent::Status(text)),
             sdk::Event::Compacted => self.summarised(&mut out),
+            sdk::Event::Sampled { text, usage } => {
+                if usage.input + usage.output > 0 {
+                    let usage = Usage {
+                        input_tokens: usage.input,
+                        output_tokens: usage.output,
+                        cached_tokens: usage.cached_input,
+                        cache_write_tokens: usage.cache_write_input,
+                    };
+                    out.push(AgentEvent::Guessed { model: self.model.clone(), usage });
+                }
+                // A guess is for the conversation as it stood: not once the user has written on.
+                let waiting = !self.replying && !lock(&self.shared).awaiting;
+                if let Some(guess) = text.as_deref().and_then(offerable).filter(|_| waiting) {
+                    out.push(AgentEvent::Suggestion(guess));
+                }
+            }
             sdk::Event::ModelRerouted { from, to } => {
                 out.push(AgentEvent::Note(format!("Codex answered with {to} instead of {from}.")));
                 self.model = to;
@@ -1554,6 +1645,108 @@ mod tests {
         assert_eq!(refused.last(), Some(&AgentEvent::TurnEnded { problem: Some("refused".into()) }));
     }
 
+    /// The user stops a turn whose build still runs, and goes on with the next message: the build ends
+    /// while that turn works (seen with 0.178.0: 17 s after the stop). Its result is the stopped reply's
+    /// call's, never a call of the turn that runs, whose words it does not break off either.
+    #[test]
+    fn a_command_that_outlives_a_stopped_turn_ends_in_its_own_call() {
+        let mut mapper = Mapper::default();
+        lock(&mapper.shared).awaiting = true;
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        let build = |status, output: Option<&str>| sdk::Event::ItemCompleted(command("build", status, output, Some(0)));
+        let started = mapper.map(sdk::Event::ItemStarted(command("build", sdk::ItemStatus::InProgress, None, None)));
+        assert!(matches!(&started[..], [AgentEvent::ToolCall(call)] if call.id == "build"));
+        // What ends within the turn is not left over, and neither is a plan, which is its own result.
+        mapper.map(sdk::Event::ItemStarted(command("look", sdk::ItemStatus::InProgress, None, None)));
+        mapper.map(sdk::Event::ItemCompleted(command("look", sdk::ItemStatus::Completed, Some("ok"), Some(0))));
+        mapper.map(sdk::Event::Plan { steps: Vec::new() });
+        let stopped = mapper.map(completed(sdk::TurnStatus::Interrupted, Some("interrupted")));
+        assert_eq!(stopped.last(), Some(&AgentEvent::TurnEnded { problem: None }));
+        assert_eq!(mapper.left, HashSet::from(["build".to_owned()]));
+        assert!(mapper.running.is_empty());
+
+        // The next message's turn writes; the build ends in the middle of a sentence.
+        lock(&mapper.shared).awaiting = true;
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t2".into() });
+        assert_eq!(mapper.map(delta("m", "Going ")), [AgentEvent::Text("Going ".into())]);
+        mapper.map(sdk::Event::OutputDelta { item_id: "build".into(), text: "[4/4] Link".into() });
+        let late = mapper.map(build(sdk::ItemStatus::Completed, Some("Built.")));
+        assert_eq!(late, [AgentEvent::ToolResult { id: "build".into(), output: "Built.".into(), is_error: false }]);
+        assert_eq!(mapper.map(delta("m", "on.")), [AgentEvent::Text("on.".into())], "the same paragraph");
+        assert!(mapper.left.is_empty() && mapper.printed.is_empty());
+        // What this turn runs is its own, as ever.
+        let own = mapper.map(sdk::Event::ItemStarted(command("test", sdk::ItemStatus::InProgress, None, None)));
+        assert!(matches!(&own[..], [AgentEvent::ToolCall(call)] if call.id == "test"));
+        let ended = mapper.map(completed(sdk::TurnStatus::Completed, None));
+        assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }));
+        assert_eq!(mapper.left, HashSet::from(["test".to_owned()]));
+
+        // Sent, and not announced yet: a result that comes now is still only a result.
+        lock(&mapper.shared).awaiting = true;
+        let early =
+            mapper.map(sdk::Event::ItemCompleted(command("test", sdk::ItemStatus::Completed, Some("ok"), Some(0))));
+        assert_eq!(early, [AgentEvent::ToolResult { id: "test".into(), output: "ok".into(), is_error: false }]);
+        assert!(!mapper.replying, "no reply began for it");
+    }
+
+    /// Codex's guess at the next message is passed on while the user has not gone on, cleaned of what
+    /// is no message; what it used is always said, under the model the session thinks with by then.
+    #[test]
+    fn a_guess_at_the_next_message_is_shown_only_while_it_fits() {
+        let mut mapper = Mapper { model: "gpt-6.1-sol".into(), ..Mapper::default() };
+        let used = sdk::TokenUsage { input: 9000, cached_input: 8800, output: 12, total: 9012, ..tokens(0, 0, 0) };
+        let guess = |text: Option<&str>| sdk::Event::Sampled { text: text.map(str::to_owned), usage: used };
+        let cost = |model: &str| AgentEvent::Guessed {
+            model: model.into(),
+            usage: Usage { input_tokens: 9000, output_tokens: 12, cached_tokens: 8800, cache_write_tokens: 0 },
+        };
+        let said = mapper.map(guess(Some(" \u{201c}Run the\n tests\u{201d} ")));
+        assert_eq!(said, [cost("gpt-6.1-sol"), AgentEvent::Suggestion("Run the tests".into())]);
+        // Nothing to say, said in a model's ways; and an answer that is no message.
+        for nothing in [None, Some(""), Some("-"), Some("\u{2026}"), Some("\"\"")] {
+            assert_eq!(mapper.map(guess(nothing)), [cost("gpt-6.1-sol")], "{nothing:?}");
+        }
+        let long = "word ".repeat(60);
+        assert_eq!(mapper.map(guess(Some(&long))), [cost("gpt-6.1-sol")]);
+        // A request that used nothing (refused before it reached the model) is not counted.
+        let free = sdk::Event::Sampled { text: None, usage: tokens(0, 0, 0) };
+        assert!(mapper.map(free).is_empty());
+
+        // The user chose another model and wrote on: the guess that still comes is not shown, and the
+        // replies from this turn on are the new model's.
+        lock(&mapper.shared).model = Some("gpt-6.3-astra".into());
+        lock(&mapper.shared).awaiting = true;
+        assert_eq!(mapper.map(guess(Some("Run the tests"))), [cost("gpt-6.1-sol")]);
+        mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+        assert_eq!(mapper.map(guess(Some("Run the tests"))), [cost("gpt-6.3-astra")]);
+        let ended = mapper.map(completed(sdk::TurnStatus::Completed, None));
+        assert!(ended.iter().any(|e| matches!(e, AgentEvent::ReplyEnded { model, .. } if model == "gpt-6.3-astra")));
+        assert_eq!(mapper.map(guess(Some("Commit it")))[1], AgentEvent::Suggestion("Commit it".into()));
+    }
+
+    /// The question a guess is asked with is one every guess pays for.
+    #[test]
+    fn the_question_for_a_guess_stays_short() {
+        assert!(NEXT_MESSAGE.len() < 260 && !NEXT_MESSAGE.contains("  "), "{NEXT_MESSAGE}");
+    }
+
+    /// However many calls turns leave running, only so many are remembered.
+    #[test]
+    fn what_turns_leave_running_is_kept_within_bounds() {
+        let mut mapper = Mapper::default();
+        for turn in 0..4 {
+            lock(&mapper.shared).awaiting = true;
+            mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
+            for call in 0..LEFT_KEPT - 1 {
+                let id = format!("{turn}-{call}");
+                mapper.map(sdk::Event::ItemStarted(command(&id, sdk::ItemStatus::InProgress, None, None)));
+            }
+            mapper.map(completed(sdk::TurnStatus::Completed, None));
+            assert!(mapper.left.len() <= LEFT_KEPT, "{} kept", mapper.left.len());
+            assert!(mapper.left.contains(&format!("{turn}-0")), "the latest turn's are the ones kept");
+        }
+    }
+
     #[test]
     fn always_allow_covers_a_kind_of_command_and_nothing_hidden_behind_it() {
         let kind = |line: &str| command_kind(&wants("1", line));
@@ -1958,6 +2151,61 @@ mod live {
                 assert!(said, "the reply carries the reason: {:?}", session.entries);
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// After a real turn the installed Codex is asked for a guess at the next message, as the app asks
+    /// it: it says what the guess used (most of it read from the turn's cache), and nothing of the
+    /// question lands in the conversation. Whether it has a guess is the model's to say, and is printed.
+    /// Two small requests on the owner's plan:
+    /// `cargo test -p atroxabot-core codex::live::a_real_guess -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "starts the real Codex binary and uses a little of the owner's usage"]
+    fn a_real_guess_is_made_beside_the_conversation() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-codex-guess-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agent = Agent {
+            instructions: "Answer in one short sentence. Use no tools.".into(),
+            autonomy: Autonomy::ReadOnly,
+            memory: false,
+            ..Agent::new("Echo")
+        };
+        let own = Connection { kind: crate::config::ConnectionKind::Codex, ..Connection::default() };
+        let (events, inbox) = mpsc::channel();
+        let mut session = Session { workdir: dir.display().to_string(), ..Session::new(&agent.id) };
+        let live = CodexAgent::connect(&agent, &own, &session, &[], move |event| drop(events.send(event))).unwrap();
+        let asked = "I am about to rename my function `parse` to `read`. Ask me only whether to go ahead.";
+        live.send(asked, &[]).unwrap();
+        loop {
+            let event = inbox.recv_timeout(Duration::from_secs(180)).expect("the turn ends in time");
+            session.apply(&event);
+            match event {
+                AgentEvent::TurnEnded { problem } => break assert_eq!(problem, None, "the turn ended well"),
+                AgentEvent::Disconnected(why) => panic!("the binary stopped: {why:?}"),
+                _ => {}
+            }
+        }
+        let before = session.entries.len();
+        live.suggest();
+        let (mut used, mut guess) = (None, None);
+        // The guess follows what it used at once, or not at all.
+        while let Ok(event) = inbox.recv_timeout(Duration::from_secs(if used.is_some() { 2 } else { 90 })) {
+            session.apply(&event);
+            match event {
+                AgentEvent::Guessed { usage, .. } => used = Some(usage),
+                AgentEvent::Suggestion(text) => guess = Some(text),
+                AgentEvent::Disconnected(why) => panic!("the binary stopped: {why:?}"),
+                other => assert!(
+                    !matches!(other, AgentEvent::ReplyStarted | AgentEvent::Working | AgentEvent::ToolCall(_)),
+                    "a guess starts nothing: {other:?}"
+                ),
+            }
+        }
+        live.close();
+        let used = used.expect("Codex answered thread/sample");
+        println!("guess: {guess:?}; used: {used:?}");
+        assert!(used.input_tokens > 0 && used.output_tokens < 400, "{used:?}");
+        assert_eq!(session.entries.len(), before, "nothing of it is in the conversation");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

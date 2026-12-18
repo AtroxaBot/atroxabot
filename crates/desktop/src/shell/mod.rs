@@ -29,11 +29,13 @@ mod sidebar;
 mod skills;
 #[cfg(test)]
 pub(crate) mod snapshot;
+mod speech;
 mod spotlight;
 mod stats;
 mod thread;
 mod tools;
 mod update;
+mod voice;
 mod warm;
 mod widgets;
 mod worktrees;
@@ -46,8 +48,8 @@ use atroxabot_core::notes;
 use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
-    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, LimitWindow, Limits, Model, Notifications,
-    SearchHit, Session, SessionSummary, Verdict, unix_now,
+    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, KnownModels, LimitWindow, Limits, Model,
+    Notifications, SearchHit, Session, SessionSummary, Verdict, unix_now,
 };
 use atroxabot_voice::CallEvent;
 use winit::event::KeyEvent;
@@ -79,6 +81,12 @@ use crate::ui::{ButtonStyle, Ui, button, edit_key, icon, icon_button, id};
 const DEFAULT_CLAUDE: &str = "claude-opus-5-5";
 /// Most of an earlier conversation handed to a Claude account that takes it over, in bytes.
 const TAKEOVER_BUDGET: usize = 24_000;
+/// How long a turn gets to stop when asked, before Stop pressed again ends it in the app: longer than any
+/// engine takes to stop, and than a second press that was not meant.
+const STOP_PATIENCE: Duration = Duration::from_secs(3);
+/// How full a window of an account's plan may be for the app to still ask it for a guess at the next
+/// message: what is left after that is for the work.
+const GUESS_UNTIL: f64 = 0.9;
 
 /// What is open over the screen.
 enum Modal {
@@ -189,6 +197,10 @@ pub struct Shell {
     /// that is no longer has just been left (`warm.rs`).
     looked: Option<String>,
     modal: Option<Modal>,
+    /// The modal that shows was opened by the press of the mouse that is down, or was down last (the
+    /// microphone is held to speak, so it acts when it is pressed): letting go of that press is no click
+    /// beside it.
+    modal_by_press: bool,
     /// The side panel floats over the session (the window has no room to
     /// set it beside it): Esc and a click outside it close it.
     panel_floats: bool,
@@ -227,6 +239,9 @@ pub struct Shell {
     icons: HashMap<String, String>,
     /// Where each Claude account's plan limits stand, as last reported, by connection id.
     limits: HashMap<String, Limits>,
+    /// The models each account offered the last time it said so, by connection id: what a session's
+    /// model is called until its account answers.
+    known_models: KnownModels,
     /// How asking each account where its plan limits stand goes, by connection id (`plan.rs`).
     checks: HashMap<String, plan::Check>,
     /// The answers being given to the question the agent asks.
@@ -265,6 +280,8 @@ pub struct Shell {
     connectors: HashMap<String, Connectors>,
     /// The message being sent goes on after a usage limit stopped its session (`limits.rs`).
     going_on: bool,
+    /// What the app knows of speaking to it, and what is being said (`speech.rs`).
+    speech: speech::SpeechView,
 }
 
 impl Shell {
@@ -288,6 +305,7 @@ impl Shell {
             current: None,
             looked: None,
             modal,
+            modal_by_press: false,
             panel_floats: false,
             composer: Composer::default(),
             menu: None,
@@ -310,6 +328,7 @@ impl Shell {
             renaming: None,
             icons: HashMap::new(),
             limits: HashMap::new(),
+            known_models: KnownModels::new(),
             checks: HashMap::new(),
             question: None,
             confirm_delete: None,
@@ -326,6 +345,7 @@ impl Shell {
             updater: Updater::default(),
             connectors: HashMap::new(),
             going_on: false,
+            speech: speech::SpeechView::default(),
         }
     }
 
@@ -343,6 +363,7 @@ impl Shell {
         }
         // What was merged or left behind since the last run is cleaned up.
         self.sweep_worktrees(actions);
+        self.look_at_speech(actions);
     }
 
     /// What a skill library job came to.
@@ -361,6 +382,11 @@ impl Shell {
     /// The accounts' plan limits as they were last reported, kept from earlier runs.
     pub fn set_limits(&mut self, limits: HashMap<String, Limits>) {
         self.limits = limits;
+    }
+
+    /// The models the accounts offered when the app last ran.
+    pub fn set_models(&mut self, models: KnownModels) {
+        self.known_models = models;
     }
 
     /// Asks Claude Code (or Codex, Antigravity, Grok Build) what the account `connection` offers.
@@ -652,12 +678,41 @@ impl Shell {
     /// Has the message box show what was written for the open session, or
     /// for the selected agent's next one.
     fn show_draft(&mut self) {
-        let owner = match (&self.current, &self.agent) {
-            (Some(session), _) => session.clone(),
-            (None, Some(agent)) => composer::next_of(agent),
-            (None, None) => return,
-        };
-        self.composer.show(&owner);
+        if let Some(owner) = self.draft_owner() {
+            self.composer.show(&owner);
+        }
+    }
+
+    /// Whose message the message box holds: the open session's, or the selected agent's next one.
+    fn draft_owner(&self) -> Option<String> {
+        match (&self.current, &self.agent) {
+            (Some(session), _) => Some(session.clone()),
+            (None, Some(agent)) => Some(composer::next_of(agent)),
+            (None, None) => None,
+        }
+    }
+
+    /// A quick model of `connection`, for a small job nobody chose a model for: what an account calls its
+    /// quickest, or one of the provider's that is named like one. Empty when none is known.
+    fn quick_model(&self, connection: &Connection) -> String {
+        /// What makers call their quick models.
+        const QUICK: [&str; 6] = ["haiku", "flash-lite", "nano", "mini", "flash", "small"];
+        if connection.kind == ConnectionKind::ClaudeAgent {
+            return "haiku".to_owned();
+        }
+        let Some(Models::Ready(models)) = self.models.get(&connection.id) else { return String::new() };
+        let named = |word: &&str| models.iter().find(|model| model.id.to_lowercase().contains(*word));
+        QUICK.iter().find_map(named).or(models.first()).map(|model| model.id.clone()).unwrap_or_default()
+    }
+
+    /// What the model that tidies what was said is called.
+    fn tidy_model_label(&self, connection: &Connection) -> String {
+        let chosen = &self.config.speech.tidy_model;
+        let model = if chosen.is_empty() { self.quick_model(connection) } else { chosen.clone() };
+        if model.is_empty() {
+            return "Choose a model".to_owned();
+        }
+        self.model_choices(connection).into_iter().find(|choice| choice.value == model).map_or(model, |c| c.label)
     }
 
     fn thread(&self) -> Option<&Thread> {
@@ -1409,11 +1464,18 @@ impl Shell {
         actions.push(Action::SaveConfig);
     }
 
-    /// Stops the open session's turn, and what it was saying.
+    /// Stops the open session's turn, and what it was saying. Asked again when the turn had its time to
+    /// stop and did not, the turn ends here ([`Shell::abandon`]): Stop always ends a turn.
     fn stop(&mut self, actions: &mut Vec<Action>) {
         let Some(thread) = self.thread_mut().filter(|thread| thread.busy) else { return };
+        if thread.stop_asked.is_some_and(|asked| asked.elapsed() >= STOP_PATIENCE) {
+            let session = thread.session.id.clone();
+            self.abandon(&session, actions);
+            return;
+        }
         thread.queued = None;
         thread.stopping = true;
+        thread.stop_asked.get_or_insert_with(Instant::now);
         "Stopping…".clone_into(&mut thread.status);
         actions.push(Action::Stop(thread.session.id.clone()));
         if let Some(call) = &mut self.call {
@@ -1421,6 +1483,30 @@ impl Shell {
             actions.push(Action::StopSpeaking);
             actions.push(Action::FinishReply);
         }
+    }
+
+    /// Ends the turn of `session` in the app, whatever runs it: the user asked it to stop, and it did not.
+    /// Its engine is let go and no longer heard (an account's process is closed, and what it ran in the
+    /// background with it; the next message starts another, which takes the conversation up again). What
+    /// the turn wrote so far stays, and what waited goes where it does after any stop.
+    fn abandon(&mut self, session: &str, actions: &mut Vec<Action>) {
+        let Some(thread) = self.threads.get_mut(session).filter(|thread| thread.busy) else { return };
+        // Asked for, however it came about; and nothing of the engine's own queue is still to come.
+        (thread.stopping, thread.live, thread.more) = (true, false, 0);
+        actions.push(Action::Abandon(session.to_owned()));
+        self.agent_event(session, AgentEvent::TurnEnded { problem: None }, actions);
+        if let Some(thread) = self.threads.get_mut(session)
+            && thread.background_lost()
+        {
+            actions.push(Action::SaveSession(Box::new(thread.session.clone())));
+        }
+    }
+
+    /// Whether Stop, pressed now, ends the open session's turn in the app: it was asked to stop a while ago.
+    pub(super) fn stops_here(&self) -> bool {
+        self.thread().is_some_and(|thread| {
+            thread.busy && thread.stop_asked.is_some_and(|asked| asked.elapsed() >= STOP_PATIENCE)
+        })
     }
 
     /// The user talked over the agent: its turn stops, and the rest of its
@@ -1473,25 +1559,15 @@ impl Shell {
         // What a subagent's response used is logged too, apart: it is no reply of the session's.
         if let AgentEvent::Sub { event: inner, .. } = &event
             && let AgentEvent::ReplyEnded { model, usage, cost, .. } = inner.as_ref()
+            && let Some(record) = used_apart(&thread.session, model, *usage, *cost)
         {
-            let reply = atroxabot_core::Reply {
-                model: model.clone(),
-                usage: *usage,
-                cost: *cost,
-                at: unix_now(),
-                ..atroxabot_core::Reply::default()
-            };
-            let spent = Session {
-                id: thread.session.id.clone(),
-                agent: thread.session.agent.clone(),
-                entries: vec![atroxabot_core::Entry::from(reply)],
-                ..Session::default()
-            };
-            if let Some(record) = Ledger::collect(std::slice::from_ref(&spent)).records.pop()
-                && record.input + record.output > 0
-            {
-                actions.push(log_usage(record, thread, &self.agents, &self.config));
-            }
+            actions.push(log_usage(record, thread, &self.agents, &self.config));
+        }
+        // So is what a guess at the next message used: tokens of the account's, and no response to count.
+        if let AgentEvent::Guessed { model, usage } = &event
+            && let Some(record) = used_apart(&thread.session, model, *usage, 0.0)
+        {
+            actions.push(log_usage(Record { part: true, ..record }, thread, &self.agents, &self.config));
         }
         // What a response used goes to the usage log, which outlives the session: a record, or one
         // for each model its turn's requests were counted for.
@@ -1508,6 +1584,8 @@ impl Shell {
             thread.begin_turn();
         }
         let (mut resend, mut give_back, mut send_waiting, mut out_of_usage) = (None, false, None, false);
+        // The turn ended as it should: neither stopped, nor failed, nor out of usage.
+        let mut ended_well = false;
         // What the user may need telling of while they look elsewhere, in the conversation's words.
         let mut news: Option<(Kind, String)> = None;
         let ended = matches!(event, AgentEvent::TurnEnded { .. });
@@ -1572,6 +1650,7 @@ impl Shell {
                     if !version.is_empty() {
                         known.version = version;
                     }
+                    self.keep_models(&account, actions);
                 }
             }
             // Only between turns: one that started since makes it stale.
@@ -1586,6 +1665,7 @@ impl Shell {
                 }
                 let took = thread.started.map_or(Duration::ZERO, |at| at.elapsed());
                 let failed = problem.clone();
+                ended_well = failed.is_none() && !stopped && !out;
                 thread.end_turn(problem);
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
                 // A Claude account's process is asked what its context holds now (an API engine said so itself).
@@ -1674,6 +1754,30 @@ impl Shell {
         if let Some((kind, said)) = news {
             self.tell(session, kind, &said, actions);
         }
+        // Last, when it is known that nothing went on by itself: the account is asked what comes next.
+        if ended_well && self.asks_for_a_guess(session) {
+            actions.push(Action::Suggest(session.to_owned()));
+        }
+    }
+
+    /// Whether the account of `session`, whose turn just ended well, is asked to guess the user's next
+    /// message: a Codex account (Claude Code guesses by itself, and nothing is ever asked of Antigravity
+    /// or Grok that a person did not send), while the setting is on, the session waits for the user with
+    /// nothing in line, no call is on in it, and the account's plan has room left. A guess is a request
+    /// on the account: one that would not be shown, or that takes from the last of a window, is not made.
+    fn asks_for_a_guess(&self, session: &str) -> bool {
+        let Some(thread) = self.threads.get(session) else { return false };
+        let waits = thread.live && !thread.busy && thread.queued.is_none() && thread.follow_ups.is_empty();
+        let codex = self.config.connection(&thread.sent_on).is_some_and(|on| on.kind == ConnectionKind::Codex);
+        let on_call = self.call.as_ref().is_some_and(|call| call.session == session);
+        let now = unix_now();
+        // A window that has started over since it was last said is not the one that was full.
+        let full = |window: &LimitWindow| window.used >= GUESS_UNTIL && (window.resets == 0 || window.resets > now);
+        let short = self
+            .limits
+            .get(&thread.session.account)
+            .is_some_and(|limits| limits.status == "rejected" || limits.windows.iter().any(full));
+        self.suggesting() && waits && codex && !on_call && !short
     }
 
     /// Asks for the user to be told that `kind` happened in `session`, in the words `said`:
@@ -1835,6 +1939,7 @@ impl Shell {
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, scheme: Scheme, actions: &mut Vec<Action>) {
         let t = p.theme;
         self.mark_place();
+        self.follow_speaker(actions);
         // In streamer mode the text engine itself leaves out what is private, wherever it is drawn.
         if p.fonts.veil(self.config.streamer) {
             self.threads.values_mut().for_each(Thread::lay_out_again);
@@ -1895,9 +2000,13 @@ impl Shell {
         }
 
         ui.blocker = list;
+        if ui.pressed {
+            self.modal_by_press = !modal_was_open && self.modal.is_some();
+        }
         let released = ui.released;
-        ui.released = released && modal_was_open;
+        ui.released = released && modal_was_open && !self.modal_by_press;
         self.draw_modal(p, ui, view, scheme, actions);
+        self.follow_choosing(actions);
         ui.released = released;
         ui.blocker = None;
         self.draw_menu(p, ui, actions);
@@ -2283,6 +2392,10 @@ impl Shell {
             }
             return;
         }
+        // While the user speaks to the message box, Enter and Esc are about that.
+        if event.state.is_pressed() && self.speaking_key(enter && !mods.shift_key(), escape, actions) {
+            return;
+        }
         // Shortcuts of the screen itself.
         if let Some(back) = travel_key(&event.logical_key, mods) {
             self.travel(back, actions);
@@ -2516,6 +2629,10 @@ impl Shell {
             CallEvent::State(state) => call.state = state,
             CallEvent::Level { input, output } => (call.input, call.output) = (input, output),
             CallEvent::Utterance(text) => {
+                // What this computer heard is written the user's way: their own words, no hesitations.
+                let how = &self.config.speech;
+                let written = if call.here { atroxabot_core::speech::finish(&text, how) } else { String::new() };
+                let text = if written.is_empty() { text } else { written };
                 call.heard.clone_from(&text);
                 self.send(&text, true, Vec::new(), actions);
             }
@@ -2597,6 +2714,25 @@ fn last_words(session: &Session) -> &str {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+/// The record of a response that is no reply of `session`'s own (a subagent's, a guess at the next
+/// message): what `model` used for it, counted today. None when it used nothing.
+fn used_apart(session: &Session, model: &str, usage: atroxabot_core::Usage, cost: f64) -> Option<Record> {
+    let reply = atroxabot_core::Reply {
+        model: model.to_owned(),
+        usage,
+        cost,
+        at: unix_now(),
+        ..atroxabot_core::Reply::default()
+    };
+    let spent = Session {
+        id: session.id.clone(),
+        agent: session.agent.clone(),
+        entries: vec![atroxabot_core::Entry::from(reply)],
+        ..Session::default()
+    };
+    Ledger::collect(std::slice::from_ref(&spent)).records.pop().filter(|record| record.input + record.output > 0)
 }
 
 /// What logs `record` of what the turn of `thread` used: under the provider it runs on, with that
@@ -3090,6 +3226,40 @@ mod tests {
         paint(&mut shell, &mut ui);
         assert_eq!((shell.current.as_deref(), order(&shell).as_str()), (Some("b"), "b c a"));
         assert!(shell.drag.is_none());
+    }
+
+    #[test]
+    fn what_a_press_opens_stays_when_the_mouse_is_let_go() {
+        // Nobody chose a speech model: the microphone, which acts when it is pressed, shows the models.
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        shell.start(&mut Vec::new());
+        let mut ui = Ui::default();
+        let microphone = (1164.0, 851.0);
+        frame(&mut shell, &mut ui, microphone, false);
+        assert!(shell.modal.is_none());
+        ui.press(1.0);
+        paint(&mut shell, &mut ui);
+        assert!(matches!(shell.modal, Some(Modal::Settings(_))), "the press shows the models");
+        paint(&mut shell, &mut ui);
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        paint(&mut shell, &mut ui);
+        assert!(shell.modal.is_some(), "letting go of that press leaves them there");
+        assert!(!shell.speaking_here(), "and nothing listens");
+
+        // A click beside them still puts them away, and one that began on them does not.
+        ui.mouse = (720.0, 450.0);
+        ui.press(2.0);
+        paint(&mut shell, &mut ui);
+        ui.mouse = (1400.0, 880.0);
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        assert!(shell.modal.is_some(), "a drag from inside to outside is no click beside them");
+        ui.press(3.0);
+        paint(&mut shell, &mut ui);
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        assert!(shell.modal.is_none(), "a click beside them closes them");
     }
 
     #[test]
@@ -3841,6 +4011,69 @@ mod tests {
         let output = thread.session.find_tool("build").and_then(|call| call.output.clone());
         assert_eq!(output.as_deref(), Some("Built."));
         assert!(actions.iter().any(|action| matches!(action, Action::SaveSession(_))), "kept on disk");
+    }
+
+    /// Stop always ends a turn. Asked once, its engine is told; pressed again at once (a double click, a
+    /// key held) nothing more happens. Pressed again when the engine had its time and said nothing, the
+    /// turn ends in the app: its engine is let go before anything else, what it wrote stays, what it ran in
+    /// the background is said to be gone, and what was typed meanwhile is sent as the next message.
+    #[test]
+    fn stop_pressed_again_ends_the_turn_here() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        shell.agent_event(&session, AgentEvent::ReplyStarted, &mut actions);
+        shell.agent_event(&session, AgentEvent::Text("Half a".into()), &mut actions);
+        let build = AgentEvent::Background { id: "b1".into(), what: "cargo build".into(), ended: false };
+        shell.agent_event(&session, build, &mut actions);
+        let abandoned = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::Abandon(_)));
+
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(matches!(&actions[..], [Action::Stop(stopped)] if *stopped == session));
+        shell.stop(&mut actions);
+        assert!(!abandoned(&actions) && !shell.stops_here(), "it has had no time to stop yet");
+        assert!(shell.threads[&session].busy);
+        shell.send("And then this", false, Vec::new(), &mut actions);
+
+        // The engine says nothing for longer than stopping may take.
+        shell.threads.get_mut(&session).unwrap().stop_asked = Instant::now().checked_sub(STOP_PATIENCE);
+        assert!(shell.stops_here());
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(matches!(&actions[0], Action::Abandon(gone) if *gone == session), "let go before anything else");
+        assert!(told(&actions).is_empty(), "no news to who asked for it");
+        assert!(actions.iter().any(|a| matches!(a, Action::Send { text, .. } if text == "And then this")));
+        let thread = &shell.threads[&session];
+        assert!(thread.busy && !thread.stopping && thread.stop_asked.is_none(), "the next message's turn runs");
+        assert!(!shell.stops_here() && thread.background.is_empty());
+        let half =
+            |block: &atroxabot_core::Block| matches!(block, atroxabot_core::Block::Text { text } if text == "Half a");
+        let kept = |entry: &atroxabot_core::Entry| matches!(entry, atroxabot_core::Entry::Reply(reply) if reply.blocks.iter().any(half));
+        assert!(thread.session.entries.iter().any(kept), "what it wrote stays");
+
+        // With nothing waiting the turn just ends, and the conversation says what went with the process.
+        shell.threads.get_mut(&session).unwrap().stop_asked = None;
+        let build = AgentEvent::Background { id: "b2".into(), what: "cargo test".into(), ended: false };
+        shell.agent_event(&session, build, &mut actions);
+        shell.stop(&mut actions);
+        shell.threads.get_mut(&session).unwrap().stop_asked = Instant::now().checked_sub(STOP_PATIENCE);
+        actions.clear();
+        shell.stop(&mut actions);
+        let thread = &shell.threads[&session];
+        assert!(!thread.busy && !thread.live && !thread.stopping);
+        let note = "A background task was stopped with the agent's process: cargo test";
+        assert!(
+            thread.session.entries.iter().any(|e| matches!(e, atroxabot_core::Entry::Note { text } if text == note))
+        );
+        assert!(
+            matches!(actions.last(), Some(Action::SaveSession(saved)) if saved.entries.len() == thread.session.entries.len())
+        );
+        // Stop with nothing running does nothing.
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(actions.is_empty());
     }
 
     /// What `actions` ask the system to tell the user: each notice's title and what it says.
@@ -4791,6 +5024,90 @@ mod tests {
         };
         shell.codex_info(&account.id, Ok(info), &mut actions);
         (shell, actions)
+    }
+
+    /// A Codex account guesses the next message when the app asks it to, which costs a request: it is
+    /// asked after a turn that ended well, while the user is awaited and the plan has room, and never
+    /// otherwise. The guess shows in the empty message box, and what it used is logged as no response.
+    #[test]
+    fn a_codex_account_is_asked_for_a_guess_only_when_one_would_be_used() {
+        let (mut shell, mut actions) = on_codex();
+        let account = shell.config.connections[0].clone();
+        let CodexAccount::Ready(info) = shell.codex[&account.id].clone() else { panic!("known") };
+        let info = CodexInfo { account: Some(atroxabot_codex_account("me@example.com", "plus")), ..*info };
+        shell.codex_info(&account.id, Ok(info), &mut actions);
+        let asked = |actions: &[Action]| actions.iter().filter(|a| matches!(a, Action::Suggest(_))).count();
+        let begin = |shell: &mut Shell, actions: &mut Vec<Action>| {
+            actions.clear();
+            shell.send("Go on", false, Vec::new(), actions);
+            let session = shell.current.clone().expect("a session");
+            shell.agent_event(&session, AgentEvent::ReplyStarted, actions);
+            session
+        };
+        let end = |problem: Option<&str>| AgentEvent::TurnEnded { problem: problem.map(str::to_owned) };
+
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert!(matches!(actions.last(), Some(Action::Suggest(of)) if *of == session), "asked last of all");
+        actions.clear();
+        let usage = Usage { input_tokens: 9000, output_tokens: 12, cached_tokens: 8800, cache_write_tokens: 0 };
+        shell.agent_event(&session, AgentEvent::Guessed { model: "sol".into(), usage }, &mut actions);
+        shell.agent_event(&session, AgentEvent::Suggestion("Run the tests".into()), &mut actions);
+        assert_eq!(shell.suggestion_shown(), Some("Run the tests"));
+        let logged: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::LogUsage(used) => Some((used.model.clone(), used.input, used.cached, used.output, used.part)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(logged, [("sol".to_owned(), 9000, 8800, 12, true)]);
+        assert!(matches!(&actions[0], Action::LogUsage(used) if used.provider == account.id && used.prompts == 0));
+
+        // A turn that failed, and one the user stopped, are not followed by a guess.
+        let session = begin(&mut shell, &mut actions);
+        assert_eq!(shell.suggestion_shown(), None, "a guess goes when the next turn starts");
+        shell.agent_event(&session, end(Some("It broke.")), &mut actions);
+        assert_eq!(asked(&actions), 0);
+        let session = begin(&mut shell, &mut actions);
+        shell.stop(&mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
+        // Nor is a turn after which the session goes straight on with what was sent meanwhile.
+        let session = begin(&mut shell, &mut actions);
+        shell.send("And the docs", false, Vec::new(), &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert!(shell.threads[&session].busy && asked(&actions) == 0);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 1, "its own end is");
+
+        // The last tenth of a window is for the work; a window that has started over since is not full.
+        let limits = |used: f64, resets: u64| {
+            let window = LimitWindow { name: "five_hour".into(), used, resets, ..LimitWindow::default() };
+            AgentEvent::Limits(Limits { status: "allowed".into(), windows: vec![window], ..Limits::default() })
+        };
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, limits(0.93, unix_now() + 600), &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, limits(0.93, unix_now() - 5), &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 1);
+
+        // Switched off, nothing is asked, and it is off at once: no process has to start again for it.
+        shell.set_suggesting(false);
+        let session = begin(&mut shell, &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
+
+        // Claude Code guesses by itself: it is never asked.
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        let session = working(&mut shell, &mut actions);
+        shell.agent_event(&session, end(None), &mut actions);
+        assert_eq!(asked(&actions), 0);
     }
 
     #[test]

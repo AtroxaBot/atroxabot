@@ -1,12 +1,27 @@
 # Lint, test and build on every OS we ship. Pushing a `v*` tag also builds
 # the release of that version, signs it and publishes it on GitHub, where
 # the app's "Check for updates" finds it (`packaging/release.sh` makes the tag).
+#
+# It spends as little as it can: it runs for what lands on main (not for a
+# change that only touches the documentation) and for a tag, never for every
+# push to a branch. A branch is checked when somebody asks, and then on the
+# one system that is in doubt where one is enough:
+#   gh workflow run ci.yml --ref <branch> -f os=macos-latest
 name: CI
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
+    # Not looked at for a tag: a release is always built.
+    paths-ignore: ["**.md", "docs/**", "LICENSE-*"]
+  workflow_dispatch:
+    inputs:
+      os:
+        description: The system to check
+        type: choice
+        default: all
+        options: [all, ubuntu-latest, windows-latest, macos-latest]
 
 permissions:
   contents: read
@@ -24,24 +39,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.os != 'all') && format('["{0}"]', inputs.os) || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # What was compiled is kept when a check fails too: the run after the fix
+      # does not build the speech engine again.
       - uses: Swatinem/rust-cache@v2
-      # cpal records and plays through ALSA, whose headers Linux builds need.
+        with:
+          cache-on-failure: true
+      # cpal records and plays through ALSA, whose headers Linux builds need. The speech engine
+      # (`transcribe-cpp`) is C++ that CMake builds, with shaders for the graphics card: on Linux and
+      # Windows that takes Vulkan's headers, its shader compiler and the SPIR-V headers; macOS has Metal.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libvulkan-dev glslc spirv-headers
+      - if: runner.os == 'Windows'
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
   build:
     name: Build (${{ matrix.os }})
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only for a tag that was pushed: checking a tag by hand publishes nothing.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: check
     strategy:
       matrix:
@@ -67,9 +99,21 @@ jobs:
           fi
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # cpal records and plays through ALSA, whose headers Linux builds need.
+      # cpal records and plays through ALSA, whose headers Linux builds need. The speech engine
+      # (`transcribe-cpp`) is C++ that CMake builds, with shaders for the graphics card: on Linux and
+      # Windows that takes Vulkan's headers, its shader compiler and the SPIR-V headers; macOS has Metal.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libvulkan-dev glslc spirv-headers
+      - if: runner.os == 'Windows'
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          echo "CMAKE_PREFIX_PATH=$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/installed/x64-windows" >> "$GITHUB_ENV"
       - run: cargo build --release --locked -p atroxabot
       # Windows: the exe carries its icon and version (build.rs); it goes out
       # in an installer, in a zip, and bare (what the app updates itself

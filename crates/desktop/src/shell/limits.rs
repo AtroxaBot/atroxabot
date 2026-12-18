@@ -93,9 +93,9 @@ impl Shell {
 
     /// Whether a person has to send every message of a session on the
     /// provider `connection`: an Antigravity account, by Google's terms
-    /// (the README's "What Google's terms allow"), and a Grok Build account,
-    /// held to the same until xAI's terms say otherwise ("What xAI's terms
-    /// allow"). Such a session never goes on by itself after a usage limit,
+    /// ("What Google's terms allow" in `docs/ACCOUNTS.md`), and a Grok Build
+    /// account, held to the same until xAI's terms say otherwise ("What xAI's
+    /// terms allow" there). Such a session never goes on by itself after a usage limit,
     /// and never changes accounts by itself: it stops there, and the user
     /// sends it on or moves it.
     pub(super) fn hands_on(&self, connection: &str) -> bool {

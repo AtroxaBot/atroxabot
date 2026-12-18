@@ -9,45 +9,89 @@ pub(crate) fn rms(samples: &[i16]) -> f32 {
     (sum / samples.len() as f64).sqrt() as f32
 }
 
-/// Streaming linear resampler for mono audio; chunk boundaries do not show in the output.
-// ponytail: linear interpolation, no anti-alias filter. Fine for speech; switch to a windowed-sinc
-// filter if recognition of sibilants suffers on 44.1/48 kHz microphones.
+/// Streaming resampler for mono audio; chunk boundaries do not show in the output.
+///
+/// Each output sample is a weighted sum of the input around it (a windowed sinc). What the lower of the two
+/// rates cannot hold is filtered out: let through, the hiss of an "s" recorded at 48 kHz folds down into the
+/// voice at 16 kHz, and a speech model hears other words.
 pub(crate) struct Resampler {
-    /// Input samples per output sample.
-    step: f64,
-    /// Where the next output sample lies, counted from the last sample of the previous chunk.
-    position: f64,
-    last: Option<i16>,
-    same_rate: bool,
+    /// The output is `up / down` times the input's rate, in lowest terms.
+    up: usize,
+    down: usize,
+    /// How many input samples on each side count.
+    half: usize,
+    /// The weights, `2 * half` for each of the [`PHASES`] places an output sample can have between two input samples.
+    weights: Vec<f32>,
+    phases: usize,
+    /// The input still needed. Starts with `half` samples of silence.
+    input: Vec<f32>,
+    /// The input sample the next output sample lies at or after, as an index of `input`.
+    at: usize,
+    /// How far beyond it, in `1 / up`.
+    beyond: usize,
 }
+
+/// The most places between two input samples that are told apart; the usual pairs of rates have fewer.
+const PHASES: usize = 1024;
+/// How many zero crossings of the sinc count on each side.
+const CROSSINGS: f64 = 16.0;
 
 impl Resampler {
     pub(crate) fn new(from: u32, to: u32) -> Self {
-        let step = f64::from(from.max(1)) / f64::from(to.max(1));
-        Self { step, position: 1.0, last: None, same_rate: from == to }
+        let (from, to) = (from.max(1) as usize, to.max(1) as usize);
+        let common = greatest_common_divisor(from, to);
+        let (up, down) = (to / common, from / common);
+        // The part of the input's band that the output can hold, less a little for the filter's slope.
+        let band = if down > up { 0.94 * up as f64 / down as f64 } else { 1.0 };
+        let half = (CROSSINGS / band).ceil() as usize;
+        let phases = up.min(PHASES);
+        let mut weights = Vec::with_capacity(phases * half * 2);
+        for phase in 0..phases {
+            let beyond = phase as f64 / phases as f64;
+            let row: Vec<f64> = (0..2 * half)
+                .map(|index| {
+                    // How far this input sample lies from the output sample.
+                    let distance = index as f64 - (half - 1) as f64 - beyond;
+                    let x = std::f64::consts::PI * distance * band;
+                    let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                    // Blackman's window over the samples that count.
+                    let along = (distance / half as f64).clamp(-1.0, 1.0) * std::f64::consts::PI;
+                    sinc * (0.42 + 0.5 * along.cos() + 0.08 * (2.0 * along).cos())
+                })
+                .collect();
+            // Each adds up to one, so a constant stays itself.
+            let sum: f64 = row.iter().sum();
+            weights.extend(row.iter().map(|weight| (weight / sum) as f32));
+        }
+        Self { up, down, half, weights, phases, input: vec![0.0; half], at: half, beyond: 0 }
     }
 
-    /// Appends the resampled `input` to `output`.
+    /// Appends the resampled `input` to `output`. Its last millisecond or so comes with the next chunk, which
+    /// says what follows it.
     pub(crate) fn process(&mut self, input: &[i16], output: &mut Vec<i16>) {
-        let Some(&first) = input.first() else { return };
-        if self.same_rate {
+        if self.up == self.down {
             output.extend_from_slice(input);
             return;
         }
-        // Index 0 is the previous chunk's last sample, index n is input[n - 1].
-        let last = self.last.unwrap_or(first);
-        let len = input.len() as f64;
-        while self.position < len {
-            let index = self.position as usize;
-            let before = index.checked_sub(1).and_then(|i| input.get(i)).copied().unwrap_or(last);
-            let after = input.get(index).copied().unwrap_or(before);
-            let fraction = self.position - index as f64;
-            output.push((f64::from(before) + (f64::from(after) - f64::from(before)) * fraction).round() as i16);
-            self.position += self.step;
+        self.input.extend(input.iter().map(|&sample| f32::from(sample)));
+        while let Some(around) = self.input.get(self.at + 1 - self.half..=self.at + self.half) {
+            let phase = self.beyond * self.phases / self.up;
+            let row = &self.weights[phase * 2 * self.half..][..2 * self.half];
+            let sum: f32 = around.iter().zip(row).map(|(sample, weight)| sample * weight).sum();
+            output.push(sum.round() as i16);
+            self.beyond += self.down;
+            self.at += self.beyond / self.up;
+            self.beyond %= self.up;
         }
-        self.position -= len;
-        self.last = input.last().copied();
+        // What no output sample to come looks at goes.
+        let done = (self.at + 1).saturating_sub(self.half).min(self.input.len());
+        self.input.drain(..done);
+        self.at -= done;
     }
+}
+
+fn greatest_common_divisor(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { greatest_common_divisor(b, a % b) }
 }
 
 #[cfg(test)]
@@ -76,26 +120,44 @@ mod tests {
         assert_eq!(resample(16_000, 16_000, &[&[1, 2, 3], &[4]]), [1, 2, 3, 4]);
     }
 
+    /// A tone of `hertz` at `rate`, a second of it.
+    fn tone(hertz: f64, rate: u32) -> Vec<i16> {
+        let step = hertz * std::f64::consts::TAU / f64::from(rate);
+        (0..rate).map(|at| ((f64::from(at) * step).sin() * 10_000.0) as i16).collect()
+    }
+
+    /// The pairs of rates the app converts between.
+    const RATES: [(u32, u32); 6] =
+        [(48_000, 16_000), (44_100, 16_000), (8_000, 16_000), (24_000, 48_000), (24_000, 44_100), (96_000, 16_000)];
+
     #[test]
-    fn downsampling_a_ramp_keeps_the_ramp() {
-        let ramp: Vec<i16> = (0..4800).collect();
-        let output = resample(48_000, 16_000, &[&ramp]);
-        assert_eq!(output.len(), 1600);
-        assert!(output.iter().enumerate().all(|(i, &sample)| sample == i as i16 * 3));
+    fn a_voice_comes_through_as_it_was_and_in_time() {
+        for (from, to) in RATES {
+            let output = resample(from, to, &[&tone(440.0, from)]);
+            assert!(output.len().abs_diff(to as usize) < to as usize / 250, "{from} -> {to}: {}", output.len());
+            let wanted = tone(440.0, to);
+            // But for the first moments, where the filter starts from silence.
+            let pairs = output.iter().zip(&wanted).skip(to as usize / 100);
+            let worst = pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst < 120, "{from} -> {to}: off by {worst}");
+        }
     }
 
     #[test]
-    fn upsampling_interpolates_between_samples() {
-        // The last input sample comes out once the next chunk shows what follows it.
-        assert_eq!(resample(24_000, 48_000, &[&[0, 100, 200, 100]]), [0, 50, 100, 150, 200, 150]);
-        assert_eq!(resample(24_000, 48_000, &[&[0, 100, 200, 100], &[100]]), [0, 50, 100, 150, 200, 150, 100, 100]);
+    fn what_the_lower_rate_cannot_hold_is_filtered_out() {
+        // 11 kHz would come back as 5 kHz at 16,000 samples a second.
+        for from in [48_000, 44_100, 96_000] {
+            let output = resample(from, 16_000, &[&tone(11_000.0, from)]);
+            assert!(rms(&output[200..]) < 30.0, "{from}: {}", rms(&output[200..]));
+        }
     }
 
     #[test]
-    fn non_integer_ratio_gives_the_expected_length() {
-        let input = vec![0i16; 44_100];
-        let output = resample(44_100, 16_000, &[&input]);
-        assert!(output.len().abs_diff(16_000) <= 1);
+    fn a_constant_stays_itself() {
+        for (from, to) in RATES {
+            let output = resample(from, to, &[&vec![1000; from as usize / 10]]);
+            assert!(output.iter().skip(to as usize / 100).all(|sample| sample.abs_diff(1000) <= 1), "{from} -> {to}");
+        }
     }
 
     #[test]
@@ -104,9 +166,7 @@ mod tests {
         for (from, to) in [(48_000, 16_000), (44_100, 16_000), (24_000, 48_000), (24_000, 44_100)] {
             let whole = resample(from, to, &[&wave]);
             let split = resample(from, to, &[&wave[..7], &wave[7..8], &wave[8..1001], &[], &wave[1001..]]);
-            // The position is re-based per chunk, so rounding may differ by one step, never by a sample.
-            assert_eq!(whole.len(), split.len(), "{from} -> {to}");
-            assert!(whole.iter().zip(&split).all(|(a, b)| a.abs_diff(*b) <= 1), "{from} -> {to}");
+            assert_eq!(whole, split, "{from} -> {to}");
         }
     }
 }

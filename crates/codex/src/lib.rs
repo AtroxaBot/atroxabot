@@ -339,6 +339,14 @@ pub enum Event {
     Warning(String),
     /// The conversation was summarised to make room.
     Compacted,
+    /// The answer to a [`Session::sample`], and what asking used.
+    Sampled {
+        /// What the agent would say. `None` when it had no words (it wanted a tool, or said nothing), and
+        /// when a turn began since it was asked: the conversation it answers has moved on.
+        text: Option<String>,
+        /// The tokens of the request: most of the input is read from the conversation's cache.
+        usage: TokenUsage,
+    },
     /// Codex answered with another model than the one asked for.
     ModelRerouted {
         /// The model asked for.
@@ -509,6 +517,28 @@ pub enum Item {
         /// The whole item.
         raw: Value,
     },
+}
+
+impl Item {
+    /// The item's id: Codex makes it once, and says it again with whatever the item does later.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::AgentMessage { id, .. }
+            | Self::Reasoning { id, .. }
+            | Self::Command { id, .. }
+            | Self::FileChange { id, .. }
+            | Self::McpToolCall { id, .. }
+            | Self::ToolCall { id, .. }
+            | Self::WebSearch { id, .. }
+            | Self::Collab { id, .. }
+            | Self::Plan { id, .. }
+            | Self::ImageView { id, .. }
+            | Self::Compaction { id, .. }
+            | Self::UserMessage { id, .. }
+            | Self::Other { id, .. } => id,
+        }
+    }
 }
 
 /// How an item is doing.

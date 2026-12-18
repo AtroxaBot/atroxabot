@@ -402,6 +402,8 @@ pub const LABEL: Style = Style::semibold(13.0);
 pub const CAPTION: Style = Style::semibold(11.5);
 /// A page's name in its header.
 pub const HEADING: Style = Style::semibold(15.0);
+/// The name on a card that stands beside others, where a page's would not fit.
+pub const CARD: Style = Style::semibold(14.0);
 /// Page and section titles.
 pub const TITLE: Style = Style::semibold(22.0);
 /// An icon from the icon font, `size` pixels square.

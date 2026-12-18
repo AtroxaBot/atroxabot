@@ -4,7 +4,8 @@
 //! time, over everything else.
 
 use arboard::Clipboard;
-use atroxabot_core::{Autonomy, Connection, ConnectionKind};
+use atroxabot_core::speech::tidy;
+use atroxabot_core::{Autonomy, Connection, ConnectionKind, KnownModel};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
@@ -20,6 +21,7 @@ use crate::image::Lookup;
 use crate::logo::{Logo, Picture};
 use crate::notice::{self, When};
 use crate::paint::{Color, Painter, Rect, fade};
+use crate::speech::Speak;
 use crate::theme;
 use crate::tray::CloseAction;
 use crate::ui::{Ui, edit_key, icon, id};
@@ -51,6 +53,18 @@ pub(super) enum Menu {
     NotifyWhen,
     /// Which turns are too short for a notification, in the settings.
     NotifyLonger,
+    /// The language the user speaks, in the settings.
+    SpeechLanguage,
+    /// The microphone that hears them, in the settings.
+    Microphone,
+    /// The provider that tidies what they said, in the settings.
+    TidyProvider,
+    /// That provider's model for it, in the settings.
+    TidyModel,
+    /// How long a speech model stays loaded, in the settings.
+    SpeechKeep,
+    /// How long what was dictated is kept, in the settings.
+    SpeechHistory,
 }
 
 impl Menu {
@@ -114,6 +128,8 @@ struct Item {
 pub(super) struct ModelChoice {
     /// What the provider calls it.
     pub value: String,
+    /// The full name of the model it stands for, where its value may be an alias; empty elsewhere.
+    pub full: String,
     /// Its name, e.g. `Opus 5.5`.
     pub label: String,
     /// A line about it.
@@ -407,7 +423,7 @@ impl Shell {
                         detail: model.description.clone(),
                         efforts: model.efforts.clone(),
                         usual: model.default_effort.clone(),
-                        earlier: false,
+                        ..ModelChoice::default()
                     };
                     (model.is_default, choice)
                 })
@@ -431,7 +447,7 @@ impl Shell {
                     efforts: levels(&model.id),
                     // It says the level in use of the model it picks by itself only.
                     usual: if model.id == catalog.model { catalog.effort.clone() } else { String::new() },
-                    earlier: false,
+                    ..ModelChoice::default()
                 })
                 .collect();
             // What the agent's own picker lists, the model it picks by itself first.
@@ -482,6 +498,7 @@ impl Shell {
                 ));
                 choices.push(ModelChoice {
                     value: model.value.clone(),
+                    full: model.resolved.clone(),
                     label,
                     // What an earlier version is for is what its family's current one says.
                     detail: if earlier { String::new() } else { detail },
@@ -508,8 +525,7 @@ impl Shell {
                 label: if model.name.is_empty() { model.id.clone() } else { model.name.clone() },
                 detail: if model.name.is_empty() { String::new() } else { model.id.clone() },
                 efforts: model.reasoning_levels.clone(),
-                usual: String::new(),
-                earlier: false,
+                ..ModelChoice::default()
             })
             .collect();
         // The app's usual Claude model leads Anthropic's list, whatever its order.
@@ -522,24 +538,59 @@ impl Shell {
         choices
     }
 
-    /// The model `chosen` stands for on `connection`: the one named (by its
-    /// value, or by the full name it stands for, as a session moved from
-    /// another account names it), or the provider's default when none is.
+    /// The model `chosen` stands for on `connection`: the one named, or the
+    /// provider's default when none is. While an account has not said what it
+    /// offers, what it offered the last time says it ([`Shell::known_models`]).
+    ///
+    /// A session keeps the name its model was picked by, and an account does not
+    /// always list a model by the same one: Claude Code lists Fable as `fable`
+    /// in one answer and as `claude-fable-5-2` in the next. So the name is
+    /// looked for as a value, then as the full name one stands for, and an alias
+    /// that is not listed is the newest model of that family.
     pub(super) fn model_in_use(&self, connection: &Connection, chosen: &str) -> ModelChoice {
         let mut choices = self.model_choices(connection);
-        let found = if chosen.is_empty() {
-            choices.into_iter().next()
+        if choices.is_empty() {
+            choices = self.known_models.get(&connection.id).into_iter().flatten().map(ModelChoice::from).collect();
+        }
+        let claude = matches!(connection.kind, ConnectionKind::ClaudeAgent | ConnectionKind::ClaudeApi);
+        let at = if chosen.is_empty() {
+            (!choices.is_empty()).then_some(0)
         } else {
-            let at = choices.iter().position(|choice| choice.value == chosen);
-            let at =
-                at.or_else(|| choices.iter().position(|choice| self.full_name(connection, &choice.value) == chosen));
-            at.map(|at| choices.swap_remove(at))
+            // An alias listed for the same model as another (`opus` beside `default`) is offered once.
+            let full = self.full_name(connection, chosen);
+            let family = |choice: &ModelChoice| {
+                let name = if choice.full.is_empty() { &choice.value } else { &choice.full };
+                claude && !choice.earlier && model_parts(name).is_some_and(|(family, _)| family == chosen)
+            };
+            (choices.iter().position(|choice| choice.value == chosen))
+                .or_else(|| choices.iter().position(|choice| choice.full == full))
+                .or_else(|| choices.iter().position(family))
         };
-        found.unwrap_or_else(|| ModelChoice {
-            value: chosen.to_owned(),
-            label: if chosen.is_empty() { "Loading models…".to_owned() } else { chosen.to_owned() },
-            ..ModelChoice::default()
-        })
+        if let Some(at) = at {
+            return choices.swap_remove(at);
+        }
+        let label = match chosen {
+            "" => "Loading models…".to_owned(),
+            _ if claude => unlisted_name(chosen),
+            _ => chosen.to_owned(),
+        };
+        ModelChoice { value: chosen.to_owned(), label, ..ModelChoice::default() }
+    }
+
+    /// Takes what the account `connection` offers now into what is kept for the next start, and saves it
+    /// when it says something new. An account that did not answer keeps what it offered before.
+    pub fn keep_models(&mut self, connection: &str, actions: &mut Vec<Action>) {
+        let Some(account) = self.config.connection(connection).filter(|account| account.kind.is_account()) else {
+            return;
+        };
+        let offered: Vec<KnownModel> = self.model_choices(&account).into_iter().map(KnownModel::from).collect();
+        if offered.is_empty() || self.known_models.get(connection) == Some(&offered) {
+            return;
+        }
+        self.known_models.insert(connection.to_owned(), offered);
+        let accounts: Vec<String> = self.config.all_connections().into_iter().map(|account| account.id).collect();
+        self.known_models.retain(|id, _| accounts.contains(id));
+        actions.push(Action::SaveModels(self.known_models.clone()));
     }
 
     /// The efforts to offer for `model`: what its provider says it takes.
@@ -808,6 +859,94 @@ impl Shell {
                 };
                 notice::LENGTHS.iter().map(choice).collect()
             }
+            Menu::SpeechLanguage => {
+                let current = self.config.speech.language.as_str();
+                let choice = |(code, name): (&str, &str)| Item {
+                    value: code.to_owned(),
+                    label: name.to_owned(),
+                    selected: code == current,
+                    ..Item::default()
+                };
+                atroxabot_core::speech::languages().into_iter().map(choice).collect()
+            }
+            Menu::Microphone => {
+                let current = self.config.voice.input_device.as_str();
+                let system = Item {
+                    label: "The system's".to_owned(),
+                    detail: "Whichever your system uses right now".to_owned(),
+                    selected: current.is_empty(),
+                    ..Item::default()
+                };
+                let named = |name: &String| Item {
+                    value: name.clone(),
+                    label: name.clone(),
+                    selected: name == current,
+                    ..Item::default()
+                };
+                let mut items: Vec<Item> =
+                    std::iter::once(system).chain(self.speech.microphones.iter().map(named)).collect();
+                // One that is not plugged in right now stays the choice it was.
+                if !current.is_empty() && !self.speech.microphones.iter().any(|name| name == current) {
+                    items.push(Item {
+                        value: current.to_owned(),
+                        label: current.to_owned(),
+                        detail: "Not connected".to_owned(),
+                        selected: true,
+                        ..Item::default()
+                    });
+                }
+                items
+            }
+            Menu::TidyProvider => {
+                let current = self.config.speech.tidy.as_str();
+                let nobody = Item {
+                    label: "Nobody".to_owned(),
+                    detail: "What you say stays on this computer".to_owned(),
+                    selected: !self.config.connections.iter().any(|c| c.id == current && tidy::can_tidy(c)),
+                    ..Item::default()
+                };
+                let provider = |connection: &Connection| Item {
+                    value: connection.id.clone(),
+                    label: connection.name.clone(),
+                    provider: Some(connection.clone()),
+                    selected: connection.id == current,
+                    ..Item::default()
+                };
+                let able = self.config.connections.iter().filter(|connection| tidy::can_tidy(connection));
+                std::iter::once(nobody).chain(able.map(provider)).collect()
+            }
+            Menu::TidyModel => {
+                let Some(connection) = self.config.connection(&self.config.speech.tidy) else { return Vec::new() };
+                let chosen = &self.config.speech.tidy_model;
+                let model = if chosen.is_empty() { self.quick_model(&connection) } else { chosen.clone() };
+                let mut items = self.model_items(&connection, &model, "");
+                // Which one is in use is said by what was chosen here, not by what a session would take.
+                for item in &mut items {
+                    item.selected = !item.inert && item.more.is_empty() && item.value == model;
+                    item.more.iter_mut().for_each(|more| more.selected = more.value == model);
+                }
+                items
+            }
+            Menu::SpeechKeep => {
+                let current = self.config.speech.keep;
+                let choice = |&(minutes, label): &(u32, &str)| Item {
+                    value: minutes.to_string(),
+                    label: label.to_owned(),
+                    selected: minutes == current,
+                    ..Item::default()
+                };
+                super::voice::KEPT.iter().map(choice).collect()
+            }
+            Menu::SpeechHistory => {
+                let current = self.config.speech.history;
+                let choice = |&(days, label): &(u32, &str)| Item {
+                    value: days.to_string(),
+                    label: label.to_owned(),
+                    selected: days == current,
+                    ..Item::default()
+                };
+                super::voice::REMEMBERED.iter().map(choice).collect()
+            }
         }
     }
 
@@ -901,6 +1040,53 @@ impl Shell {
                     self.sweep_worktrees(actions);
                 }
             }
+            Menu::SpeechLanguage => {
+                if self.config.speech.language != value {
+                    self.speak_language(value, actions);
+                }
+            }
+            Menu::Microphone => {
+                if self.config.voice.input_device != value {
+                    value.clone_into(&mut self.config.voice.input_device);
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::TidyProvider => {
+                if self.config.speech.tidy != value {
+                    value.clone_into(&mut self.config.speech.tidy);
+                    // Its quick model, until another is chosen: named only once its models are known.
+                    self.config.speech.tidy_model.clear();
+                    if let Some(connection) = self.config.connection(value) {
+                        self.want_models(&connection, actions);
+                    }
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::TidyModel => {
+                if self.config.speech.tidy_model != value {
+                    value.clone_into(&mut self.config.speech.tidy_model);
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::SpeechKeep => {
+                if let Ok(minutes) = value.parse::<u32>()
+                    && self.config.speech.keep != minutes
+                {
+                    self.config.speech.keep = minutes;
+                    actions.push(Action::SaveConfig);
+                }
+            }
+            Menu::SpeechHistory => {
+                if let Ok(days) = value.parse::<u32>()
+                    && self.config.speech.history != days
+                {
+                    self.config.speech.history = days;
+                    // What is older than that goes now.
+                    self.speech.said.forget(days);
+                    actions.push(Action::Speech(Speak::Keep(String::new(), days)));
+                    actions.push(Action::SaveConfig);
+                }
+            }
         }
     }
 
@@ -983,7 +1169,10 @@ impl Shell {
             Menu::Folder => 400.0,
             Menu::Provider => 340.0,
             Menu::FormAutonomy => anchor.w.max(460.0),
-            Menu::Close | Menu::WorktreeIdle | Menu::NotifyWhen => anchor.w.max(360.0),
+            Menu::Close | Menu::WorktreeIdle | Menu::NotifyWhen | Menu::Microphone | Menu::TidyProvider => {
+                anchor.w.max(360.0)
+            }
+            Menu::TidyModel => anchor.w.max(400.0),
             Menu::OutOfLimits => anchor.w.max(420.0),
             _ => anchor.w.max(260.0),
         };
@@ -993,7 +1182,17 @@ impl Shell {
         // A list wider than a button at a page's right edge ends where the button does.
         let at_the_right = matches!(
             menu,
-            Menu::Close | Menu::WorktreeIdle | Menu::OutOfLimits | Menu::NotifyWhen | Menu::NotifyLonger
+            Menu::Close
+                | Menu::WorktreeIdle
+                | Menu::OutOfLimits
+                | Menu::NotifyWhen
+                | Menu::NotifyLonger
+                | Menu::SpeechLanguage
+                | Menu::Microphone
+                | Menu::TidyProvider
+                | Menu::TidyModel
+                | Menu::SpeechKeep
+                | Menu::SpeechHistory
         );
         let start = if at_the_right { anchor.right() - width } else { anchor.x };
         let x = start.min(view.right() - width - 12.0).max(view.x + 12.0);
@@ -1210,6 +1409,36 @@ fn model_name(id: &str) -> Option<String> {
         name.push_str(&version.join("."));
     }
     Some(name)
+}
+
+/// What a Claude model nothing is known of is called: by its id, or by its alias (`fable` is "Fable").
+fn unlisted_name(chosen: &str) -> String {
+    model_name(chosen).unwrap_or_else(|| {
+        let alias = !chosen.is_empty() && chosen.chars().all(|c| c.is_ascii_lowercase());
+        if alias { chosen[..1].to_ascii_uppercase() + &chosen[1..] } else { chosen.to_owned() }
+    })
+}
+
+impl From<&KnownModel> for ModelChoice {
+    fn from(known: &KnownModel) -> Self {
+        Self {
+            value: known.value.clone(),
+            full: known.full.clone(),
+            label: known.name.clone(),
+            detail: String::new(),
+            efforts: known.efforts.clone(),
+            usual: known.usual.clone(),
+            earlier: known.earlier,
+        }
+    }
+}
+
+impl From<ModelChoice> for KnownModel {
+    fn from(choice: ModelChoice) -> Self {
+        let full = if choice.full == choice.value { String::new() } else { choice.full };
+        let ModelChoice { value, label, efforts, usual, earlier, .. } = choice;
+        Self { value, full, name: label, efforts, usual, earlier }
+    }
 }
 
 /// The last part of a folder's path: what it is called.
@@ -1458,6 +1687,64 @@ mod tests {
         assert_eq!(shell.selected_agent().unwrap().effort, "high");
         shell.choose(Menu::Model, "default", &mut actions);
         assert_eq!(shell.selected_agent().unwrap().effort, "high");
+    }
+
+    /// A session keeps the name its model was picked by; Claude Code lists the same model by its alias in
+    /// one answer and by its full name in another (both seen from 2.1.351). Either way it is that model.
+    #[test]
+    fn a_model_keeps_its_name_whichever_way_claude_code_lists_it() {
+        let own = Connection::claude_agent();
+        let listing = |fable: &str| ClaudeInfo {
+            models: vec![
+                claude("default", "claude-opus-5-5", "Opus 5.5 · For complex work"),
+                claude("opus", "claude-opus-5-5", "Opus 5.5 · For complex work"),
+                claude(fable, "claude-fable-5-2", "Fable 5.2 · For your toughest challenges"),
+                claude("claude-fable-5-1", "claude-fable-5-1", "Fable 5.1 · For your toughest challenges"),
+            ],
+            ..ClaudeInfo::default()
+        };
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        for listed in ["fable", "claude-fable-5-2"] {
+            shell.claude_info(&own.id, Ok(listing(listed)));
+            for kept in ["fable", "claude-fable-5-2"] {
+                let model = shell.model_in_use(&own, kept);
+                assert_eq!((model.label.as_str(), model.value.as_str()), ("Fable 5.2", listed), "{kept} of {listed}");
+                assert_eq!(Shell::effort_in_use(own.kind, &model, "high"), "high");
+            }
+            assert_eq!(shell.model_in_use(&own, "claude-fable-5-1").label, "Fable 5.1", "an earlier one stays itself");
+            assert_eq!(shell.model_in_use(&own, "opus").value, "default", "two names of one model");
+        }
+        // One the account does not list at all is still called by a name people use.
+        assert_eq!(shell.model_in_use(&own, "claude-mythos-5-2").label, "Mythos 5.2");
+        assert_eq!(shell.model_in_use(&own, "sonnet").label, "Sonnet");
+    }
+
+    /// The app opens on what each account offered the last time, until it answers anew.
+    #[test]
+    fn a_model_has_its_name_and_effort_from_the_first_frame() {
+        let own = Connection::claude_agent();
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let info = ClaudeInfo { models: every_model(), ..ClaudeInfo::default() };
+        shell.claude_info(&own.id, Ok(info));
+        let mut actions = Vec::new();
+        shell.keep_models(&own.id, &mut actions);
+        let Some(Action::SaveModels(kept)) = actions.pop() else { panic!("what it offers is kept") };
+        shell.keep_models(&own.id, &mut actions);
+        assert!(actions.is_empty(), "the same again saves nothing");
+
+        let written = serde_json::to_vec(&kept).unwrap();
+        let mut next = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        assert_eq!(next.model_in_use(&own, "").label, "Loading models…", "nothing was kept yet");
+        next.set_models(serde_json::from_slice(&written).unwrap());
+        let mut agent = Agent::new("Scout");
+        (agent.model, agent.effort) = ("fable".into(), "high".into());
+        assert_eq!(next.thinks_with(&own, &agent), "Fable 5.2 · High");
+        assert_eq!(next.model_in_use(&own, "").label, "Opus 5.5");
+        assert!(next.model_choices(&own).is_empty(), "only for showing: what is offered is for the account to say");
+        // An account that cannot answer keeps what it offered.
+        next.claude_info(&own.id, Err(atroxabot_core::ClaudeError::NotFound));
+        next.keep_models(&own.id, &mut actions);
+        assert!(actions.is_empty() && next.thinks_with(&own, &agent) == "Fable 5.2 · High");
     }
 
     #[test]

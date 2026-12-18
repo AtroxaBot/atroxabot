@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, PullRequest, PullState, Report};
 use atroxabot_core::skills::{self, Catalog, Elsewhere, Group, Origin, Skill, Source};
+use atroxabot_core::speech::{OwnWord, Pace, Said};
 use atroxabot_core::stats::{Ledger, Record, day_of};
 use atroxabot_core::update::{Release, Staged, Version};
 use atroxabot_core::worktree;
@@ -24,6 +25,7 @@ use super::menu::Menu;
 use super::panel::DiffView;
 use super::settings::{Adding, Settings, Tab};
 use super::skills::Fetched;
+use super::speech::Engine;
 use super::spotlight::Spotlight;
 use super::stats::StatsView;
 use super::thread::Thread;
@@ -32,6 +34,7 @@ use super::{Cli, Modal, Shell};
 use crate::gpu::Offscreen;
 use crate::image::ImageAtlas;
 use crate::paint::{Painter, Rect};
+use crate::pill::{Mode, Pill};
 use crate::text::{Fonts, GlyphAtlas};
 use crate::theme::Scheme;
 use crate::ui::Ui;
@@ -660,6 +663,45 @@ fn snapshots() {
             shell.modal = Some(Modal::Settings(Box::new(Settings::new(tab))));
             shell
         };
+        // The Voice page of somebody who speaks to the app: a model on disk and loaded, keys, words of their
+        // own, a provider that tidies; and the models to choose from, one of them on its way down.
+        let speaks = |choosing: bool| {
+            let mut shell = settings(Tab::Voice);
+            let speech = &mut shell.config.speech;
+            "parakeet-unified-en".clone_into(&mut speech.model);
+            "Ctrl+Space".clone_into(&mut speech.shortcut);
+            "Ctrl+Alt+V".clone_into(&mut speech.again);
+            Connection::CLAUDE_AGENT.clone_into(&mut speech.tidy);
+            speech.words = vec![
+                OwnWord { word: "AtroxaBot".into(), heard: vec!["a troxa bot".into(), "atrox about".into()] },
+                OwnWord { word: "wgpu".into(), heard: Vec::new() },
+            ];
+            shell.speech.find(vec!["parakeet-unified-en"], vec!["Microphone (Yeti Nano)".into()]);
+            shell.speech.engine = Engine::Ready { device: "NVIDIA GeForce RTX 4060".into(), graphics: true };
+            // It listened here, so the waits are this computer's.
+            let pace = Pace { took: 104, device: "NVIDIA GeForce RTX 4060".into(), processor: false, spoken: true };
+            shell.speech.paces.measured("parakeet-unified-en", pace);
+            shell.speech.said.0 = vec![
+                Said { text: "Take the parser apart and look at how it reads escapes.".into(), at: unix_now() - 240 },
+                Said { text: "Then run the tests of the whole workspace.".into(), at: unix_now() - 3_900 },
+            ];
+            if choosing {
+                shell.speech.fetch("cohere-2", 870_000_000);
+                if let Some(Modal::Settings(settings)) = &mut shell.modal {
+                    settings.choose_model();
+                }
+            }
+            shell
+        };
+        let mut speech_language = speaks(false);
+        speech_language.open_menu(Menu::SpeechLanguage, Rect::new(905.0, 404.0, 240.0, 40.0));
+        // The user speaks to the message box: what is heard so far, what may still change, and the row
+        // that ends it; then the same while it is written down and tidied.
+        let speaking = |heard: (&str, &str), phase: u8| {
+            let mut shell = shell();
+            shell.speak_for_a_picture(heard, phase);
+            shell
+        };
         let mut notify_when = settings(Tab::Notifications);
         notify_when.open_menu(Menu::NotifyWhen, Rect::new(905.0, 330.0, 240.0, 40.0));
         // Updating the app, a click at a time: a newer version is out, comes down, waits for a restart; and a
@@ -941,6 +983,7 @@ fn snapshots() {
             announced: true,
             hold: false,
             muted: false,
+            here: false,
         });
         // Edits in the conversation: how many lines each changed on its row, one opened to its lines and
         // one that failed opened to why. Its context is large: the side panel says how long it stays cached.
@@ -1175,6 +1218,14 @@ fn snapshots() {
             ("streamer-spotlight", streamed_search),
             ("streamer-settings", streamed_settings),
             ("settings-voice", settings(Tab::Voice)),
+            ("settings-voice-speaking", speaks(false)),
+            ("settings-voice-foot", foot(speaks(false))),
+            ("settings-voice-models", speaks(true)),
+            ("menu-speech-language", speech_language),
+            ("speaking", speaking(("Take the parser apart and", " look at how it"), 0)),
+            ("speaking-nothing-yet", speaking(("", ""), 0)),
+            ("speaking-writing", speaking(("Take the parser apart and look at how it reads escapes.", ""), 1)),
+            ("speaking-tidying", speaking(("", "Take the parser apart and look at how it reads escapes."), 2)),
             ("settings-notifications", settings(Tab::Notifications)),
             ("menu-notify-when", notify_when),
             ("settings-notifications-foot", foot(settings(Tab::Notifications))),
@@ -1238,6 +1289,31 @@ fn snapshots() {
             });
             write_png(&dir.join(format!("{name}-{}.png", scheme.key())), pixel_size(), &pixels);
         }
+        // The pill over other programs: listening with words, without, working, and what became of it.
+        let floating = [
+            Pill { levels: (0..40u8).map(|at| (f32::from(at) * 0.7).sin().abs() * 0.8).collect(), ..Pill::default() },
+            Pill {
+                levels: (0..40u8).map(|at| (f32::from(at) * 0.9).sin().abs()).collect(),
+                sure: "Take the parser apart and".into(),
+                guess: " look at how it".into(),
+                ..Pill::default()
+            },
+            Pill { mode: Mode::Working, on_its_way: 0.4, hint: "Tidying".into(), ..Pill::default() },
+            Pill { mode: Mode::Done, hint: "Copied: press Ctrl+V.".into(), ..Pill::default() },
+            Pill {
+                mode: Mode::Problem,
+                hint: "Copied: press Ctrl+V. The program you type in runs as administrator, which AtroxaBot does not."
+                    .into(),
+                ..Pill::default()
+            },
+        ];
+        let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, _, view| {
+            for (row, pill) in floating.iter().enumerate() {
+                let canvas = Rect::new(view.x + 40.0, view.y + 60.0 + row as f32 * 130.0, 700.0, 128.0);
+                crate::pill::draw(p, pill, canvas, 0.0);
+            }
+        });
+        write_png(&dir.join(format!("pill-{}.png", scheme.key())), pixel_size(), &pixels);
         // The smallest window: no room beside the session, so the side panel floats over it.
         let mut narrow = panel();
         let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, ui, view| {

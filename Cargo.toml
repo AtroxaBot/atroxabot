@@ -40,6 +40,22 @@ flate2 = "1.1.11"
 # why: microphone capture and speaker playback for voice calls; WASAPI, CoreAudio
 # and ALSA are three large unsafe FFI surfaces we cannot reasonably write by hand.
 cpal = "0.18.2"
+# why: speech to text on this computer (dictation, and what a call hears): sixteen families of models on
+# the graphics card, with the processor as fallback. An inference engine is not written by hand. Compiles
+# its C++ itself, which is why a build needs CMake (and, on Windows and Linux, the Vulkan SDK).
+transcribe-cpp = { version = "0.6.0", default-features = false }
+# why: dictating in other programs on macOS (`elsewhere/macos.rs`): the window for the picture, the screens
+# and the pasteboard, through typed bindings rather than hand-written `objc_msgSend`. All five are in the
+# tree already (for `winit`, `wgpu`, `arboard` and `cpal`), so they add nothing new to it.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSData", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSColor", "NSControl", "NSEvent", "NSGraphics", "NSImage", "NSImageView", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGDataProvider"] }
+# why: dictating in other programs under X11 (`elsewhere/linux.rs`): the keys taken from the server, the
+# picture over every window and Ctrl+V typed (XTEST). The X protocol is not written by hand. Already built
+# for `winit` and `arboard`, so it adds nothing new to the tree.
+x11rb = { version = "0.13.2", features = ["randr", "resource_manager", "shape", "xtest"] }
 # why: an update is believed by its Ed25519 signature and its SHA-256, and cryptography is not
 # written by hand. Already built for `ureq`'s TLS (where it agrees on a key with X25519 and
 # ML-KEM-768 together), so it adds nothing new to the tree. `prebuilt-nasm`: Windows builds it

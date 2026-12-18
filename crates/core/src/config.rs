@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
+use crate::speech::Speech;
 
 /// Name of the per-user data directory inside the home directory.
 const DIR_NAME: &str = ".atroxabot";
@@ -308,6 +309,9 @@ pub struct Config {
     pub connections: Vec<Connection>,
     /// Voice providers and devices.
     pub voice: VoiceSettings,
+    /// How the user speaks to the app instead of typing.
+    #[serde(skip_serializing_if = "Speech::is_default")]
+    pub speech: Speech,
     /// Colour scheme key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,

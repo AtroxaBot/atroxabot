@@ -236,10 +236,20 @@ pub enum AgentEvent {
     /// Something went wrong outside the conversation that nothing else shows (a plugin that did not load):
     /// told to the user, not kept in the session.
     Warning(String),
-    /// What the user may write next, as Claude Code guesses it. Comes a
-    /// moment after [`AgentEvent::TurnEnded`], and not after every turn;
-    /// nothing of it is kept in the session.
+    /// What the user may write next, as the account's own tool guesses it
+    /// (Claude Code by itself, Codex when asked). Comes a moment after
+    /// [`AgentEvent::TurnEnded`], and not after every turn; nothing of it is
+    /// kept in the session.
     Suggestion(String),
+    /// What a guess at the next message used, of an engine that says so
+    /// (Codex), whether or not a guess came of it. It is no part of a reply:
+    /// only the statistics count it.
+    Guessed {
+        /// The model that guessed.
+        model: String,
+        /// The tokens of its one request.
+        usage: Usage,
+    },
     /// The turn is over; `problem` says why if it did not end well.
     TurnEnded {
         /// What went wrong, if anything.
@@ -506,6 +516,7 @@ impl Session {
             | AgentEvent::Background { .. }
             | AgentEvent::Subagents(_)
             | AgentEvent::Suggestion(_)
+            | AgentEvent::Guessed { .. }
             | AgentEvent::Warning(_)
             | AgentEvent::Working
             | AgentEvent::Permission(_)

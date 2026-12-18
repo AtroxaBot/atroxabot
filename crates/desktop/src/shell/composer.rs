@@ -21,7 +21,7 @@ use super::{Account, AcpAccount, Shell};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
-use crate::text::{Style, TextLayout};
+use crate::text::{Run, Style, TextLayout};
 use crate::theme;
 use crate::ui::{ButtonStyle, DRAG_SCROLL, Ui, button, edit_key, icon, icon_button, id, move_line, past};
 
@@ -112,6 +112,28 @@ impl Composer {
     pub fn commit(&mut self, text: &str) {
         self.preedit = None;
         self.editor.insert(text);
+    }
+
+    /// What is written before the caret of the message that shows.
+    pub fn before_the_caret(&self) -> &str {
+        &self.editor.text()[..self.editor.cursor()]
+    }
+
+    /// Puts what the user said into the message written for `owner`, at its caret, set apart from the words
+    /// around it. Nothing that is marked there is written over: only typing does that.
+    pub fn dictated(&mut self, owner: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let shown = self.owner == owner || self.owner.is_empty();
+        let editor =
+            if shown { &mut self.editor } else { &mut self.drafts.entry(owner.to_owned()).or_default().editor };
+        let at = editor.cursor();
+        editor.set_cursor(at, false);
+        let (before, behind) = editor.text().split_at(at);
+        let lead = atroxabot_core::speech::after(before, text);
+        let trail = if behind.chars().next().is_some_and(char::is_alphanumeric) { " " } else { "" };
+        editor.insert(&format!("{lead}{text}{trail}"));
     }
 
     /// Shows the message being written for `owner`, putting aside the one
@@ -225,14 +247,15 @@ impl Shell {
         if effort.is_empty() { model.label } else { format!("{} · {}", model.label, effort_label(&effort)) }
     }
 
-    /// Whether Claude accounts guess the user's next message after a turn.
+    /// Whether Claude and Codex accounts guess the user's next message after a turn.
     pub fn suggesting(&self) -> bool {
         !self.config.hide_suggestions
     }
 
     /// Turns the guessing on or off. Off, what was guessed goes at once; a
-    /// running process goes on guessing until the session's next message,
+    /// running Claude Code goes on guessing until the session's next message,
     /// which starts one without it (`Thread::guessing`), and is not shown meanwhile.
+    /// Codex guesses only when asked (`Shell::asks_for_a_guess`), so it stops at once.
     pub(super) fn set_suggesting(&mut self, on: bool) {
         self.config.hide_suggestions = !on;
         if !on {
@@ -243,17 +266,18 @@ impl Shell {
     }
 
     /// What the agent guesses the user writes next, while the message box
-    /// would show it: the open session is between turns on a Claude account,
-    /// nothing is written or attached, and nothing else waits for an answer.
+    /// would show it: the open session is between turns on a Claude or Codex
+    /// account, nothing is written or attached, and nothing else waits for an answer.
     pub(super) fn suggestion_shown(&self) -> Option<&str> {
         let thread = self.thread().filter(|thread| thread.loaded && !thread.busy && thread.asks.is_empty())?;
         let guess = thread.suggestion.as_deref().filter(|_| self.suggesting())?;
         let composer = &self.composer;
         let empty = composer.editor.text().is_empty() && composer.files.is_empty() && composer.preedit.is_none();
-        let claude = self.agent_in_use().is_some_and(|agent| {
-            self.config.connection(&agent.connection).is_some_and(|c| c.kind == ConnectionKind::ClaudeAgent)
+        let guesses = self.agent_in_use().is_some_and(|agent| {
+            let kind = self.config.connection(&agent.connection).map(|connection| connection.kind);
+            matches!(kind, Some(ConnectionKind::ClaudeAgent | ConnectionKind::Codex))
         });
-        (empty && claude && self.renaming.is_none() && self.call.is_none()).then_some(guess)
+        (empty && guesses && self.renaming.is_none() && self.call.is_none()).then_some(guess)
     }
 
     /// Writes the guess into the message box, to send or change; it is
@@ -289,19 +313,36 @@ impl Shell {
         let elsewhere = self.renaming.is_some() || self.answering() || self.finding();
         let typing = ui.focused && self.menu.is_none() && self.modal.is_none() && !elsewhere;
         let guess = self.suggestion_shown().map(str::to_owned);
+        // What the user says stands at the caret as it is heard, like what an input method composes.
+        let speaking = self.speaking_here();
+        let live = self.live_words();
         let composer = &mut self.composer;
 
         // With an input method composing, show its text at the caret.
         let cursor = composer.editor.cursor();
-        let (shown, preedit) = match &composer.preedit {
-            Some((text, _)) => {
+        let (shown, preedit, changing) = match (&composer.preedit, &live) {
+            (Some((text, _)), _) => {
                 let mut shown = composer.editor.text().to_owned();
                 shown.insert_str(cursor, text);
-                (shown, Some(cursor..cursor + text.len()))
+                (shown, Some(cursor..cursor + text.len()), None)
             }
-            None => (composer.editor.text().to_owned(), None),
+            (None, Some(live)) => {
+                let mut shown = composer.editor.text().to_owned();
+                shown.insert_str(cursor, &live.guess);
+                shown.insert_str(cursor, &live.sure);
+                let (sure, end) = (cursor + live.sure.len(), cursor + live.sure.len() + live.guess.len());
+                (shown, Some(cursor..end), Some(sure..end))
+            }
+            (None, None) => (composer.editor.text().to_owned(), None, None),
         };
-        let layout = p.layout(&shown, theme::BODY, Some(text_w));
+        // What may still change is fainter than what will not.
+        let layout = match &changing {
+            Some(range) if !range.is_empty() => {
+                let faint = Run { ink: 1, ..Run::plain(theme::BODY.font) };
+                TextLayout::rich(p.fonts, &shown, &[(range.clone(), faint)], theme::BODY, Some(text_w), p.scale)
+            }
+            _ => p.layout(&shown, theme::BODY, Some(text_w)),
+        };
         let line_h = layout.line_height();
         let visible_h = layout.line_count().clamp(1, MAX_LINES) as f32 * line_h;
         let card_h = top_pad + visible_h + toolbar_h;
@@ -369,7 +410,9 @@ impl Shell {
                 p.rect(Rect::new(origin.0 + x0, origin.1 + y, x1 - x0, line_h), t.selection, 2.0);
             }
         }
-        if let Some(guess) = guess.as_deref().filter(|_| shown.is_empty()) {
+        if speaking && shown.is_empty() {
+            p.label("Listening", theme::BODY, origin.0, origin.1, t.text_faint);
+        } else if let Some(guess) = guess.as_deref().filter(|_| shown.is_empty()) {
             draw_suggestion(p, ui, guess, (origin.0, origin.1, text_w), line_h);
         } else if shown.is_empty() {
             // While an approval waits, what is written here is the reason of a no (an MCP server's takes none).
@@ -381,11 +424,13 @@ impl Shell {
                 format!("Message {}", agent.name)
             };
             p.label(&invite, theme::BODY, origin.0, origin.1, t.text_faint);
+        } else if changing.is_some() {
+            p.rich(&layout, origin.0, origin.1, &[t.text, t.text_faint], t.code_bg);
         } else {
             p.text(&layout, origin.0, origin.1, t.text);
         }
         // The input method's text is underlined until committed.
-        if let Some(range) = &preedit {
+        if let Some(range) = preedit.as_ref().filter(|_| live.is_none()) {
             for (start, end, y) in layout.line_spans() {
                 let (from, to) = (range.start.max(start), range.end.min(end));
                 if from < to {
@@ -402,49 +447,13 @@ impl Shell {
         self.composer.scroll.bar(p, ui, bar_area, content_h);
         self.composer.layout = if preedit.is_none() { Some((layout, origin)) } else { None };
 
-        // Under the text: files to send along at the left, what the agent thinks with at the right.
+        // Under the text: files to send along at the left, what the agent thinks with at the right, and
+        // between that and the arrow the microphone. While the user speaks, the row is about that instead.
         let item_y = card.bottom() - 9.0 - 30.0;
-        let send = Rect::new(card.right() - 10.0 - 30.0, item_y, 30.0, 30.0);
-        let mut room = send.x - 8.0;
-        if let Some(connection) = self.connection(agent) {
-            let label = self.thinks_with(&connection, agent);
-            let width = 58.0 + p.layout(&label, theme::SMALL, None).width().min(220.0);
-            // The model wears its provider's mark.
-            let model = self.toolbar_button(p, ui, (send.x - 6.0 - width, item_y), (None, &label, 220.0), Menu::Model);
-            self.provider_mark(p, &connection, (model.x + 17.0, model.y + 15.0), 15.0, t.text_muted);
-            room = model.x - 8.0;
-        }
-        if icon_button(p, ui, Rect::new(card.x + 8.0, item_y, 30.0, 30.0), icon::PAPERCLIP, true) {
-            actions.push(Action::PickFiles);
-        }
-        self.draw_attached(p, ui, (card.x + 44.0, item_y, room));
-
-        // Send, or stop while the agent works. What is written then waits for its next step.
-        let ready = !self.composer.editor.text().trim().is_empty() || !self.composer.files.is_empty();
-        let busy = self.thread().is_some_and(|thread| thread.busy) && !ready;
-        let hovered = ui.hovered(send) && (busy || ready);
-        let hover = ui.anim(id("send"), f32::from(u8::from(hovered)));
-        let center = (send.x + 15.0, send.y + 15.0);
-        if busy {
-            p.rect(send, mix(t.hover, t.active, hover), 15.0);
-            p.rect(Rect::new(send.x + 10.0, send.y + 10.0, 10.0, 10.0), t.text, 2.5);
-        } else if ready {
-            p.rect(send, fade(t.accent, 1.0 - 0.12 * hover), 15.0);
-            icon::draw(p, icon::ARROW_UP, center, 17.0, t.on_accent);
+        if speaking {
+            self.draw_listening(p, ui, (card, item_y), actions);
         } else {
-            p.rect(send, t.hover, 15.0);
-            icon::draw(p, icon::ARROW_UP, center, 17.0, t.text_faint);
-        }
-        if hovered {
-            ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(send) {
-                if busy {
-                    self.stop(actions);
-                } else {
-                    let (text, files) = self.take_draft();
-                    self.send(&text, false, files, actions);
-                }
-            }
+            self.draw_tools(p, ui, (card, item_y), agent, actions);
         }
 
         // A session a usage limit stopped says when it goes on, right on top of the composer; what was sent while
@@ -471,6 +480,72 @@ impl Shell {
             }
             Some(ask) => self.draw_ask(p, ui, (x, waiting - 2.0, width), &ask, &agent.name, actions),
             None => top,
+        }
+    }
+
+    /// What stands under the text of the message box `card`, in the row whose top is `item_y`: files to
+    /// send along at the left, what the agent thinks with at the right, the microphone, and the arrow that
+    /// sends (or the square that stops).
+    fn draw_tools(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        (card, item_y): (Rect, f32),
+        agent: &Agent,
+        actions: &mut Vec<Action>,
+    ) {
+        let t = p.theme;
+        // The arrow's disc stands as far from the side as from the bottom, and the microphone midway between
+        // what is drawn at either side of it: that disc, and the model's chevron, which ends 9 inside its
+        // button.
+        let send = Rect::new(card.right() - 9.0 - 30.0, item_y, 30.0, 30.0);
+        let microphone = Rect::new(send.x - 9.0 - 30.0, item_y, 30.0, 30.0);
+        let mut room = microphone.x - 8.0;
+        if let Some(connection) = self.connection(agent) {
+            let label = self.thinks_with(&connection, agent);
+            let width = 58.0 + p.layout(&label, theme::SMALL, None).width().min(220.0);
+            // The model wears its provider's mark.
+            let at = (microphone.x - width, item_y);
+            let model = self.toolbar_button(p, ui, at, (None, &label, 220.0), Menu::Model);
+            self.provider_mark(p, &connection, (model.x + 17.0, model.y + 15.0), 15.0, t.text_muted);
+            room = model.x - 8.0;
+        }
+        self.draw_microphone(p, ui, microphone, actions);
+        if icon_button(p, ui, Rect::new(card.x + 8.0, item_y, 30.0, 30.0), icon::PAPERCLIP, true) {
+            actions.push(Action::PickFiles);
+        }
+        self.draw_attached(p, ui, (card.x + 44.0, item_y, room));
+
+        // Send, or stop while the agent works. What is written then waits for its next step.
+        let ready = !self.composer.editor.text().trim().is_empty() || !self.composer.files.is_empty();
+        let busy = self.thread().is_some_and(|thread| thread.busy) && !ready;
+        let hovered = ui.hovered(send) && (busy || ready);
+        let hover = ui.anim(id("send"), f32::from(u8::from(hovered)));
+        let center = (send.x + 15.0, send.y + 15.0);
+        if busy {
+            p.rect(send, mix(t.hover, t.active, hover), 15.0);
+            p.rect(Rect::new(send.x + 10.0, send.y + 10.0, 10.0, 10.0), t.text, 2.5);
+        } else if ready {
+            p.rect(send, fade(t.accent, 1.0 - 0.12 * hover), 15.0);
+            icon::draw(p, icon::ARROW_UP, center, 18.0, t.on_accent);
+        } else {
+            p.rect(send, t.hover, 15.0);
+            icon::draw(p, icon::ARROW_UP, center, 18.0, t.text_faint);
+        }
+        if busy && self.stops_here() {
+            // It was asked to stop and has not: what the button does now is more than it did.
+            ui.tip(id("stop-here"), send, || crate::tip::Tip::text("Stop now, with all it runs"));
+        }
+        if hovered {
+            ui.cursor = CursorIcon::Pointer;
+            if ui.clicked(send) {
+                if busy {
+                    self.stop(actions);
+                } else {
+                    let (text, files) = self.take_draft();
+                    self.send(&text, false, files, actions);
+                }
+            }
         }
     }
 

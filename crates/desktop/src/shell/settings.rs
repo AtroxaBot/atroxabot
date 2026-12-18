@@ -1,7 +1,8 @@
 //! The settings, a modal with a section per page: how the app looks, the
-//! providers agents think through (accounts and API providers), the
-//! voice providers, the integrations (MCP servers, and what Claude
-//! accounts bring of their own), and the skills (`skills.rs`).
+//! providers agents think through (accounts and API providers), speaking
+//! to the app (`voice.rs`) and the voice providers of calls, the
+//! integrations (MCP servers, and what Claude accounts bring of their
+//! own), and the skills (`skills.rs`).
 //!
 //! Adding something is always the same three steps: a button, a choice of
 //! what to add, then only the fields that choice needs.
@@ -17,6 +18,7 @@ use winit::window::CursorIcon;
 use super::menu::Menu;
 use super::skills::SkillsPage;
 use super::tools::Tool;
+use super::voice::SpeechPage;
 use super::widgets::{Scroll, chip, dropdown, line_field, logo_badge, modal, row, tile, toggle};
 use super::{Cli, Connectors, Shell, Standing};
 use crate::app::Action;
@@ -34,8 +36,8 @@ const SIZE: (f32, f32) = (940.0, 660.0);
 /// Width of the list of pages at its left.
 const NAV: f32 = 196.0;
 /// The modal's text fields, by index.
-const NAME: usize = 0;
-const URL: usize = 1;
+pub(super) const NAME: usize = 0;
+pub(super) const URL: usize = 1;
 const KEY: usize = 2;
 const VARS: usize = 3;
 
@@ -48,7 +50,7 @@ pub(super) enum Tab {
     Notifications,
     /// Accounts and API providers.
     Providers,
-    /// Voice providers for calls.
+    /// Speaking to the app, and the voice providers of calls.
     Voice,
     /// Integrations: MCP servers, and each Claude account's own.
     Integrations,
@@ -146,6 +148,8 @@ pub(super) enum Adding {
     PickVoice,
     /// The voice provider with this index: its key.
     Voice(usize),
+    /// A name or word of the user's own, for what hears them.
+    Word,
     /// An MCP server, local (`false`) or remote (`true`).
     Mcp(bool),
 }
@@ -153,15 +157,17 @@ pub(super) enum Adding {
 /// The open settings.
 pub(super) struct Settings {
     tab: Tab,
-    fields: Fields,
-    adding: Adding,
+    pub(super) fields: Fields,
+    pub(super) adding: Adding,
     /// What a custom API provider speaks.
     custom_kind: ConnectionKind,
     /// The provider being renamed (by id), and its name as typed so far.
     renaming: Option<(String, Editor)>,
     /// Enter was pressed while renaming: the name is kept on the next frame.
     renamed: bool,
-    scroll: Scroll,
+    pub(super) scroll: Scroll,
+    /// The Voice page's own state.
+    pub(super) speech: SpeechPage,
     /// The skills page's own state.
     skills: SkillsPage,
     /// The worktrees page: the folder whose remove button was clicked once.
@@ -186,6 +192,7 @@ impl Settings {
             renaming: None,
             renamed: false,
             scroll: Scroll::default(),
+            speech: SpeechPage::default(),
             skills: SkillsPage::new(),
             armed: None,
             listed: false,
@@ -223,6 +230,7 @@ impl Settings {
             (Tab::Providers, Adding::Account(_)) => vec![NAME],
             (Tab::Providers, Adding::Provider(CUSTOM)) => vec![NAME, URL, KEY],
             (Tab::Providers, Adding::Provider(_)) | (Tab::Voice, Adding::Voice(_)) => vec![KEY],
+            (Tab::Voice, Adding::Word) => vec![NAME, URL],
             (Tab::Integrations, Adding::Mcp(_)) => vec![NAME, URL, VARS],
             _ => Vec::new(),
         }
@@ -245,9 +253,15 @@ impl Settings {
         if self.tab == Tab::Skills {
             return self.skills.key(event, mods, clipboard);
         }
+        // The keys that dictate are chosen by pressing them: none of those is anything else meanwhile.
+        if self.tab == Tab::Voice && self.choosing_key(event, mods) {
+            return false;
+        }
         let visible = self.visible();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) if self.adding != Adding::Nothing => self.add(Adding::Nothing),
+            // From the models back to the page they are chosen for.
+            Key::Named(NamedKey::Escape) if self.tab == Tab::Voice && self.back_from_models() => {}
             Key::Named(NamedKey::Escape) => return true,
             Key::Named(NamedKey::Tab) => {
                 let at = visible.iter().position(|index| *index == self.fields.focused()).unwrap_or(0);
@@ -332,7 +346,7 @@ impl Settings {
     }
 
     /// A text field `index` in `rect`.
-    fn field(&mut self, p: &mut Painter, ui: &mut Ui, index: usize, rect: Rect, hint: &str) {
+    pub(super) fn field(&mut self, p: &mut Painter, ui: &mut Ui, index: usize, rect: Rect, hint: &str) {
         let layout = self.fields.layout(p, index, rect.w);
         self.fields.draw(index, p, ui, rect, layout, hint, true);
     }
@@ -373,6 +387,7 @@ impl Settings {
                     self.tab = tab;
                     self.add(Adding::Nothing);
                     self.skills = SkillsPage::new();
+                    self.speech = SpeechPage::default();
                     (self.armed, self.listed) = (None, false);
                     self.scroll.reset();
                 }
@@ -549,11 +564,12 @@ impl Settings {
         }
         y += 58.0 + 34.0;
 
-        // Claude Code's guess at the next message, in the message box: Claude accounts only.
+        // The guess at the next message, in the message box: Claude Code's own, and Codex's when asked.
         p.label("Message box", theme::LABEL, x, y, t.text);
         y += 30.0;
         let rect = Rect::new(x, y, w, 58.0);
-        let about = "After a reply, Claude accounts guess your next message: Tab takes it. Uses a little usage.";
+        let about =
+            "After a reply, Claude and Codex accounts guess your next message: Tab takes it. Uses a little usage.";
         row(p, rect, (icon::SPARKLES, None), "Suggest what to say next", about, 70.0);
         if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.suggesting(), "suggestions") {
             shell.set_suggesting(!shell.suggesting());
@@ -655,13 +671,6 @@ impl Settings {
             let said = "The session's title and a line of the conversation. Off, only who and what happened.";
             if switch(p, ui, y, (icon::EYE, "Show what was said", said), !settings.hide_text) {
                 settings.hide_text = !settings.hide_text;
-            }
-            y += 66.0;
-            let rect = Rect::new(x, y, w, 58.0);
-            row(p, rect, (icon::SEND, None), "Try it", "Shows one now, as it is set here.", 130.0);
-            let send = Rect::new(rect.right() - 122.0, rect.y + 13.0, 110.0, 32.0);
-            if button(p, ui, send, "Send a test", ButtonStyle::Secondary, true) {
-                actions.push(Action::TestNotice);
             }
             y += 66.0;
         }
@@ -1024,18 +1033,16 @@ impl Settings {
         y
     }
 
-    fn voice(
+    /// The voice providers of calls, at the foot of the Voice page. Returns where it ends.
+    pub(super) fn calls(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (x, y, w): (f32, f32, f32),
+        (x, mut y, w): (f32, f32, f32),
         shell: &mut Shell,
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let about =
-            "With a voice provider an agent has a phone in its top bar. The provider hears you and speaks for it.";
-        let mut y = Self::title(p, (x, y, w), "Voice", about);
         let mut changed = false;
         let has_key = |shell: &Shell, index: usize| match index {
             0 => shell.config.voice.fish_key.is_some(),
@@ -1044,7 +1051,7 @@ impl Settings {
         let missing: Vec<usize> = (0..VOICE_PROVIDERS.len()).filter(|index| !has_key(shell, *index)).collect();
         let adding = matches!(self.adding, Adding::PickVoice | Adding::Voice(_));
         let offer = (!missing.is_empty() && !adding).then_some("Add voice provider");
-        if Self::heading(p, ui, (x, y, w), "Voice providers", offer) {
+        if Self::heading(p, ui, (x, y, w), "Calls", offer) {
             // With one left to add there is nothing to choose.
             self.add(if missing.len() == 1 { Adding::Voice(missing[0]) } else { Adding::PickVoice });
         }
@@ -1078,7 +1085,17 @@ impl Settings {
             y += 66.0;
         }
         if missing.len() == VOICE_PROVIDERS.len() && !adding {
-            y = Self::empty(p, (x, y, w), "No voice provider yet. Add one to call your agents.");
+            y = Self::empty(p, (x, y, w), "No voice provider yet. With one, an agent has a phone in its top bar.");
+        } else if shell.speech.installed.iter().any(|model| *model == shell.config.speech.model) {
+            // With a speech model on this computer a call need not hear through its provider.
+            let rect = Rect::new(x, y, w, 58.0);
+            let about = "With your speech model: your voice stays here, and listening costs nothing.";
+            row(p, rect, (icon::MIC, None), "Calls listen on this computer", about, 70.0);
+            if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), shell.config.speech.calls, "calls-hear-here") {
+                shell.config.speech.calls = !shell.config.speech.calls;
+                changed = true;
+            }
+            y += 66.0;
         }
         match self.adding {
             Adding::PickVoice => {

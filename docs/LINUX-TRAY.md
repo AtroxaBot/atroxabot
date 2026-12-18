@@ -149,7 +149,7 @@ Unit tests cover the marshaller (step 1) and the answers to `GetAll`, `GetLayout
 
 ## Done means
 
-All six checks above were run on KDE and on GNOME, the README's "Known limits" no longer says Linux
+All six checks above were run on KDE and on GNOME, `docs/LIMITS.md` no longer says Linux
 has no tray, and its notes on closing the window and on notifications say what Linux now does.
 
 ## Where the formats are written down
