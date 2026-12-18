@@ -512,14 +512,25 @@ pub fn move_line(editor: &mut Editor, layout: &TextLayout, up: bool, select: boo
 /// Applies standard text-editing keys to `editor`. Returns `false` when the
 /// key is not an editing key, so the caller may handle it.
 ///
-/// Enter is never handled here; callers decide between submit and newline.
+/// Enter is never handled here; callers decide between submit and newline. Nor is Tab, which goes
+/// to the next field or takes what is offered, and never writes a tab: it would be there unseen.
 pub fn edit_key(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, cb: &mut Option<Clipboard>) -> bool {
+    edit(editor, (&event.logical_key, event.text.as_deref()), mods, cb)
+}
+
+/// [`edit_key`], for a key and the text the keyboard gives for it.
+fn edit(
+    editor: &mut Editor,
+    (key, text): (&Key, Option<&str>),
+    mods: ModifiersState,
+    cb: &mut Option<Clipboard>,
+) -> bool {
     let mac = cfg!(target_os = "macos");
     let primary = if mac { mods.super_key() } else { mods.control_key() };
     let word = if mac { mods.alt_key() } else { mods.control_key() };
     let shift = mods.shift_key();
-    match &event.logical_key {
-        Key::Named(NamedKey::Enter) => return false,
+    match key {
+        Key::Named(NamedKey::Enter | NamedKey::Tab) => return false,
         Key::Named(NamedKey::Backspace) => editor.backspace(word),
         Key::Named(NamedKey::Delete) => editor.delete(word),
         Key::Named(NamedKey::ArrowLeft) if mac && primary => editor.home(shift),
@@ -548,7 +559,7 @@ pub fn edit_key(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, cb:
                 editor.insert(&text);
             }
         }
-        _ => match &event.text {
+        _ => match text {
             // Ctrl+Alt is AltGr on Windows/Linux and produces real characters.
             Some(text) if !primary || mods.alt_key() => editor.insert(text),
             _ => return false,
@@ -573,9 +584,24 @@ pub fn edit_secret(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, 
 mod tests {
     use winit::keyboard::{Key, NamedKey};
 
-    use super::{Rect, TIP_DELAY, Tip, Ui, icon, takes_text};
+    use super::{Editor, ModifiersState, Rect, TIP_DELAY, Tip, Ui, edit, icon, takes_text};
     use crate::text::{FontId, Fonts, TextLayout};
     use crate::theme;
+
+    #[test]
+    fn tab_writes_nothing_into_a_field() {
+        let mut editor = Editor::default();
+        let (tab, plain) = (Key::Named(NamedKey::Tab), ModifiersState::empty());
+        // The keyboard gives a tab for the key: written, it would be there unseen, and the field no longer empty.
+        for mods in [plain, ModifiersState::SHIFT] {
+            assert!(!edit(&mut editor, (&tab, Some("\t")), mods, &mut None), "the caller's to act on");
+        }
+        assert_eq!(editor.text(), "");
+        // Every other key still writes what it says, and a tab that is pasted stays: it is somebody's code.
+        assert!(edit(&mut editor, (&Key::Character("a".into()), Some("a")), plain, &mut None));
+        editor.insert("\tb");
+        assert_eq!(editor.text(), "a\tb");
+    }
 
     #[test]
     fn a_copy_and_a_cut_take_text_and_nothing_else_does() {
