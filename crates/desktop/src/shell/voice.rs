@@ -6,7 +6,7 @@
 
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
-use atroxabot_core::speech::{self, OwnWord, SpeechModel, language_name, models_for, tidy};
+use atroxabot_core::speech::{self, OwnWord, SpeechModel, Wait, language_name, models_for, tidy};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
@@ -99,14 +99,30 @@ fn left(seconds: u64) -> String {
     }
 }
 
-/// How long the user waits for their words once they stop speaking, on a computer without a graphics card
-/// to speak of.
-fn wait(model: &SpeechModel) -> &'static str {
-    match model.work {
-        _ if model.is_quick() => "Short",
-        0..=4_000 => "Medium",
-        _ => "Long",
+/// How long the user waits for their words once they stop speaking a sentence, and where that is known
+/// from: this computer, once a model listened on it (measured for that one, worked out for the others);
+/// before that, the catalog's laptop without a graphics card to speak of, which is said in a word only.
+fn wait(model: &SpeechModel, shell: &Shell) -> (String, String) {
+    match shell.speech.paces.wait(model, shell.config.speech.processor) {
+        Some(Wait { ms, on: Some(device) }) => (seconds(ms), format!("Measured on this computer, on {device}")),
+        Some(Wait { ms, on: None }) => {
+            (format!("About {}", seconds(ms)), "Worked out from the models that listened on this computer".to_owned())
+        }
+        None => {
+            let roughly = match model.work {
+                _ if model.is_quick() => "Short",
+                0..=4_000 => "Medium",
+                _ => "Long",
+            };
+            (roughly.to_owned(), "On a laptop without a graphics card. Measured here once a model listened".to_owned())
+        }
     }
+}
+
+/// `ms` in seconds, as exactly as a wait is felt: in tenths, and from ten on in whole ones.
+fn seconds(ms: u32) -> String {
+    let tenths = ((ms + 50) / 100).max(1);
+    if tenths < 100 { format!("{}.{} s", tenths / 10, tenths % 10) } else { format!("{} s", (tenths + 5) / 10) }
 }
 
 /// How many of a hundred words a model gets wrong of `language`.
@@ -704,8 +720,9 @@ impl Settings {
                     [(only, _)] => language_name(only).to_owned(),
                     many => many.len().to_string(),
                 };
+                let (waits, measured) = wait(model, shell);
                 let facts = [
-                    ("Wait when you stop", wait(model).to_owned()),
+                    ("Wait when you stop", waits),
                     ("Wrong words", wrong(model, &language)),
                     ("Languages", languages),
                     ("Your own words", if model.words { "While listening" } else { "Afterwards" }.to_owned()),
@@ -718,6 +735,9 @@ impl Settings {
                     p.text(&value, left + inner - value.width(), fy + 8.0, t.text);
                     fy += 33.0;
                 }
+                // Whose wait that is: this computer's, or the catalog's laptop's.
+                let first = Rect::new(left, card.y + 128.0, inner, 33.0);
+                ui.tip(id(("model-wait", model.id)), first, || Tip::text(measured));
                 // Both ways the names and words of the Voice page are written the user's way: what differs is when.
                 let own = Rect::new(left, fy - 33.0, inner, 33.0);
                 ui.tip(id(("own-words", model.id)), own, || {
@@ -892,6 +912,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wait_is_said_in_tenths_and_long_ones_in_whole_seconds() {
+        assert_eq!(seconds(0), "0.1 s");
+        assert_eq!(seconds(143), "0.1 s");
+        assert_eq!(seconds(160), "0.2 s");
+        assert_eq!(seconds(1_970), "2.0 s");
+        assert_eq!(seconds(9_940), "9.9 s");
+        assert_eq!(seconds(9_960), "10 s");
+        assert_eq!(seconds(15_600), "16 s");
+    }
+
+    #[test]
     fn sizes_and_times_read_as_a_person_says_them() {
         assert_eq!(size(1_241_056), "1 MB");
         assert_eq!(size(640_000_000), "640 MB");
@@ -922,10 +953,52 @@ mod tests {
     }
 
     #[test]
+    fn the_wait_is_this_computers_once_a_model_listened_on_it() {
+        use crate::speech::SpeechEvent;
+        use atroxabot_core::{Agent, Config};
+        use atroxabot_voice::DictationEvent;
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let model = |id: &str| SpeechModel::by_id(id).expect("offered");
+        // Before any did, a word for the catalog's laptop, and whose that is.
+        let (waits, whose) = wait(model("parakeet-unified-en"), &shell);
+        assert_eq!(waits, "Short");
+        assert!(whose.starts_with("On a laptop"));
+        assert_eq!(wait(model("whisper-large-v3-turbo"), &shell).0, "Long");
+
+        // The engine says how quick it is here when it has loaded the model, and again after what was said.
+        let mut actions = Vec::new();
+        let kept = |actions: &[Action]| {
+            actions.iter().filter(|action| matches!(action, Action::Speech(Speak::Pace(_)))).count()
+        };
+        "parakeet-unified-en".clone_into(&mut shell.config.speech.model);
+        shell.speech_event(SpeechEvent::Dictation(DictationEvent::Pace(104)), false, &mut actions);
+        assert_eq!(kept(&actions), 0, "of a model that is not loaded nothing is known");
+        let ready = DictationEvent::Ready { device: "RTX 4060".into(), graphics: true, pace: 56 };
+        shell.speech_event(SpeechEvent::Dictation(ready.clone()), false, &mut actions);
+        assert_eq!(kept(&actions), 1);
+        assert_eq!(wait(model("whisper-large-v3-turbo"), &shell).0, "About 1.1 s", "going by silence");
+        shell.speech_event(SpeechEvent::Dictation(DictationEvent::Pace(104)), false, &mut actions);
+        assert_eq!(kept(&actions), 2);
+        let (waits, whose) = wait(model("parakeet-unified-en"), &shell);
+        assert_eq!((waits.as_str(), whose.as_str()), ("0.1 s", "Measured on this computer, on RTX 4060"));
+        let (waits, whose) = wait(model("whisper-large-v3-turbo"), &shell);
+        assert_eq!(waits, "About 2.0 s", "going by speech, which takes longer");
+        assert!(whose.starts_with("Worked out"));
+        // Loaded again, the silence it hears then changes nothing, and nothing is written.
+        shell.speech_event(SpeechEvent::Dictation(ready), false, &mut actions);
+        assert_eq!((kept(&actions), wait(model("whisper-large-v3-turbo"), &shell).0.as_str()), (2, "About 2.0 s"));
+
+        // Told to hear with the processor, the graphics card's figure is not this computer's any more.
+        shell.config.speech.processor = true;
+        assert_eq!(wait(model("parakeet-unified-en"), &shell).0, "Short");
+    }
+
+    #[test]
     fn every_model_says_something_of_itself() {
+        let shell = Shell::new(atroxabot_core::Config::default(), Vec::new(), Vec::new());
         for model in speech::SPEECH_MODELS {
             assert!(!hears(model).is_empty(), "{}", model.id);
-            assert!(!wait(model).is_empty());
+            assert!(!wait(model, &shell).0.is_empty());
             assert!(wrong(model, "en").ends_with('%') || wrong(model, "en") == "Not measured");
             assert!(!standing(model, "en").contains("Not measured"), "{}", model.id);
         }

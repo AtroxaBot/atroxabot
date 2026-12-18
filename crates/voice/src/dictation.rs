@@ -58,7 +58,11 @@ pub enum DictationEvent {
         device: String,
         /// That is a graphics card, rather than the processor.
         graphics: bool,
+        /// Milliseconds it took to hear eight seconds, on this computer; 0 when that was not found out.
+        pace: u32,
     },
+    /// How quick the model was with what was just said: milliseconds for eight seconds of speech.
+    Pace(u32),
     /// The model was put away, as it was not needed for a while.
     Asleep,
     /// The microphone is open, and they are listened to.
@@ -111,9 +115,14 @@ impl Dictation {
         let ears = Ears::new(program, move |what| {
             let event = match what {
                 Heard::Loading => DictationEvent::Loading,
-                Heard::Ready { device, graphics, .. } => DictationEvent::Ready { device, graphics },
+                Heard::Ready { device, graphics, pace, .. } => DictationEvent::Ready { device, graphics, pace },
                 Heard::Partial { sure, guess, .. } => DictationEvent::Partial { sure, guess },
-                Heard::Done { text, .. } => DictationEvent::Said(text),
+                Heard::Done { text, pace, .. } => {
+                    if pace > 0 {
+                        lock(&heard)(DictationEvent::Pace(pace));
+                    }
+                    DictationEvent::Said(text)
+                }
                 Heard::Failed { why, .. } => DictationEvent::Failed(why),
                 Heard::Asleep => DictationEvent::Asleep,
             };

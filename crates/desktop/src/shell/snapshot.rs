@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, PullRequest, PullState, Report};
 use atroxabot_core::skills::{self, Catalog, Elsewhere, Group, Origin, Skill, Source};
-use atroxabot_core::speech::{OwnWord, Said};
+use atroxabot_core::speech::{OwnWord, Pace, Said};
 use atroxabot_core::stats::{Ledger, Record, day_of};
 use atroxabot_core::update::{Release, Staged, Version};
 use atroxabot_core::worktree;
@@ -678,6 +678,9 @@ fn snapshots() {
             ];
             shell.speech.find(vec!["parakeet-unified-en"], vec!["Microphone (Yeti Nano)".into()]);
             shell.speech.engine = Engine::Ready { device: "NVIDIA GeForce RTX 4060".into(), graphics: true };
+            // It listened here, so the waits are this computer's.
+            let pace = Pace { took: 104, device: "NVIDIA GeForce RTX 4060".into(), processor: false, spoken: true };
+            shell.speech.paces.measured("parakeet-unified-en", pace);
             shell.speech.said.0 = vec![
                 Said { text: "Take the parser apart and look at how it reads escapes.".into(), at: unix_now() - 240 },
                 Said { text: "Then run the tests of the whole workspace.".into(), at: unix_now() - 3_900 },

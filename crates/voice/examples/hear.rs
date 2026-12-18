@@ -84,9 +84,9 @@ fn main() -> ExitCode {
         assert!(sent);
         loop {
             match heard.recv_timeout(Duration::from_secs(200)).expect("an answer") {
-                Heard::Done { text, .. } => {
+                Heard::Done { text, pace, .. } => {
                     let took = begun.elapsed().as_millis();
-                    println!("{file} ({seconds:.1}s): {took} ms, first words {first:?}\n  {text}");
+                    println!("{file} ({seconds:.1}s): {took} ms, pace {pace} ms, first words {first:?}\n  {text}");
                     break;
                 }
                 Heard::Failed { why, .. } => {

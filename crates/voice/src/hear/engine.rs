@@ -34,6 +34,8 @@ const PART: usize = RATE * 28;
 const QUICK: Duration = Duration::from_millis(250);
 /// Eight seconds heard in less than this: words can show while somebody speaks, if only now and then.
 const STEADY: Duration = Duration::from_millis(1500);
+/// What was said says how quick the model is with speech when it is this long at least.
+const TELLING: usize = RATE * 4;
 /// What was streamed is heard once more if that takes no longer than this.
 const ONCE_MORE: Duration = Duration::from_millis(1200);
 /// A graphics card that had nothing to do for this long is woken before it hears.
@@ -93,7 +95,12 @@ pub fn serve() -> ExitCode {
                 match Engine::load(&file, detector.as_deref(), processor, &cancel) {
                     Ok(mut loaded) => {
                         loaded.guessing = Arc::clone(&guessing);
-                        let about = json!({ "device": loaded.device, "graphics": loaded.graphics, "live": !matches!(loaded.live, Live::No) });
+                        let live = !matches!(loaded.live, Live::No);
+                        // How long eight seconds took it, where that was found out.
+                        let pace = Some(loaded.pace).filter(|pace| *pace != Duration::MAX);
+                        let pace = pace.map(|pace| u32::try_from(pace.as_millis()).unwrap_or(u32::MAX).max(1));
+                        let about =
+                            json!({ "device": loaded.device, "graphics": loaded.graphics, "live": live, "pace": pace });
                         engine = Some(loaded);
                         wire::write(&mut output, wire::READY, about.to_string().as_bytes())
                     }
@@ -105,7 +112,7 @@ pub fn serve() -> ExitCode {
                 match &mut engine {
                     Some(engine) => match engine.listen(&begin, &messages, &mut output) {
                         Ok(Some(text)) => {
-                            let done = json!({ "id": id, "text": text });
+                            let done = json!({ "id": id, "text": text, "pace": engine.spoken_pace() });
                             wire::write(&mut output, wire::DONE, done.to_string().as_bytes())
                         }
                         Ok(None) => {
@@ -191,6 +198,8 @@ struct Engine {
     live: Live,
     /// What eight seconds of sound take it.
     pace: Duration,
+    /// How long the last words took once their speaker stopped, and how many samples of them that was.
+    spoke: Option<(Duration, usize)>,
     /// Stops what it is doing.
     cancel: CancelToken,
     /// What it hears now is only to show words early: no use once they are done.
@@ -279,6 +288,7 @@ impl Engine {
             detector,
             live: streaming(&model).map_or(Live::Again, Live::Stream),
             pace: Duration::MAX,
+            spoke: None,
             cancel: cancel.clone(),
             guessing: Arc::default(),
             most: if asked == 0 { most } else { most.min(asked) },
@@ -334,6 +344,7 @@ impl Engine {
         output: &mut impl Write,
     ) -> Result<Option<String>, Failure> {
         let options = self.options(begin);
+        self.spoke = None;
         if self.graphics && self.last.elapsed() > ASLEEP {
             let _ = self.session.run(&vec![0.0; SHORTEST], &RunOptions::default());
         }
@@ -457,8 +468,18 @@ impl Engine {
         if !recording.spoken() {
             return Ok(Some(sure));
         }
+        let started = Instant::now();
         clip::join(&mut sure, &self.parts(&recording.clip[from..], options)?);
+        self.spoke = Some((started.elapsed(), recording.clip.len() - from));
         Ok(Some(sure))
+    }
+
+    /// Milliseconds eight seconds of speech take, going by the words that were last said; none when those
+    /// were too few to tell, since a second of speech is mostly the work of getting started.
+    fn spoken_pace(&self) -> Option<u32> {
+        let (took, samples) = self.spoke.filter(|(_, samples)| *samples >= TELLING)?;
+        let ms = took.as_millis() * (RATE as u128 * 8) / samples as u128;
+        Some(u32::try_from(ms).unwrap_or(u32::MAX).max(1))
     }
 
     /// What is said in `clip`, however long it is.

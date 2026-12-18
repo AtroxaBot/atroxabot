@@ -36,6 +36,8 @@ pub enum Heard {
         graphics: bool,
         /// It says what it hears while somebody speaks.
         live: bool,
+        /// Milliseconds it took to hear eight seconds, on this computer; 0 when that was not found out.
+        pace: u32,
     },
     /// What was said so far.
     Partial {
@@ -52,6 +54,9 @@ pub enum Heard {
         id: u64,
         /// The words.
         text: String,
+        /// Milliseconds eight seconds of speech take on this computer, going by these words; 0 when they
+        /// were too few to tell.
+        pace: u32,
     },
     /// It did not work.
     Failed {
@@ -377,6 +382,10 @@ impl Keeper {
         let value: Value = serde_json::from_slice(body).unwrap_or_default();
         let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or_default();
+        let pace = |key: &str| {
+            let ms = value.get(key).and_then(Value::as_u64).unwrap_or_default();
+            u32::try_from(ms).unwrap_or(u32::MAX)
+        };
         let id = value.get("id").and_then(Value::as_u64).unwrap_or_default();
         let theirs = self.speaking.as_ref().is_some_and(|speaking| speaking.id == id);
         self.used = Instant::now();
@@ -385,12 +394,13 @@ impl Keeper {
                 if let Some(engine) = &mut self.engine {
                     engine.ready = true;
                 }
-                (self.on)(Heard::Ready { device: text("device"), graphics: flag("graphics"), live: flag("live") });
+                let (device, pace) = (text("device"), pace("pace"));
+                (self.on)(Heard::Ready { device, graphics: flag("graphics"), live: flag("live"), pace });
             }
             wire::PARTIAL if theirs => (self.on)(Heard::Partial { id, sure: text("sure"), guess: text("guess") }),
             wire::DONE if theirs => {
                 self.speaking = None;
-                (self.on)(Heard::Done { id, text: text("text") });
+                (self.on)(Heard::Done { id, text: text("text"), pace: pace("pace") });
             }
             // The model could not be loaded, or the engine failed on what was said: it is asked once more,
             // without the graphics card.

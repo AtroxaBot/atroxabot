@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use atroxabot_core::speech::store::{self, FetchError};
 use atroxabot_core::speech::tidy::Tidier;
-use atroxabot_core::speech::{DETECTOR, SPEECH_MODELS, SaidBefore, Speech, SpeechModel};
+use atroxabot_core::speech::{DETECTOR, Paces, SPEECH_MODELS, SaidBefore, Speech, SpeechModel};
 use atroxabot_core::{Config, Connection};
 use atroxabot_voice::hear::{Listen, Model};
 use atroxabot_voice::{Cue, Dictation, DictationEvent, Setup};
@@ -63,6 +63,8 @@ pub enum Speak {
     Keep(String, u32),
     /// Forget every dictation that was kept.
     ForgetKept,
+    /// Keep how quick this computer is with the models that listened on it.
+    Pace(Paces),
     /// A short sound.
     Cue(Cue),
     /// See which models, microphones and kept dictations there are.
@@ -113,6 +115,8 @@ pub struct Found {
     pub microphones: Vec<String>,
     /// What was dictated before.
     pub said: SaidBefore,
+    /// How quick this computer was with the models that listened on it.
+    pub paces: Paces,
 }
 
 /// How a download goes.
@@ -313,6 +317,11 @@ impl Voice {
                     log::error(format!("what was dictated could not be kept: {e}"));
                 }
             }),
+            Speak::Pace(paces) => Self::spawn(move || {
+                if let Err(e) = paces.save() {
+                    log::error(format!("how quick a speech model is here could not be kept: {e}"));
+                }
+            }),
             Speak::ForgetKept => Self::spawn(move || {
                 if let Err(e) = SaidBefore::default().save() {
                     tell(SpeechEvent::Problem(format!("What you dictated could not be deleted: {e}")));
@@ -396,6 +405,7 @@ impl Voice {
                 begun: SPEECH_MODELS.iter().filter_map(|model| Some((model.id, begun(model)?))).collect(),
                 microphones: atroxabot_voice::input_devices().into_iter().map(|device| device.name).collect(),
                 said: SaidBefore::load(),
+                paces: Paces::load(),
             })));
         }
     }

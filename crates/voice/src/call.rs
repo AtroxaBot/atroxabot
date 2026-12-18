@@ -593,7 +593,7 @@ impl Engine {
     fn heard(&mut self, heard: Heard) {
         let Some(local) = &mut self.local else { return };
         let (job, result) = match heard {
-            Heard::Done { id, text } => (local.line.done(id), Ok(text)),
+            Heard::Done { id, text, .. } => (local.line.done(id), Ok(text)),
             Heard::Failed { id: Some(id), why } => (local.line.done(id), Err(Error::Hearing(why))),
             // The model could not be loaded while nobody spoke: it is tried again for whoever speaks next.
             Heard::Failed { id: None, why } => {
@@ -1056,7 +1056,7 @@ mod tests {
         let handed = |call: &Harness| call.engine.local.as_ref().and_then(|local| local.line.current);
         call.utterance();
         let (id, _) = handed(&call).expect("the ears were handed it");
-        assert!(call.engine.message(Message::Heard(Heard::Done { id, text: "What time is it?".to_owned() })));
+        assert!(call.engine.message(Message::Heard(Heard::Done { id, text: "What time is it?".to_owned(), pace: 0 })));
         call.engine.refresh();
         assert!(call.events().contains(&CallEvent::Utterance("What time is it?".to_owned())));
         assert_eq!(handed(&call), None);

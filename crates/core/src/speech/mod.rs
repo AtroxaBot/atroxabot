@@ -7,6 +7,7 @@
 
 mod catalog;
 mod history;
+mod pace;
 pub mod store;
 mod text;
 pub mod tidy;
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub use catalog::{DETECTOR, SPEECH_MODELS, SpeechModel, language_name, languages, models_for};
 pub use history::{Said, SaidBefore};
+pub use pace::{Pace, Paces, Wait};
 pub use text::{after, finish};
 
 use crate::{Config, Result};

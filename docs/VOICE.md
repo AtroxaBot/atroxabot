@@ -21,6 +21,12 @@ on it next: how it is put together, what was decided, and what is left.
   a model is chosen. Keys in other programs are watched only once keys are chosen.
 - **A process of its own for the engine.** A model that crashes, or a graphics driver that does, ends that
   process and never the app; putting the model away frees everything by ending it.
+- **The wait is this computer's** (`core/src/speech/pace.rs`). The engine says how quick it is here:
+  eight seconds of silence when it loads a model (which it measures anyway, to know whether it can write
+  along), and after every dictation of four seconds or more how long the words took. Speech takes about
+  twice as long as silence on a graphics card (measured with Parakeet Unified on an RTX 4060: 56 ms
+  against 100 ms for eight seconds; 588 against 640 on the processor), so a figure from speech stands.
+  Nothing is run to fill the list: a model that never listened here is worked out from those that did.
 - **The catalog is data.** A model is a row of `SPEECH_MODELS`; which three stand in front for a language
   comes from its numbers (`models_for`), never from a list by hand. Of two that get as many words wrong,
   the one whose text is tied to the sound (a transducer or CTC model, `SpeechModel::steady`) stands before

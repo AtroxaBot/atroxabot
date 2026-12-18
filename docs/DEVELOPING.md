@@ -145,6 +145,7 @@ Everything lives in `~/.atroxabot/`:
 | `icons/` | Your own pictures of providers (see *Provider marks*). The app only reads it. |
 | `speech/` | The speech models you downloaded, a file each (and `<name>.part` while one comes down), unless you chose another folder for them. The app touches only the files of the models it knows. |
 | `speech.json` | What you dictated, for as long as the Voice page says, to copy again. |
+| `speech-pace.json` | How quick this computer was with the speech models that listened on it: one figure a model, from which a model's card says how long you wait. |
 | `attachments/` | Pictures you pasted into a message, one PNG each. |
 | `library/` | The installed skills (`skills/<name>/`), laid out as a Claude Code plugin (`.claude-plugin/plugin.json`), and `library.json`: the repositories you look in and where each skill came from. A skill folder you put in `skills/` yourself works too. |
 | `cache/antigravity/run-*/` | What each running Antigravity process unpacked, removed when it ends; leftovers are removed at the next start. |

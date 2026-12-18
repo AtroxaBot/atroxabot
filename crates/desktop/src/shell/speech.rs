@@ -16,7 +16,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use atroxabot_core::speech::{self, SaidBefore, SpeechModel, tidy};
+use atroxabot_core::speech::{self, Pace, Paces, SaidBefore, SpeechModel, tidy};
 use atroxabot_voice::hear::Listen;
 use atroxabot_voice::{Cue, DictationEvent};
 
@@ -186,6 +186,8 @@ pub(super) struct SpeechView {
     pub microphones: Vec<String>,
     /// What was dictated before.
     pub said: SaidBefore,
+    /// How quick this computer was with the models that listened on it.
+    pub paces: Paces,
     /// The models are being moved to another folder.
     pub moving: bool,
     /// Why dictating in other programs does not work here, or what it needs, if anything.
@@ -464,9 +466,13 @@ impl Shell {
                 self.deliver(&text, actions);
             }
             SpeechEvent::Found(found) => {
-                let Found { installed, begun, microphones, said } = *found;
+                let Found { installed, begun, microphones, said, paces } = *found;
                 (self.speech.installed, self.speech.begun) = (installed, begun);
                 (self.speech.microphones, self.speech.said) = (microphones, said);
+                // What a model was measured at since the app started is newer than the file may be.
+                if self.speech.paces.is_empty() {
+                    self.speech.paces = paces;
+                }
             }
             SpeechEvent::Fetched(model, how) => self.fetched(model, how, actions),
             SpeechEvent::Problem(text) => {
@@ -592,11 +598,26 @@ impl Shell {
         }
     }
 
+    /// The engine found out how quick this computer is with the model, hearing silence as it loaded it or
+    /// what was just `spoken`: its card says so from now on.
+    fn paced(&mut self, took: u32, spoken: bool, actions: &mut Vec<Action>) {
+        let Engine::Ready { device, .. } = &self.speech.engine else { return };
+        let settings = &self.config.speech;
+        let pace = Pace { took, device: device.clone(), processor: settings.processor, spoken };
+        if self.speech.paces.measured(&settings.model, pace) {
+            actions.push(Action::Speech(Speak::Pace(self.speech.paces.clone())));
+        }
+    }
+
     fn dictation_event(&mut self, event: DictationEvent, actions: &mut Vec<Action>) {
         let now = self.speech.now.as_mut();
         match event {
             DictationEvent::Loading => self.speech.engine = Engine::Loading,
-            DictationEvent::Ready { device, graphics } => self.speech.engine = Engine::Ready { device, graphics },
+            DictationEvent::Ready { device, graphics, pace } => {
+                self.speech.engine = Engine::Ready { device, graphics };
+                self.paced(pace, false, actions);
+            }
+            DictationEvent::Pace(pace) => self.paced(pace, true, actions),
             DictationEvent::Asleep => {
                 // That it did not work is worth more than that it sleeps.
                 if !matches!(self.speech.engine, Engine::Failed(_)) {
