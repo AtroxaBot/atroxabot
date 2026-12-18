@@ -6,8 +6,8 @@ AtroxaBot is a native desktop app for agents the user chats with and calls. It i
 for the installed Codex CLI's app server), `crates/acp` (the Agent Client Protocol, in the dialect of each
 agent that speaks it), `crates/antigravity` (the installed Antigravity CLI's `agy acp`, on `crates/acp`),
 `crates/grok` (the installed Grok Build CLI's `grok agent stdio`, on `crates/acp`), `crates/mcp` (a small MCP client), `crates/diagram` (diagrams from Mermaid's text: one module per kind, laid out
-into a `Scene`; std only, no GUI), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (Fish
-Audio and ElevenLabs, the call loop, audio devices) and `crates/desktop` (the app; package and binary
+into a `Scene`; std only, no GUI), `crates/core` (agents, sessions, API client, agent loop and tools, usage statistics, git, the sessions' worktrees, updating the app; no GUI), `crates/voice` (hearing on
+this computer with the speech engine, dictation, Fish Audio and ElevenLabs, the call loop, audio devices) and `crates/desktop` (the app; package and binary
 `atroxabot`). `README.md` describes every feature, the crate layout and the storage format: read it before
 changing behaviour, and keep it current when you do.
 
@@ -117,6 +117,18 @@ cargo fmt --all --check
   of its own project's only, at most 12 KB of notes ride along, and nothing is removed by itself: an
   agent's notes go with the agent, a project's with the agent's last session in that folder
   (`Shell::alone_in_project`, from `SessionSummary::folder`), and the armed delete button says so.
+- **Speaking instead of typing is off until asked** (`core/src/speech/`, whose module comments are the rule
+  book; `docs/VOICE.md` says how it is put together). Before the user chose a speech model nothing of it is
+  downloaded, loaded or listening: no thread, no process, no hook; and other programs' keys are watched only
+  once keys were chosen. A model is taken only with the catalog's size and SHA-256 (`speech/store.rs`), and
+  is a row of `SPEECH_MODELS`: which stand in front for a language comes from its numbers. The engine runs
+  in a process of its own (the app started with `--hear`, `voice/src/hear`), never in the app's. Sound never
+  leaves the computer; words do only to the provider the user chose to tidy them (`speech/tidy.rs`: never a
+  hands-on account, and never in the way of the words). **A person sends every message**: what is dictated
+  lands in the message box or where the user types, and nothing sends it. Of what the user presses in other
+  programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and what a platform
+  cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). The bar over other programs is drawn by the
+  app's own painter (`pill.rs`, `Renderer::draw_aside`), never by a second renderer.
 - **Updates only when asked** (`core/src/update.rs`, whose module comment is the rule book). The app never
   looks for a release by itself: not at start, not on a timer, not in the background. Looking, downloading
   and restarting are each the user's click in Settings, General. A release is taken only when its manifest

@@ -78,7 +78,8 @@ Runs on Windows, macOS and Linux. Pure Rust, drawn on the GPU: no web view, no U
   - [Providers and models](#providers-and-models) · [How API agents work](#how-api-agents-work)
   - [Skills, integrations and memory](#skills-integrations-and-memory) ·
     [Side panel, spotlight and statistics](#side-panel-spotlight-and-statistics)
-  - [Voice calls](#voice-calls) · [The app](#the-app)
+  - [Speaking instead of typing](#speaking-instead-of-typing) · [Voice calls](#voice-calls) ·
+    [The app](#the-app)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Claude accounts and Anthropic's terms](#claude-accounts-and-anthropics-terms) ·
   [Codex accounts](#codex-accounts) · [Antigravity accounts](#antigravity-accounts) ·
@@ -198,7 +199,8 @@ in Settings, Providers. A plugin Claude Code could not load is said once in a no
   pull request's card in the conversation to show its title.
 - **Git for Windows**, on Windows: API agents run their commands in its Git Bash (never WSL's). Without it
   they use PowerShell.
-- A **Fish Audio** or **ElevenLabs** key, for voice calls (Settings, Voice).
+- A **Fish Audio** or **ElevenLabs** key, for voice calls (Settings, Voice). Speaking instead of typing
+  needs none: its models are downloaded in the app, when you ask.
 
 ## Getting started
 
@@ -779,6 +781,47 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   counted by the size of the conversation at their end alone, so the days before read lower than they
   were; their cost was always the whole turn's.
 
+### Speaking instead of typing
+
+Off until you ask for it. Nothing of it is downloaded, loaded or listening before you choose a speech model
+in Settings, Voice; from then on a microphone stands under the message box, and the keys you choose dictate
+into any program.
+
+- **It hears on this computer.** A speech model runs on your graphics card (Vulkan on Windows and Linux,
+  Metal on macOS) or, where there is none, on the processor. The sound of your voice never leaves the
+  computer, and the microphone is open only while you speak. The model is loaded when you first speak
+  (the very first time on a graphics card that takes up to half a minute, after that a second or two) and
+  put away after ten minutes without use, or as long as you say.
+- **Models.** *Choose* on the Voice page lists those that hear the language you speak: the three that suit
+  it best side by side, each with how long you wait once you stop, how many words of a hundred it gets
+  wrong, what it hears and whether it takes your own words; then the others. What is on this computer
+  already always shows. A model is a click to download (its size is on the button; a download can be
+  paused, and goes on where it stopped), to use and to delete. A download becomes a model only when it has
+  the size and the SHA-256 the app knows for it. The models are kept in `~/.atroxabot/speech/` or in the
+  folder you choose on the page, and move along when you choose another.
+- **In the message box.** Click the microphone and speak: your words show at the caret as they are heard,
+  those that may still change fainter. Click the tick when you are done, or hold the microphone down while
+  you speak and let go. Enter finishes and sends as soon as it is written; Esc forgets what was said. What
+  you say only ever lands in the message box: sending stays yours.
+- **In any program.** Choose keys on the Voice page (any chord; on Windows modifier keys alone too). Hold them while
+  you speak and let go: the words are typed where your cursor is. A short press keeps listening until you
+  press again (a switch), and Esc forgets it. A small bar at the top of the screen (or the bottom) shows
+  that you are heard and what was heard so far. Other keys of your choosing type what you said last once
+  more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
+  leave them out); with typing off, or where the program in front does not let the app type, they are
+  copied and the bar says so. Sounds say when it starts and stops listening.
+- **What is written.** "Uh" and words said twice are left out. Your own names and words (*What is
+  written*, *Your own words*) are told to the models that take them, and what a model keeps hearing
+  instead is replaced. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put
+  right and what you took back is left out. It is off by default, sends the words and never the sound, is
+  offered for API providers and Claude accounts only, and is never in the way: after six seconds, or when
+  what comes back cannot be a cleaned copy of what you said, your words stay as they were heard.
+- **Remembered.** What you dictated is kept for a week (or a day, a month, not at all) in
+  `~/.atroxabot/speech.json`, and listed on the Voice page to copy again.
+- **Linux.** Under X11 it works as above. A Wayland desktop lets no program watch the keys: bind a key of
+  your desktop to `atroxabot --dictate toggle` (or `start`, `stop`, `cancel`) instead; the words are typed
+  with `wtype` where it is installed and copied otherwise.
+
 ### Voice calls
 
 The phone in the top bar calls the agent; it is there once the voice provider that agent speaks through
@@ -866,6 +909,8 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | 1, 2, 3 … on a question | Pick that option |
 | Ctrl + / Ctrl - | Zoom |
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
+| Enter / Esc while you speak to the message box | Finish and send / forget what was said |
+| The keys you chose in Settings, Voice | In any program: hold to dictate there, a short press to keep listening; Esc forgets it |
 | M / Esc on a call | Mute / hang up |
 | Ctrl+Q | Quit |
 
@@ -1264,6 +1309,13 @@ cargo fmt --all --check
 On Windows the C runtime is linked into the exe (`.cargo/config.toml`), so the app starts on a PC without
 the Visual C++ Redistributable.
 
+The speech engine (`transcribe-cpp`) is C++ that the build compiles: it needs **CMake** and a C++
+compiler, and on Windows and Linux the **Vulkan SDK** (its headers, `glslc` and the SPIR-V headers; on
+Debian and Ubuntu `libvulkan-dev glslc spirv-headers`). The app does not link Vulkan: it looks for it when
+a model is loaded, and hears with the processor where there is none. To hear a recording the way the app
+does, with what everything took:
+`cargo run --release -p atroxabot-voice --example hear -- <model.gguf> --talk --partials <file.wav>`.
+
 To look at the design without opening the app, draw every screen offscreen in every theme:
 `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`.
 
@@ -1297,7 +1349,7 @@ save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn
 | `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
 | `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); an agent's notes, its own and each project's (`notes.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers, `loaded.rs` which skills a conversation holds). No GUI. |
 | `crates/diagram` (`atroxabot-diagram`) | Diagrams from Mermaid's text, without a GUI and without dependencies: `lib.rs` finds the kind and hands the lines to its reader; one module per kind (`flowchart.rs`, `sequence.rs`, `state.rs`, `class.rs`, `entity.rs`, `gantt.rs`, `timeline.rs`, `journey.rs`, `mindmap.rs`, `pie.rs`, `xychart.rs`, `quadrant.rs`, `gitgraph.rs`) reads its syntax leniently and lays itself out into a `Scene` (`scene.rs`: boxes, convex shapes, lines, slices of a ring and words, painted by role, never by colour); `graph.rs` lays out boxes joined by lines in layers (cycles, groups, ports, routes); `look.rs` is the look they share, `note.rs` the notes that stand beside a state or a class, `rows.rs` the rows a timeline and a journey go on over; `text.rs` is what their syntaxes share. `samples/` holds a corpus of diagrams, which the tests read whole and cut off anywhere. |
-| `crates/voice` (`atroxabot-voice`) | Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
+| `crates/voice` (`atroxabot-voice`) | Hearing on this computer (`hear/`: the engine in a process of its own, which is the app started with `--hear`, so that a model that fails takes nothing with it; `dictation.rs`: the microphone to words, as they are said), short sounds (`cue.rs`); Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
 | `crates/desktop` | The app (`atroxabot`): winit window, wgpu renderer, text engine, immediate-mode UI. |
 
 Every engine reports a turn as the same `AgentEvent`s (`core/src/engine.rs`), and `Session::apply` turns
@@ -1327,6 +1379,11 @@ session and an API session the same way.
   `question.rs`, `menu.rs`, `panel.rs`, `picture.rs`, `spotlight.rs`,
   `stats.rs`, `agent_form.rs`, `settings.rs`, `skills.rs`, `worktrees.rs`, `update.rs` (the app's version
   and its update button), `call.rs`, `widgets.rs`.
+- `speech.rs`: what speaking needs done off the drawing thread: the process that hears, the downloads,
+  the tidying, the paste. `elsewhere/`: dictating in other programs, per system (`windows.rs`, `macos.rs`,
+  `linux.rs`): the keys that work everywhere (`chord.rs`), the paste, and the window of the bar; `pill.rs`
+  draws that bar with the app's own painter, offscreen. `shell/speech.rs` is what happens when the user
+  speaks, `shell/voice.rs` the settings' Voice page with the models to choose from.
 - `app.rs`: events, threads, engines.
 
 `docs/`: the app's icon and the screenshots this README shows, made from the snapshot scenes
@@ -1364,7 +1421,7 @@ Everything lives in `~/.atroxabot/`:
 
 | Path | Holds |
 |---|---|
-| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work. |
+| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), and whether the computer is kept awake while agents work, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said). |
 | `agents/<id>.json` | One file per agent. |
 | `memory/<id>/notes.md` | An agent's own notes, for every project. Removed with the agent. |
 | `memory/<id>/projects/<folder>-<hash>.md` | The agent's notes on one project: the folder's name, and a hash of its path. Removed with the agent's last session in that folder, and with the agent. |
@@ -1375,6 +1432,8 @@ Everything lives in `~/.atroxabot/`:
 | `limits.json` | Each account's plan limits as last reported or checked, with the model a week of its own counts. |
 | `models.json` | The models each account offered the last time it said so, with their names and efforts: what a session's model is called until its account answers. |
 | `icons/` | Your own pictures of providers (see *Provider marks*). The app only reads it. |
+| `speech/` | The speech models you downloaded, a file each (and `<name>.part` while one comes down), unless you chose another folder for them. The app touches only the files of the models it knows. |
+| `speech.json` | What you dictated, for as long as the Voice page says, to copy again. |
 | `attachments/` | Pictures you pasted into a message, one PNG each. |
 | `library/` | The installed skills (`skills/<name>/`), laid out as a Claude Code plugin (`.claude-plugin/plugin.json`), and `library.json`: the repositories you look in and where each skill came from. A skill folder you put in `skills/` yourself works too. |
 | `cache/antigravity/run-*/` | What each running Antigravity process unpacked, removed when it ends; leftovers are removed at the next start. |
@@ -1569,6 +1628,12 @@ Deliberate, for now.
   over from its session: Claude Code's record of those is another conversation's. A fork of a session in
   a worktree works in that worktree's folder until its first message makes its own: remove that worktree
   in between and the fork starts from the repository instead.
+- **Speaking instead of typing** was run on Windows only. The macOS and Linux parts (the keys, the paste,
+  the bar) are written and unit-tested and compile in CI, and have not been tried on a real desktop.
+  On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
+  until then the words are copied. A program that runs as administrator on Windows is not typed into (the
+  words are copied). Calls still hear through their voice provider. There is no echo cancellation: what
+  the speakers play is heard too.
 - **Releases** are not code-signed: Windows warns when the installer is first run (*More info*, *Run
   anyway*), and macOS when the app is first opened. Only Windows has an installer. The app's own update is
   tested on Windows up to the swap (the checks, the download, putting it in place); on macOS and Linux it
@@ -1579,6 +1644,10 @@ Deliberate, for now.
 Licensed under either of Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)) or MIT license
 ([`LICENSE-MIT`](LICENSE-MIT)) at your option. The renderer, text engine and widgets come from
 [OpenRP](https://github.com/Luvarly/openrp), under the same licenses.
+
+The speech engine is [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT). Speech models are
+not part of the app: each is downloaded from its maker's or converter's repository on Hugging Face when
+you ask, under the license its page states (the arrow beside a model opens it).
 
 The bundled fonts keep their own licenses: Inter and JetBrains Mono (SIL Open Font License),
 Twemoji Mozilla (Apache 2.0 code, CC-BY 4.0 graphics) and Lucide (ISC); see `crates/desktop/assets/`.
