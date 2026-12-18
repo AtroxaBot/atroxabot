@@ -608,13 +608,14 @@ into any program.
   those that may still change fainter. Click the tick when you are done, or hold the microphone down while
   you speak and let go. Enter finishes and sends as soon as it is written; Esc forgets what was said. What
   you say only ever lands in the message box: sending stays yours.
-- **In any program.** Choose keys on the Voice page (any chord; on Windows modifier keys alone too). Hold them while
+- **In any program.** Once you chose a model, Ctrl+Space dictates wherever you are; choose other keys on
+  the Voice page (any chord; on Windows modifier keys alone too), or none. Hold them while
   you speak and let go: the words are typed where your cursor is. A short press keeps listening until you
   press again (a switch), and Esc forgets it. A small bar at the top of the screen (or the bottom) shows
   that you are heard and what was heard so far. Other keys of your choosing type what you said last once
   more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
   leave them out); with typing off, or where the program in front does not let the app type, they are
-  copied and the bar says so. Sounds say when it starts and stops listening.
+  copied and the bar says so. A soft click says when it starts listening (two taps), and one when it stops.
 - **What is written.** "Uh" and words said twice are left out. Your own names and words (*What is
   written*, *Your own words*) are told to the models that take them, and what a model keeps hearing
   instead is replaced. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put

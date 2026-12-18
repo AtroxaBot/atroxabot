@@ -338,7 +338,7 @@ impl Settings {
             }
             y += 66.0;
         }
-        let sounds = "A soft note when it starts and stops listening.";
+        let sounds = "A soft click when it starts and stops listening.";
         if switch(p, ui, y, (icon::VOLUME, "Play sounds", sounds), settings.sounds) {
             settings.sounds = !settings.sounds;
         }
@@ -935,7 +935,8 @@ mod tests {
     #[test]
     fn keys_are_taken_only_when_they_can_be_and_never_do_two_things() {
         let mut settings = Settings::new(super::super::settings::Tab::Voice);
-        let mut speech = speech::Speech { again: "Ctrl+Space".to_owned(), ..speech::Speech::default() };
+        let (keys, none) = ("Ctrl+Space".to_owned(), String::new());
+        let mut speech = speech::Speech { shortcut: none, again: keys, ..speech::Speech::default() };
         // Nothing is being chosen: nothing changes.
         assert!(!settings.chosen(Chord::parse("Ctrl+Space"), &mut speech));
         settings.speech.keys = Some((Keys::Dictate, None));

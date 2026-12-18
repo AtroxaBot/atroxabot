@@ -18,7 +18,8 @@ on it next: how it is put together, what was decided, and what is left.
 ## Decided
 
 - **Off until asked.** No model in the installer, nothing at start: no thread, no process, no hook before
-  a model is chosen. Keys in other programs are watched only once keys are chosen.
+  a model is chosen. Keys in other programs are watched only once a model is chosen, for the keys the Voice page
+  shows: Ctrl+Space until the user chooses others, and not at all once they chose none.
 - **A process of its own for the engine.** A model that crashes, or a graphics driver that does, ends that
   process and never the app; putting the model away frees everything by ending it.
 - **The wait is this computer's** (`core/src/speech/pace.rs`). The engine says how quick it is here:

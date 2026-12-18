@@ -122,8 +122,9 @@ cargo fmt --all --check
   (`Shell::alone_in_project`, from `SessionSummary::folder`), and the armed delete button says so.
 - **Speaking instead of typing is off until asked** (`core/src/speech/`, whose module comments are the rule
   book; `docs/VOICE.md` says how it is put together). Before the user chose a speech model nothing of it is
-  downloaded, loaded or listening: no thread, no process, no hook; and other programs' keys are watched only
-  once keys were chosen. A model is taken only with the catalog's size and SHA-256 (`speech/store.rs`), and
+  downloaded, loaded or listening: no thread, no process, no hook; from then on other programs' keys are
+  watched for the keys the Voice page shows (Ctrl+Space until the user chooses others), and not at all once
+  they chose none. A model is taken only with the catalog's size and SHA-256 (`speech/store.rs`), and
   is a row of `SPEECH_MODELS`: which stand in front for a language comes from its numbers. The engine runs
   in a process of its own (the app started with `--hear`, `voice/src/hear`), never in the app's. Sound never
   leaves the computer; words do only to the provider the user chose to tidy them (`speech/tidy.rs`: never a

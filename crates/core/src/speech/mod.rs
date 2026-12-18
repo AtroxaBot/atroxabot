@@ -51,7 +51,8 @@ pub struct Speech {
     pub processor: bool,
     /// Minutes a model stays loaded after it was used; 0 for as long as the app runs.
     pub keep: u32,
-    /// The keys that start dictating in any program, as `Ctrl+Space`. Empty: none.
+    /// The keys that start dictating in any program, as `Ctrl+Space`, which they are until the user chooses
+    /// others. Empty: none. They are watched only while a model is chosen.
     pub shortcut: String,
     /// Pressing them twice goes on listening until they are pressed again.
     pub hands_free: bool,
@@ -88,7 +89,7 @@ impl Default for Speech {
             language: "en".into(),
             processor: false,
             keep: 10,
-            shortcut: String::new(),
+            shortcut: "Ctrl+Space".into(),
             hands_free: true,
             again: String::new(),
             paste: true,
@@ -131,5 +132,26 @@ impl Speech {
     #[must_use]
     pub fn expected(&self) -> Vec<String> {
         self.words.iter().map(|own| own.word.trim().to_owned()).filter(|word| !word.is_empty()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_are_keys_to_dictate_with_until_the_user_chooses_none() {
+        // Nobody chose anything: speaking is off, and the keys wait for a model.
+        let fresh = Speech::default();
+        assert_eq!((fresh.model.as_str(), fresh.shortcut.as_str(), fresh.again.as_str()), ("", "Ctrl+Space", ""));
+        assert!(fresh.is_default());
+        // Settings written before there were any keep what they say, also when that is none.
+        let none: Speech = serde_json::from_str(r#"{"model": "parakeet-unified-en", "shortcut": ""}"#).expect("reads");
+        assert_eq!(none.shortcut, "");
+        let silent: Speech = serde_json::from_str(r#"{"model": "parakeet-unified-en"}"#).expect("reads");
+        assert_eq!(silent.shortcut, "Ctrl+Space");
+        // And what the user chose is written down, so that it stays theirs.
+        let written = serde_json::to_string(&none).expect("writes");
+        assert_eq!(serde_json::from_str::<Speech>(&written).expect("reads"), none);
     }
 }
