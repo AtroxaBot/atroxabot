@@ -28,9 +28,8 @@ needs a name and then opens the tool's own sign-in.
 
 **Updating a tool** is in Settings, General, *On this computer*: each tool is listed there with its
 version. *Update* opens a terminal running the tool's own command: `claude update` for Claude Code (which
-also updates itself in the background), `codex update` for Codex and `grok update` for Grok Build.
-Antigravity has no such button:
-Google documents no command that updates it. AtroxaBot never updates a tool by itself.
+also updates itself in the background), `codex update` for Codex, `agy update` for Antigravity (which
+updates itself too) and `grok update` for Grok Build. AtroxaBot never updates a tool by itself.
 
 <details>
 <summary><b>Installing Claude Code, Codex, Antigravity or Grok Build by hand</b></summary>
@@ -229,8 +228,11 @@ the terms name suspension of the account as what a breach costs.**
   the app does not say it is one of them, so it is offered what any client is: the Gemini models.
 - **Installing** is Google's own installer (`irm https://antigravity.google/cli/install.ps1 | iex` on
   Windows, `curl -fsSL https://antigravity.google/cli/install.sh | bash` elsewhere), started by *Install*
-  in a terminal you see. The app never downloads or places Antigravity itself, and offers no update for
-  it: Google documents no command that updates it.
+  in a terminal you see. The app never downloads or places Antigravity itself. **Updating** is
+  Antigravity's own `agy update`, which [Google's page of its commands](https://antigravity.google/docs/cli/reference)
+  gives, started by *Update* the same way. Antigravity also updates itself in the background as it runs
+  ([Google's page](https://antigravity.google/docs/cli/troubleshooting) says how to turn that off);
+  *Update* is for not waiting for that. Its accounts are asked again afterwards, which says the new version.
 - **Signing in** is Antigravity's own. *Sign in* opens its `agy acp --login` in a terminal. A session
   that Antigravity tells it needs a sign-in asks it to use the one it has (the protocol's `authenticate`,
   with `oauth-personal`, which is what Google's page on `agy acp` has a client do): signed in, nothing

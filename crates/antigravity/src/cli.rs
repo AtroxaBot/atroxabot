@@ -92,6 +92,14 @@ pub fn login_args(profile: Option<&Path>) -> Vec<OsString> {
     args
 }
 
+/// The binary's arguments for updating itself: `agy update`, its own, which Google's page of the CLI's commands
+/// gives. The binary is one for every account, so no account's folder goes with it. It is the caller's to run
+/// in a terminal the user sees.
+#[must_use]
+pub fn update_args() -> Vec<OsString> {
+    vec![OsString::from("update")]
+}
+
 /// The binary's arguments for `options`: the `acp` subcommand, which talks over its standard streams, and the
 /// account's folder.
 pub(crate) fn build_args(options: &Options) -> Vec<OsString> {
@@ -157,6 +165,8 @@ mod tests {
             ["acp", "--gemini-dir", "/accounts/two", "--app-data-dir", "antigravity-acp", "--login"]
         );
         assert_eq!(strings(&login_args(None)), ["acp", "--login"]);
+        // The binary is every account's: updating it names none.
+        assert_eq!(strings(&update_args()), ["update"]);
         let env = profile_env(&profile);
         assert!(env.contains(&("GEMINI_HOME".to_owned(), "/accounts/two".to_owned())));
         assert!(env.iter().any(|(key, value)| key == "SSH_CONNECTION" && !value.is_empty()));

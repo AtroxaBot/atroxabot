@@ -53,7 +53,9 @@ pub mod worktree;
 
 pub use acp::{AcpAgent, acp_info, acp_login};
 pub use agent::{Agent, AgentVoice, Autonomy, CALL_ENDED, CALL_STARTED, FOLLOW_UP, INTERRUPTING, Records};
-pub use antigravity::{ANTIGRAVITY_INSTALL, antigravity_install, connect_antigravity, find_antigravity};
+pub use antigravity::{
+    ANTIGRAVITY_INSTALL, antigravity_install, antigravity_update, connect_antigravity, find_antigravity,
+};
 pub use atroxabot_acp::{
     Catalog as AcpCatalog, Effort as AcpEffort, Error as AcpError, Info as AcpInfo, Model as AcpModel,
 };

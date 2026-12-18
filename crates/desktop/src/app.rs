@@ -1405,13 +1405,14 @@ impl App {
                 }
             }
             Action::UpdateTool(cli) => {
-                // The tool's own command, in a terminal the user sees: the app only starts it. Google
-                // documents none for Antigravity, so nothing offers it.
+                // The tool's own command, in a terminal the user sees: the app only starts it.
                 let updater = match cli {
                     Cli::Claude => atroxabot_core::claude_update().map(|update| ("Update Claude Code", update)),
                     Cli::Codex => atroxabot_core::codex_update().map(|update| ("Update Codex", update)),
+                    Cli::Antigravity => {
+                        atroxabot_core::antigravity_update().map(|update| ("Update Antigravity", update))
+                    }
                     Cli::Grok => atroxabot_core::grok_update().map(|update| ("Update Grok Build", update)),
-                    Cli::Antigravity => None,
                 };
                 match updater.map(|(title, update)| in_terminal(title, &update)) {
                     Some(Ok(())) => self.shell.updating(cli),
