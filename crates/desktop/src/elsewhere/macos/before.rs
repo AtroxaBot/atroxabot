@@ -2,10 +2,10 @@
 //! `VoiceOver` asks: through the system's Accessibility interface, which the user allowed for typing Cmd+V
 //! into other programs. Without that nothing is asked.
 //!
-//! Only the one character before the cursor (or before what is marked there) is read, to know whether a
-//! space belongs between it and the words. It is not kept, logged or told to anyone, and a field that is
-//! typed blind is not read at all. The app never asks itself: what it shows belongs to the thread that
-//! draws it.
+//! Only the few characters before the cursor (or before what is marked there) are read ([`FEW`]), to know
+//! whether a space belongs between them and the words, and whether a sentence goes on there. They are not
+//! kept, logged or told to anyone, and a field that is typed blind is not read at all. The app never asks
+//! itself: what it shows belongs to the thread that draws it.
 //!
 //! A terminal is not asked. Its cursor is where the program that runs in it left it, which is not always
 //! where the user types.
@@ -20,6 +20,9 @@ use super::{AXIsProcessTrusted, CFRelease};
 /// Something of Core Foundation's or of Accessibility's, as it is handed around.
 type Object = *const c_void;
 
+/// How many units of UTF-16 before the cursor are read: enough to see a sentence end behind a space, a
+/// quote and a bracket.
+const FEW: usize = 8;
 /// Text as UTF-8 (`kCFStringEncodingUTF8`).
 const UTF8: u32 = 0x0800_0100;
 /// A stretch of a text, as a value of Accessibility's (`kAXValueTypeCFRange`).
@@ -104,8 +107,8 @@ impl Owned {
         Self::new(value).filter(|_| status == 0)
     }
 
-    /// The end of the text this is: its last `most` units of UTF-16, or all of it when it is shorter.
-    /// Nothing if it is no text.
+    /// The end of the text this is: its last `most` units of UTF-16, or all of it when it is shorter, and
+    /// without the half of a character that would begin with. Nothing if it is no text.
     fn end(&self, most: usize) -> Option<String> {
         let mut units = vec![0_u16; most];
         // SAFETY: only a text is asked for its length, and no more of it is copied than there is room.
@@ -120,7 +123,11 @@ impl Owned {
                 Stretch { location: isize::try_from(length - taken).ok()?, length: isize::try_from(taken).ok()? };
             CFStringGetCharacters(self.0, stretch, units.as_mut_ptr());
         }
-        Some(String::from_utf16_lossy(&units))
+        let whole = match units.split_first() {
+            Some((0xDC00..=0xDFFF, rest)) => rest,
+            _ => &units,
+        };
+        Some(String::from_utf16_lossy(whole))
     }
 
     /// The stretch of a text this is, if it is one.
@@ -176,7 +183,7 @@ pub fn stands() -> Before {
     }
     let kept = kept(process);
     if TERMINALS.iter().any(|terminal| kept.contains(*terminal)) {
-        return Before::Unseen;
+        return Before::Prompt;
     }
     let blind =
         |name: &CStr| focused.says(name).and_then(|kind| kind.end(64)).is_some_and(|kind| kind == "AXSecureTextField");
@@ -185,8 +192,8 @@ pub fn stands() -> Before {
     }
     let stands = || {
         let marked = focused.says(c"AXSelectedTextRange")?.stretch()?;
-        // One unit of UTF-16 before it, or two: a character may be made of two.
-        let units = marked.location.min(2);
+        // The few units of UTF-16 before it, or as many as there are.
+        let units = marked.location.min(FEW as isize);
         let asked = Stretch { location: marked.location - units, length: units };
         // SAFETY: the stretch is copied into a value that is ours.
         let asked = Owned::new(unsafe { AXValueCreate(STRETCH, (&raw const asked).cast()) }).filter(|_| units > 0)?;
@@ -194,9 +201,9 @@ pub fn stands() -> Before {
         // SAFETY: an element, a text and a value that live for the call; what is copied out is ours.
         let status = unsafe { AXUIElementCopyParameterizedAttributeValue(focused.0, name.0, asked.0, &raw mut text) };
         // A program may hand over more than it was asked for: only its end is looked at.
-        Owned::new(text).filter(|_| status == 0)?.end(2)?.chars().next_back()
+        Owned::new(text).filter(|_| status == 0)?.end(FEW)?
     };
-    stands().map_or(Before::Unseen, Before::Stands)
+    stands().filter(|few: &String| !few.is_empty()).map_or(Before::Unseen, Before::Stands)
 }
 
 #[cfg(test)]
@@ -215,9 +222,10 @@ mod tests {
         assert_eq!(text.end(64).as_deref(), Some("Hello there"));
         assert_eq!(Owned::text(c"").expect("a text").end(2).as_deref(), Some(""));
         // More than one unit of UTF-16 is still one character.
+        let face = Owned::text(c"a\u{1F600}").expect("a text");
         assert_eq!(
-            Owned::text(c"a\u{1F600}").expect("a text").end(2).and_then(|end| end.chars().next_back()),
-            Some('😀')
+            (face.end(2).as_deref(), face.end(1).as_deref(), face.end(3).as_deref()),
+            (Some("😀"), Some(""), Some("a😀"))
         );
         assert!(text.stretch().is_none(), "a text is no stretch of one");
     }

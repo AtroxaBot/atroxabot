@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 
-use atroxabot_core::speech::{Before, placed};
+use atroxabot_core::speech::{Before, Speech, placed};
 
 use super::chord::{Chord, Mods, Pressed, Watcher};
 use super::{Pasted, Picture, Screen};
@@ -940,12 +940,12 @@ fn copy(text: &str, why: &str) -> Result<Pasted, String> {
 }
 
 /// Puts `said` where the user types; or, with no `paste` or nowhere to type, on the clipboard. Where it is
-/// typed it gets the space that is missing between it and what stands before it, if the program says what
-/// does ([`super::before`]); `space` is one after it where the program does not, and on the clipboard.
+/// typed it is fitted to what stands before it, if the program says what does ([`super::before`],
+/// [`placed`]); where the program does not, and on the clipboard, it is as `how` the user speaks says.
 /// Blocks for about as long as the program in front takes: not for the thread that draws.
-pub fn paste(said: &str, paste: bool, space: bool) -> Result<Pasted, String> {
+pub fn paste(said: &str, paste: bool, how: &Speech) -> Result<Pasted, String> {
     // On the clipboard nothing stands before it.
-    let copied = placed(said, Before::Unseen, space);
+    let copied = placed(said, &Before::Unseen, how);
     let text = copied.as_str();
     if !paste {
         return copy(text, "");
@@ -964,7 +964,7 @@ pub fn paste(said: &str, paste: bool, space: bool) -> Result<Pasted, String> {
     }
     let remote = class == "TscShellContainerClass";
     // Asked now, with the keys let go of: this is where the words will stand.
-    let typed = placed(said, super::before(), space);
+    let typed = placed(said, &super::before(), how);
     let clipboard = Clipboard::open()?;
     let before = clipboard.all();
     clipboard.clear(true);

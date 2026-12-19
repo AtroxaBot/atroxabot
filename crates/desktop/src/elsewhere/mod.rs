@@ -7,9 +7,10 @@
 //! that it pasted or typed while the user dictated ([`Pressed::Written`]), since then it listens to the
 //! same keys and both write what was said. Windows says which keys a program pressed; the others do not.
 //!
-//! Of what a program holds, one character is looked at: the one before the cursor at the moment words are
-//! put there ([`before`]), to know whether a space belongs between them. It is asked of the program the way
-//! a screen reader asks, on Windows and macOS, never of a field that is typed blind, and it is not kept.
+//! Of what a program holds, a few characters are looked at: those before the cursor at the moment words
+//! are put there ([`before`]), to know whether a space belongs between them and whether a sentence goes on
+//! there. They are asked of the program the way a screen reader asks, on Windows and macOS, never of a
+//! field that is typed blind or of a terminal, and they are not kept.
 
 mod chord;
 #[cfg(target_os = "linux")]
@@ -65,6 +66,12 @@ pub fn before() -> Before {
         fn drop(&mut self) {
             ASKING.store(false, Ordering::Release);
         }
+    }
+    // A terminal is known by its window, and has to be known whatever else happens: a line break put into
+    // one runs what stands there.
+    #[cfg(windows)]
+    if let Some(known) = platform::before::known() {
+        return known;
     }
     if ASKING.swap(true, Ordering::AcqRel) {
         return Before::Unseen;

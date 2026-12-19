@@ -6,6 +6,8 @@
 
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
+use std::borrow::Cow;
+
 use atroxabot_core::speech::{self, OwnWord, SpeechModel, Wait, language_name, models_for, tidy};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
@@ -361,6 +363,17 @@ impl Settings {
             settings.fillers = !settings.fillers;
         }
         y += 66.0;
+        // In the words of the language that is spoken; the English ones are understood beside them.
+        let (line, paragraph) = speech::break_words(&settings.language);
+        let breaks = if (line, paragraph) == speech::break_words("en") {
+            format!("Say \u{201c}{line}\u{201d}, or \u{201c}{paragraph}\u{201d} for an empty line between.")
+        } else {
+            format!("Say \u{201c}{line}\u{201d} or \u{201c}{paragraph}\u{201d}. The English words work too.")
+        };
+        if switch(p, ui, y, (icon::NEW_LINE, "Break the line when I say so", &breaks), settings.breaks) {
+            settings.breaks = !settings.breaks;
+        }
+        y += 66.0;
         let rect = Rect::new(x, y, w, 58.0);
         let tidier = shell.config.connection(&settings.tidy).filter(tidy::can_tidy);
         let sent = if tidier.is_some() {
@@ -624,7 +637,13 @@ impl Settings {
             let lit = ui.anim(id(("said", said.at)), f32::from(u8::from(hovered)));
             p.bordered(rect, mix(t.surface, t.hover, lit * 0.6), theme::RADIUS_SM, 1.0, t.border);
             let when = p.layout(&ago(now, said.at), theme::TINY, None);
-            let mut words = p.layout(said.text.lines().next().unwrap_or_default(), theme::SMALL, None);
+            // On one line: a line break that was said is a space here.
+            let line = if said.text.contains('\n') {
+                Cow::Owned(said.text.split_whitespace().collect::<Vec<_>>().join(" "))
+            } else {
+                Cow::Borrowed(said.text.as_str())
+            };
+            let mut words = p.layout(&line, theme::SMALL, None);
             words.truncate(p.fonts, rect.w - 70.0 - when.width());
             let at = (rect.x + 12.0, rect.y + (rect.h - words.height()) * 0.5);
             // What was said is nobody else's to read: in streamer mode it shows under the mouse only.

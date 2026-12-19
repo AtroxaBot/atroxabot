@@ -16,7 +16,7 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use atroxabot_core::speech::{Before, placed};
+use atroxabot_core::speech::{Before, Speech, placed};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, MainThreadMarker};
@@ -563,11 +563,13 @@ fn copy(board: &NSPasteboard, text: &str, why: &str) -> Result<Pasted, String> {
 }
 
 /// Puts `text` where the user types; or, with no `paste` or when the app may not type, on the pasteboard.
-/// Blocks for about as long as the program in front takes: not for the thread that draws.
-pub fn paste(text: &str, paste: bool, space: bool) -> Result<Pasted, String> {
+/// Where it is typed it is fitted to what stands before it, if the program says what does
+/// ([`super::before`], [`placed`]); elsewhere it is as `how` the user speaks says. Blocks for about as long
+/// as the program in front takes: not for the thread that draws.
+pub fn paste(text: &str, paste: bool, how: &Speech) -> Result<Pasted, String> {
     let said = text;
     // On the pasteboard nothing stands before it.
-    let copied = placed(said, Before::Unseen, space);
+    let copied = placed(said, &Before::Unseen, how);
     let text = copied.as_str();
     // The thread this is called on has no pool of its own for what the system hands out.
     autoreleasepool(|_| {
@@ -584,7 +586,7 @@ pub fn paste(text: &str, paste: bool, space: bool) -> Result<Pasted, String> {
         }
         let before = all(&board);
         // Asked now, with the keys let go of: this is where the words will stand.
-        let typed = placed(said, super::before(), space);
+        let typed = placed(said, &super::before(), how);
         if !write(&board, &typed, true) {
             return Err("It could not be put on the clipboard.".to_owned());
         }

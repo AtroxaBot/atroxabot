@@ -132,11 +132,14 @@ Deliberate, for now.
   the bar) are written, and compiled, linted and unit-tested in CI, and have not been tried on a real desktop.
   On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
   until then the words are copied. A program that runs as administrator on Windows is not typed into (the
-  words are copied). The space before dictated words comes from asking the program what stands before
-  the cursor. Tried: the plain and rich text fields of Windows, and the fields of web pages in Edge.
+  words are copied). The space before dictated words, and whether they begin with a capital, comes from asking
+  the program what stands before the cursor. Tried: the plain and rich text fields of Windows, and the fields of web pages in Edge.
   Not tried: Chrome, VS Code and the other programs built like a browser, Word, and anything on macOS.
   A terminal is not asked, Linux has no asking, and a program that runs as administrator does not
-  answer; there the words go in as before. Only the space is fitted, not the capital letter. There is no
+  answer; there the words go in as they were heard. Where a sentence goes on, a name the app cannot know
+  loses the capital the model gave it: add it to your names and words. A line break is said in seven
+  languages only, and a terminal inside another program (an editor's) or under Wayland is not known to be
+  one: a line break said there is typed. There is no
   echo cancellation: what the speakers play is heard too. Another
   program that listens to the same keys writes what was said as well: the app only says so, and only on
   Windows. After a graphics driver was updated, the first dictation may wait for it once. A name of your

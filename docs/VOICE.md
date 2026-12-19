@@ -56,8 +56,9 @@ on it next: how it is put together, what was decided, and what is left.
   after its words are there, another program pastes (Ctrl+V, Shift+Insert) or types a character
   (`Watcher::written`). Nothing else of what a program presses is looked at, and nothing while nobody
   dictates. A character a program types never counts as one of the user's keys.
-- **The space before the words comes from the program** (`elsewhere::before`, `speech::placed`). At the
-  moment words are put in another program it is asked for the one character before the cursor, the way a
+- **The words are fitted to what stands before them** (`elsewhere::before`, `speech::placed`). At the
+  moment words are put in another program it is asked for the few characters before the cursor (eight
+  at most: enough to see a sentence end behind a space, a quote and a bracket), the way a
   screen reader asks: UI Automation on Windows (`windows/before.rs`), Accessibility on macOS
   (`macos/before.rs`, with the permission the paste needs). A plain text field of Windows' own tells UI
   Automation no cursor, measured also from another process: it is sent the `EM_` messages it has always
@@ -67,7 +68,25 @@ on it next: how it is put together, what was decided, and what is left.
   so the program is asked once as a dictation begins (`Speak::Expect`) and has by the time the words are
   there. Where nothing is seen (`Before::Unseen`: a text's beginning, or a program that does not say) the
   user's own switch decides as it did, and three dictations in a row come out the same either way. Hex
-  has this as an experiment, on macOS only.
+  has the space as an experiment, on macOS only.
+- **A sentence that goes on gets no capital** (`speech::fitted`, also in the message box:
+  `Composer::dictated`, and in what shows while it is said: `Shell::live_words`). A model begins
+  everything it hears with a capital. Where the line before the cursor ends in a letter, a comma or a
+  semicolon (behind spaces and what closes a quote or a bracket), that capital goes; after anything else,
+  and wherever nothing was seen, it stays: in doubt the words are as they were heard. A capital that is
+  the word's own stays everywhere: "I", one of the user's names, a word with a second capital or a digit,
+  a single letter, an English day or month, a word that has its capital again further on, and every
+  first word in German (and where German is recognised among several languages). The known price: a
+  name the app has no way to know ("Berlin" after "and") loses its capital until it is one of the
+  user's words. There is no switch for it.
+- **A line break is said** (`Speech::breaks`, `speech::finish`; off until the user wants it). The words
+  are those the systems' own dictation takes (`BREAKS`), in the language that is spoken and in English.
+  The break takes their place: a comma the model wrote before them goes, a sentence that ended with them
+  ends before them, what follows begins with a capital. After an article they are what is spoken of
+  ("add a new line") and stay. Whoever tidies the text is told to keep them, and those around it are put
+  back (`speech::framed`). In a terminal a line break is the key that runs what stands there
+  (`Before::Prompt`: known by its window on Windows, its program on macOS, its window class on X11), so
+  there it is written as a space: nothing the user says presses Enter.
 - **The catalog is data.** A model is a row of `SPEECH_MODELS`; which three stand in front for a language
   comes from its numbers (`models_for`), never from a list by hand. Of two that get as many words wrong,
   the one whose text is tied to the sound (a transducer or CTC model, `SpeechModel::steady`) stands before

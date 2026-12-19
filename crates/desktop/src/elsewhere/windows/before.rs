@@ -1,17 +1,17 @@
 //! What stands before the cursor in the program the user types in, asked of that program the way a screen
 //! reader asks: through Windows' UI Automation.
 //!
-//! Only the one character before the cursor (or before what is marked there) is read, to know whether a
-//! space belongs between it and the words. It is not kept, logged or told to anyone, and a field that is
-//! typed blind is not read at all. Nobody has to allow this, and a program that runs as administrator does
-//! not answer one that does not.
+//! Only the few characters before the cursor (or before what is marked there) are read ([`FEW`]), to know
+//! whether a space belongs between them and the words, and whether a sentence goes on there. They are not
+//! kept, logged or told to anyone, and a field that is typed blind is not read at all. Nobody has to allow
+//! this, and a program that runs as administrator does not answer one that does not.
 //!
 //! A plain text field of Windows' own tells UI Automation what it holds but not where its cursor is. It
 //! says that in answer to the messages it has always answered ([`plain`]), which hand over the line the
-//! cursor is in: the character is taken from it and the line is dropped.
+//! cursor is in: the characters are taken from it and the line is dropped.
 //!
-//! A terminal is not asked. Its cursor is where the program that runs in it left it, which is not always
-//! where the user types.
+//! A terminal is not asked ([`known`]). Its cursor is where the program that runs in it left it, which is
+//! not always where the user types.
 //!
 //! The interfaces are COM's and are called by hand through their tables of methods. A place in a table is
 //! its place in `UIAutomationClient.h`, after the three every COM object begins with.
@@ -23,7 +23,10 @@ use atroxabot_core::speech::Before;
 
 use super::{GetForegroundWindow, class_of};
 
-/// The most of a text that is taken to find one character in it, in UTF-16 units.
+/// How many characters before the cursor are read: enough to see a sentence end behind a space, a quote
+/// and a bracket.
+const FEW: usize = 8;
+/// The most of a text that is taken to find them in, in UTF-16 units.
 const MOST: i32 = 32;
 /// Calls from any thread, as nothing here has a window (`COINIT_MULTITHREADED`).
 const ANY_THREAD: u32 = 0;
@@ -179,16 +182,28 @@ impl Drop for Com {
     }
 }
 
+/// What is known of the program in front without asking it anything: that it is a terminal.
+pub fn known() -> Option<Before> {
+    // SAFETY: a plain call.
+    let front = class_of(unsafe { GetForegroundWindow() });
+    TERMINALS.contains(&front.as_str()).then_some(Before::Prompt)
+}
+
 /// What stands before the cursor of the program in front, or before what is marked there. May take as
 /// long as that program takes to answer: [`super::super::before`] is what does not wait for it.
 pub fn stands() -> Before {
-    // SAFETY: a plain call.
-    let front = class_of(unsafe { GetForegroundWindow() });
-    if TERMINALS.contains(&front.as_str()) {
-        return Before::Unseen;
-    }
     // `GetFocusedElement`.
-    ask(|automation| automation.hands(8))
+    known().unwrap_or_else(|| ask(|automation| automation.hands(8)))
+}
+
+/// The text `units` are, which were cut out of a longer one: without the half of a character they may
+/// begin with.
+fn text_of(units: &[u16]) -> String {
+    let whole = match units.split_first() {
+        Some((0xDC00..=0xDFFF, rest)) => rest,
+        _ => units,
+    };
+    String::from_utf16_lossy(whole)
 }
 
 /// Asks the element `which` finds what stands before its cursor, on this thread.
@@ -233,12 +248,12 @@ fn read(element: &Com) -> Before {
     // `get_DocumentRange`: all of this element's text. In a page its text is a part of everything written
     // there, so this is where it begins.
     let (Some(stretch), Some(whole)) = (Com::got(result, object), text.hands(7)) else { return Before::Unseen };
-    last_before(&stretch, &whole).map_or(Before::Unseen, Before::Stands)
+    end_before(&stretch, &whole).map_or(Before::Unseen, Before::Stands)
 }
 
-/// The character just before `stretch`: none where the text, all of which is `whole`, begins there, or
-/// when the program does not say.
-fn last_before(stretch: &Com, whole: &Com) -> Option<char> {
+/// The few characters just before `stretch`: none where the text, all of which is `whole`, begins there,
+/// or when the program does not say.
+fn end_before(stretch: &Com, whole: &Com) -> Option<String> {
     let (mut order, mut moved, mut text) = (0, 0, null_mut());
     // SAFETY: both are stretches of text, whose methods these are; what is written to is ours, and the
     // text that is handed out is read at its length and freed.
@@ -247,14 +262,21 @@ fn last_before(stretch: &Com, whole: &Com) -> Option<char> {
         if !told || order <= 0 {
             return None;
         }
-        // A copy that ends where this one starts, then begins one character sooner.
-        let one = stretch.hands(3)?;
-        if one.method::<ToRange>(15)(one.raw(), END, stretch.raw(), START) < 0
-            || one.method::<ByUnit>(14)(one.raw(), START, CHARACTER, -1, &raw mut moved) < 0
+        // A copy that ends where this one starts, then begins a few characters sooner.
+        let few = stretch.hands(3)?;
+        if few.method::<ToRange>(15)(few.raw(), END, stretch.raw(), START) < 0
+            || few.method::<ByUnit>(14)(few.raw(), START, CHARACTER, -(FEW as i32), &raw mut moved) < 0
             || moved == 0
-            || one.method::<GetText>(12)(one.raw(), MOST, &raw mut text) < 0
-            || text.is_null()
+            || few.method::<Compare>(5)(few.raw(), START, whole.raw(), START, &raw mut order) < 0
         {
+            return None;
+        }
+        // In a page that may be before this element's own text begins: nothing of what stands there is
+        // taken.
+        if order < 0 && few.method::<ToRange>(15)(few.raw(), START, whole.raw(), START) < 0 {
+            return None;
+        }
+        if few.method::<GetText>(12)(few.raw(), MOST, &raw mut text) < 0 || text.is_null() {
             return None;
         }
         let length = SysStringLen(text).min(MOST.unsigned_abs()) as usize;
@@ -262,7 +284,10 @@ fn last_before(stretch: &Com, whole: &Com) -> Option<char> {
         SysFreeString(text);
         units
     };
-    String::from_utf16_lossy(&units).chars().next_back()
+    let text = String::from_utf16_lossy(&units);
+    // A program may hand over more than it was asked for: only its end is looked at.
+    let from = text.char_indices().rev().nth(FEW - 1).map_or(0, |(at, _)| at);
+    Some(text[from..].to_owned()).filter(|few| !few.is_empty())
 }
 
 /// What stands before the cursor of `window`, if it is a plain text field of Windows' own or one made of
@@ -300,14 +325,14 @@ fn plain(window: Raw) -> Before {
         let at = place.checked_sub(start).filter(|at| *at <= length && length <= LONGEST)?;
         // Before the first of a line stands the end of the line above it, and before the first line nothing.
         if at == 0 {
-            return Some(if number > 0 { Before::Stands('\n') } else { Before::Unseen });
+            return Some(if number > 0 { Before::Stands("\n".to_owned()) } else { Before::Unseen });
         }
         // The field is told how much room there is in the first unit of the room itself.
         let mut line = vec![0_u16; length + 2];
         line[0] = u16::try_from(length + 1).ok()?;
         let copied = ask(LINE, number, line.as_mut_ptr() as isize)?;
-        let last = line.get(at.saturating_sub(2)..at).filter(|_| copied >= at)?;
-        String::from_utf16_lossy(last).chars().next_back().map(Before::Stands)
+        let few = line.get(at.saturating_sub(FEW)..at).filter(|_| copied >= at)?;
+        Some(Before::Stands(text_of(few)))
     };
     stands().unwrap_or_default()
 }
@@ -432,21 +457,33 @@ mod tests {
         }
     }
 
+    /// These characters stand there.
+    fn few(text: &str) -> Before {
+        Before::Stands(text.to_owned())
+    }
+
     #[test]
     fn a_plain_field_says_what_stands_before_its_cursor() {
         let says = |text, marked| Field::new("EDIT", LINES, text, marked).says();
-        assert_eq!(says("Hello there", (5, 5)), Before::Stands('o'));
-        assert_eq!(says("Hello there", (6, 6)), Before::Stands(' '));
-        assert_eq!(says("Hello there", (11, 11)), Before::Stands('e'));
+        assert_eq!(says("Hello there", (5, 5)), few("Hello"));
+        assert_eq!(says("Hello there", (6, 6)), few("Hello "));
+        assert_eq!(says("Hello there", (11, 11)), few("lo there"), "a few characters, and no more");
         assert_eq!(says("Hello there", (0, 0)), Before::Unseen, "nothing stands before the first");
         assert_eq!(says("", (0, 0)), Before::Unseen);
         // What is marked goes when words are put there: it is what stands before it that counts.
-        assert_eq!(says("Hello there.", (5, 11)), Before::Stands('o'));
-        // More than one unit of UTF-16 is still one character.
-        assert_eq!(says("a😀b", (3, 3)), Before::Stands('😀'));
-        // Before the first word of a line stands the end of the line above.
-        assert_eq!(says("one\r\ntwo", (5, 5)), Before::Stands('\n'));
-        assert_eq!(says("one\r\ntwo", (6, 6)), Before::Stands('t'));
+        assert_eq!(says("Hello there.", (5, 11)), few("Hello"));
+        // More than one unit of UTF-16 is still one character, and half of one is none.
+        assert_eq!(says("a😀b", (3, 3)), few("a😀"));
+        assert_eq!(says("😀a😀😀😀", (9, 9)), few("a😀😀😀"));
+        // Before the first word of a line stands the end of the line above, and nothing of that line.
+        assert_eq!(says("one\r\ntwo", (5, 5)), few("\n"));
+        assert_eq!(says("one\r\ntwo", (6, 6)), few("t"));
+    }
+
+    #[test]
+    fn text_that_was_cut_begins_with_a_whole_character() {
+        let units: Vec<u16> = "😀a".encode_utf16().collect();
+        assert_eq!((text_of(&units), text_of(&units[1..]), text_of(&[])), ("😀a".into(), "a".into(), String::new()));
     }
 
     #[test]
@@ -455,12 +492,12 @@ mod tests {
         // SAFETY: a library of the system's, which has the class.
         assert!(!unsafe { LoadLibraryW(library.as_ptr()) }.is_null());
         let says = |text, marked| Field::new("RICHEDIT50W", LINES, text, marked).says();
-        assert_eq!(says("Hello there", (5, 5)), Before::Stands('o'));
-        assert_eq!(says("Hello there", (11, 11)), Before::Stands('e'));
+        assert_eq!(says("Hello there", (5, 5)), few("Hello"));
+        assert_eq!(says("Hello there", (11, 11)), few("lo there"));
         assert_eq!(says("Hello there", (0, 0)), Before::Unseen);
-        assert_eq!(says("Hello there.", (5, 11)), Before::Stands('o'));
-        assert_eq!(says("a😀b", (3, 3)), Before::Stands('😀'));
-        assert!(matches!(says("one\rtwo", (4, 4)), Before::Stands(end) if end.is_whitespace()));
+        assert_eq!(says("Hello there.", (5, 11)), few("Hello"));
+        assert_eq!(says("a😀b", (3, 3)), few("a😀"));
+        assert!(matches!(says("one\rtwo", (4, 4)), Before::Stands(end) if end.ends_with(char::is_whitespace)));
     }
 
     #[test]

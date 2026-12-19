@@ -58,7 +58,8 @@ pub enum Speak {
         text: String,
         /// Type it there, rather than only copying it.
         paste: bool,
-        /// A space after it, where the program does not say what stands before its cursor.
+        /// A space after it, where the program does not say what stands before its cursor: the user's
+        /// choice, or none for what is pasted once more.
         space: bool,
     },
     /// The user began to dictate into another program, which will be asked what stands before its cursor.
@@ -331,7 +332,8 @@ impl Voice {
             }
             Speak::Expect => crate::elsewhere::expect_words(),
             Speak::Paste { text, paste, space } => {
-                Self::spawn(move || tell(SpeechEvent::Pasted(crate::elsewhere::paste(&text, paste, space))));
+                let how = Speech { space, ..config.speech.clone() };
+                Self::spawn(move || tell(SpeechEvent::Pasted(crate::elsewhere::paste(&text, paste, &how))));
             }
             Speak::Keep(text, days) => Self::spawn(move || {
                 let mut said = SaidBefore::load();

@@ -133,9 +133,9 @@ cargo fmt --all --check
   lands in the message box or where the user types, and nothing sends it. Of what the user presses in other
   programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and of what another
   program presses only whether it wrote while the user dictated, which is said once and never taken away
-  (`Pressed::Written`); of what another program holds only the one character before the cursor is asked,
-  as words are put there, to know whether a space is missing (`elsewhere::before`: never of a field typed
-  blind or a terminal, and it is not kept); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
+  (`Pressed::Written`); of what another program holds only the few characters before the cursor are asked,
+  as words are put there, to know whether a space is missing and whether a sentence goes on (`elsewhere::before`: never of a field typed
+  blind or a terminal, and they are not kept), and a line break that was said is never put into a terminal, where it would run what stands there (`Before::Prompt`); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
   microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
   can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
   dropped without a word. The bar over other programs is drawn by the

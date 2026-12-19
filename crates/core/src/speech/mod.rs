@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 pub use catalog::{DETECTOR, SPEECH_MODELS, SpeechModel, language_name, languages, models_for};
 pub use history::{Said, SaidBefore};
 pub use pace::{Pace, Paces, Wait};
-pub use text::{Before, after, finish, placed};
+pub use text::{Before, after, break_words, finish, fitted, framed, placed};
 
 use crate::{Config, Result};
 
@@ -82,8 +82,8 @@ pub struct Speech {
     /// Put what was said where the user types; otherwise it is only copied.
     pub paste: bool,
     /// A space after what is put there, for the next words to follow on: where nothing was seen before the
-    /// cursor ([`Before::Unseen`]). Where the program there says what stands before it, the space goes
-    /// before the words, if one is missing.
+    /// cursor ([`Before::Unseen`], [`Before::Prompt`]). Where the program there says what stands before it,
+    /// the space goes before the words, if one is missing.
     pub space: bool,
     /// Sounds when it starts and stops listening.
     pub sounds: bool,
@@ -91,6 +91,8 @@ pub struct Speech {
     pub below: bool,
     /// Leave out "uh" and words said twice.
     pub fillers: bool,
+    /// Write a line break where "new line" is said, and an empty line where "new paragraph" is.
+    pub breaks: bool,
     /// Names and words to expect.
     pub words: Vec<OwnWord>,
     /// The provider that tidies what was said, by its connection's id. Empty: none, the words never leave
@@ -120,6 +122,7 @@ impl Default for Speech {
             sounds: true,
             below: false,
             fillers: true,
+            breaks: false,
             words: Vec::new(),
             tidy: String::new(),
             tidy_model: String::new(),
