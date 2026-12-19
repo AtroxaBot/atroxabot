@@ -139,7 +139,10 @@ Deliberate, for now.
   answer; there the words go in as they were heard. Where a sentence goes on, a name the app cannot know
   loses the capital the model gave it: add it to your names and words. A line break is said in seven
   languages only, and a terminal inside another program (an editor's) or under Wayland is not known to be
-  one: a line break said there is typed. There is no
+  one: a line break said there is typed. That a program read the
+  words before the old clipboard is put back is known on Windows only, and was measured with text fields
+  told to paste, not with the keys in Chrome, Word or a terminal; macOS and Linux wait half a second.
+  There is no
   echo cancellation: what the speakers play is heard too. Another
   program that listens to the same keys writes what was said as well: the app only says so, and only on
   Windows. After a graphics driver was updated, the first dictation may wait for it once. A name of your

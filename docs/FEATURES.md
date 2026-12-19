@@ -664,7 +664,9 @@ into any program.
   next dictation as soon as those are there. Other keys of your choosing type what you said last once
   more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
   leave them out); with typing off, or where the program in front does not let the app type, they are
-  copied and the bar says so. The words are fitted to what stands there: a space before them where one is
+  copied and the bar says so. On Windows the app knows when the program has read them: a slow program is
+  waited for rather than handed your old clipboard, and when nothing took them (no text field had the
+  keys) they stay on the clipboard and the bar says so. The words are fitted to what stands there: a space before them where one is
   missing, and no capital where your sentence goes on ("We went home" + "And then we slept." reads "We
   went home and then we slept."). "I", your own names, abbreviations, days and months keep theirs, as does
   German. For this the app asks the program in front for the few characters before your cursor (Windows

@@ -69,6 +69,20 @@ on it next: how it is put together, what was decided, and what is left.
   there. Where nothing is seen (`Before::Unseen`: a text's beginning, or a program that does not say) the
   user's own switch decides as it did, and three dictations in a row come out the same either way. Hex
   has the space as an experiment, on macOS only.
+- **A paste is known to have happened** (Windows: `elsewhere/windows/promise.rs`, whose module comment
+  is the rule book). The words are promised to the clipboard, not put on it (`SetClipboardData` with
+  nothing: delayed rendering), so Windows asks for them when a program reads them and says which window
+  has the clipboard open. After Ctrl+V one of three things is known. The program the keys went to read
+  them (its window's process, the one of whatever in it has the keys, or the app inside the Store's
+  frame): the old clipboard is back once it closed the clipboard, no sooner than the 0.5 s it always
+  was (3 s for Remote Desktop), since a window onto another computer reads when the clipboard changes
+  and pastes later. Nobody read them for a second more: nothing was pasted, the words stay on the
+  clipboard as they were heard and the bar says so. Or something else read first (a clipboard manager
+  that reads everything, a console, whose window is not its reader's): a promise tells once, so there the
+  fixed wait is all there is, as before. Whether anything was copied since is known by who owns the
+  clipboard. Measured: a second thread, and the text fields of another process told to paste (plain,
+  .NET, rich text: each read as the program's); nothing on this computer read the words by itself in
+  1.1 s. Handy calls its own version "reliable paste"; macOS and Linux still wait a fixed time.
 - **A sentence that goes on gets no capital** (`speech::fitted`, also in the message box:
   `Composer::dictated`, and in what shows while it is said: `Shell::live_words`). A model begins
   everything it hears with a capital. Where the line before the cursor ends in a letter, a comma or a
