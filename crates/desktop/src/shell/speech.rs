@@ -28,7 +28,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use atroxabot_core::speech::{self, Pace, Paces, SaidBefore, SpeechModel, tidy};
+use atroxabot_core::speech::{self, Pace, Paces, Quiet, SaidBefore, SpeechModel, tidy};
 use atroxabot_voice::hear::Listen;
 use atroxabot_voice::{Cue, DictationEvent};
 
@@ -294,6 +294,16 @@ impl Shell {
     /// their words are there.
     pub fn dictating(&self) -> bool {
         self.speech.now.is_some()
+    }
+
+    /// Whether what other programs play is to be quiet right now: for as long as the microphone listens to
+    /// a dictation, if the user wants that. `true`: paused where it can be, and not only lowered.
+    pub fn quiets(&self) -> Option<bool> {
+        let listens = self.speech.now.as_ref().is_some_and(|now| now.phase == Phase::Listening);
+        match self.config.speech.quiet {
+            Quiet::Stays => None,
+            quiet => listens.then_some(quiet == Quiet::Pause),
+        }
     }
 
     /// Another program wrote where the user types while they dictated: it very likely listens to their

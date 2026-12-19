@@ -8,6 +8,7 @@
 mod catalog;
 mod history;
 mod pace;
+mod quiet;
 pub mod store;
 mod text;
 pub mod tidy;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use catalog::{DETECTOR, SPEECH_MODELS, SpeechModel, language_name, languages, models_for};
 pub use history::{Said, SaidBefore};
 pub use pace::{Pace, Paces, Wait};
+pub use quiet::{Lowered, Quiet};
 pub use text::{Before, after, break_words, finish, fitted, framed, placed};
 
 use crate::{Config, Result};
@@ -87,6 +89,8 @@ pub struct Speech {
     pub space: bool,
     /// Sounds when it starts and stops listening.
     pub sounds: bool,
+    /// What becomes of the sound other programs play while the user speaks.
+    pub quiet: Quiet,
     /// Show what is heard at the bottom of the screen rather than at its top.
     pub below: bool,
     /// Leave out "uh" and words said twice.
@@ -120,6 +124,7 @@ impl Default for Speech {
             paste: true,
             space: false,
             sounds: true,
+            quiet: Quiet::default(),
             below: false,
             fillers: true,
             breaks: false,

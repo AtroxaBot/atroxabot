@@ -143,7 +143,10 @@ Deliberate, for now.
   words before the old clipboard is put back is known on Windows only, and was measured with text fields
   told to paste, not with the keys in Chrome, Word or a terminal; macOS and Linux wait half a second.
   There is no
-  echo cancellation: what the speakers play is heard too. Another
+  echo cancellation: what the speakers play is heard too. Other programs' sound is lowered or paused on
+  Windows only, and only what plays as you begin to speak: what starts meanwhile stays as loud as it is,
+  and a call in another program is lowered like anything else (choose *Stays as it is* for that). What
+  is paused is what the system's media controls hold; whether a program did pause is not waited for. Another
   program that listens to the same keys writes what was said as well: the app only says so, and only on
   Windows. After a graphics driver was updated, the first dictation may wait for it once. A name of your
   own in several parts (`speech-pace.json`, "Claude Code") is finished by a Parakeet model one part at a

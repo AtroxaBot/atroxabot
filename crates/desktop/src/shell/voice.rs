@@ -19,7 +19,7 @@ use super::speech::Engine;
 use super::widgets::{dropdown, row, toggle, veiled};
 use super::{Shell, ago};
 use crate::app::Action;
-use crate::elsewhere::Chord;
+use crate::elsewhere::{Chord, QUIETS};
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::speech::Speak;
 use crate::theme;
@@ -350,6 +350,16 @@ impl Settings {
             settings.sounds = !settings.sounds;
         }
         y += 66.0;
+        if QUIETS {
+            let rect = Rect::new(x, y, w, 58.0);
+            let others = "Music and videos while you speak. They come back after.";
+            row(p, rect, (icon::VOLUME_LOW, None), "Other sound", others, 256.0);
+            let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
+            if dropdown(p, ui, anchor, None, settings.quiet.label(), shell.menu_open(Menu::SpeechQuiet)) {
+                shell.toggle_menu(Menu::SpeechQuiet, anchor);
+            }
+            y += 66.0;
+        }
         let shown = "What you say shows in a small bar over the program you are in. Off, at the top.";
         if switch(p, ui, y, (icon::MONITOR, "Show it at the bottom of the screen", shown), settings.below) {
             settings.below = !settings.below;

@@ -12,7 +12,7 @@ on it next: how it is put together, what was decided, and what is left.
 | Microphone to words | `crates/voice/src/dictation.rs` | `Dictation`: opens the microphone only while somebody speaks, feeds the engine, tells `DictationEvent`s (levels, `Partial { sure, guess }`, the final text). |
 | A call's hearing | `crates/voice/src/call.rs` | `Hearing` in `CallOptions`: the call writes down what its own `Ears` hear rather than asking its provider. |
 | Off the drawing thread | `crates/desktop/src/speech.rs` | `Voice` runs what the shell asks (`Speak`) and tells what happened (`SpeechEvent`). |
-| Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste, what stands before the cursor (`before.rs`, not on Linux) and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
+| Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste, what stands before the cursor (`before.rs`, not on Linux), the other programs' sound (`quiet.rs`, Windows) and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
 | What the user sees | `crates/desktop/src/shell/speech.rs`, `shell/voice.rs` | Speaking to the message box and elsewhere; the Voice page and the models to choose from. |
 
 ## Decided
@@ -101,6 +101,21 @@ on it next: how it is put together, what was decided, and what is left.
   back (`speech::framed`). In a terminal a line break is the key that runs what stands there
   (`Before::Prompt`: known by its window on Windows, its program on macOS, its window class on X11), so
   there it is written as a space: nothing the user says presses Enter.
+- **Other programs are quiet while the user speaks** (`Speech::quiet`, `elsewhere/quiet.rs`,
+  `elsewhere/windows/quiet.rs`, whose module comments are the rule book; Windows only). A microphone hears
+  what the speakers play. For as long as it listens to a dictation (`Shell::quiets`), each program that
+  plays as the user begins is put at a fifth of its own volume in the system's mixer, over a tenth of a
+  second, and brought back over a whole one: neither is a jolt. *Is paused* asks the system's media
+  controls to pause what they play and to play it again after, and lowers the rest. The app's own sound
+  is never touched (its clicks say when it listens), nor a program that is muted, and a volume somebody
+  else moved meanwhile is theirs: it is left where they put it, as is something they started or stopped
+  themselves. A thread of its own does it, started with the first dictation that wants it. Windows
+  remembers a program's volume, so what is lowered is written down first (`speech::Lowered`,
+  `speech-quiet.json`) and the note goes when it is back: an app that finds one as it starts ended badly
+  before, and puts back what still stands as a lowering leaves it (`left_low`), never a volume the user
+  set since. Measured on 19 December with Spotify playing and a tone nobody hears: both at a fifth, both
+  back, also by the note; paused, the media controls said it played again after. The interfaces are
+  called by hand (`windows/com.rs`): no dependency.
 - **The catalog is data.** A model is a row of `SPEECH_MODELS`; which three stand in front for a language
   comes from its numbers (`models_for`), never from a list by hand. Of two that get as many words wrong,
   the one whose text is tied to the sound (a transducer or CTC model, `SpeechModel::steady`) stands before
@@ -147,5 +162,8 @@ build the static C runtime and keeps it from being tuned to the computer it is b
 - **macOS and Linux on a real desktop.** `elsewhere/macos.rs` and `elsewhere/linux.rs` compile and pass
   their unit tests in CI, and were never run: the hot keys, the paste, the bar's window, asking what
   stands before the cursor (`macos/before.rs`), Wayland's `atroxabot --dictate`.
-- **Echo.** Nothing cancels what the speakers play.
+- **Echo.** Nothing cancels what the speakers play. Other programs are lowered while the user dictates on
+  Windows; macOS and Linux have nothing for it yet (macOS gives a program no say over another's volume:
+  it would be the system's own, or pausing through its media keys), and a call's own voice is not helped
+  by it.
 - **V on another keyboard layout** (macOS): Cmd+V is pressed by the key's place, which is wrong on Dvorak.

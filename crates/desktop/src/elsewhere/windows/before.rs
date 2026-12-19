@@ -13,14 +13,14 @@
 //! A terminal is not asked ([`known`]). Its cursor is where the program that runs in it left it, which is
 //! not always where the user types.
 //!
-//! The interfaces are COM's and are called by hand through their tables of methods. A place in a table is
-//! its place in `UIAutomationClient.h`, after the three every COM object begins with.
+//! The interfaces are COM's and are called by hand through their tables of methods ([`super::com`]). A
+//! place in a table is its place in `UIAutomationClient.h`.
 
-use std::ffi::c_void;
-use std::ptr::{NonNull, null_mut};
+use std::ptr::null_mut;
 
 use atroxabot_core::speech::Before;
 
+use super::com::{ANY_THREAD, CoInitializeEx, CoUninitialize, Com, Guid, Hands, IN_PROCESS, Raw};
 use super::{GetForegroundWindow, class_of};
 
 /// How many characters before the cursor are read: enough to see a sentence end behind a space, a quote
@@ -28,10 +28,6 @@ use super::{GetForegroundWindow, class_of};
 const FEW: usize = 8;
 /// The most of a text that is taken to find them in, in UTF-16 units.
 const MOST: i32 = 32;
-/// Calls from any thread, as nothing here has a window (`COINIT_MULTITHREADED`).
-const ANY_THREAD: u32 = 0;
-/// An object that lives in this process (`CLSCTX_INPROC_SERVER`).
-const IN_PROCESS: u32 = 1;
 /// The text of an element (`UIA_TextPatternId`).
 const TEXT: i32 = 10014;
 /// Where a stretch of text starts (`TextPatternRangeEndpoint_Start`).
@@ -62,29 +58,12 @@ const LONGEST: usize = 8_192;
 const TERMINALS: [&str; 5] =
     ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "VirtualConsoleClass", "mintty", "PuTTY"];
 
-/// A name COM knows a class or an interface by.
-#[repr(C)]
-struct Guid(u32, u16, u16, [u8; 8]);
-
 /// The class that asks programs what they show (`CLSID_CUIAutomation`).
 static AUTOMATION: Guid = Guid(0xff48_dba4, 0x60ef, 0x4201, [0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e]);
 /// What it is asked through (`IID_IUIAutomation`).
 static ASKS: Guid = Guid(0x30cb_e57d, 0xd9d0, 0x452a, [0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee]);
 /// What an element's text is asked through (`IID_IUIAutomationTextPattern`).
 static READS: Guid = Guid(0x32eb_a289, 0x3583, 0x42c9, [0x9c, 0x59, 0x3b, 0x6d, 0x9a, 0x1e, 0x9b, 0x6a]);
-
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoInitializeEx(reserved: *mut c_void, how: u32) -> i32;
-    fn CoUninitialize();
-    fn CoCreateInstance(
-        class: *const Guid,
-        outer: *mut c_void,
-        context: u32,
-        interface: *const Guid,
-        object: *mut *mut c_void,
-    ) -> i32;
-}
 
 #[link(name = "oleaut32")]
 unsafe extern "system" {
@@ -106,21 +85,11 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-/// A COM object, or a window, as it is handed around.
-type Raw = *mut c_void;
-/// A method that only hands out an object.
-type Hands = unsafe extern "system" fn(Raw, *mut Raw) -> i32;
-/// A method that only tells a number, or yes or no.
-type Tells = unsafe extern "system" fn(Raw, *mut i32) -> i32;
-/// `IUnknown::Release`.
-type Release = unsafe extern "system" fn(Raw) -> u32;
 /// `IUIAutomation::ElementFromHandle`.
 #[cfg(test)]
 type OfWindow = unsafe extern "system" fn(Raw, Raw, *mut Raw) -> i32;
 /// `IUIAutomationElement::GetCurrentPatternAs`.
 type PatternAs = unsafe extern "system" fn(Raw, i32, *const Guid, *mut Raw) -> i32;
-/// `IUIAutomationTextRangeArray::GetElement`.
-type Nth = unsafe extern "system" fn(Raw, i32, *mut Raw) -> i32;
 /// `IUIAutomationTextRange::CompareEndpoints`.
 type Compare = unsafe extern "system" fn(Raw, i32, Raw, i32, *mut i32) -> i32;
 /// `IUIAutomationTextRange::MoveEndpointByRange`.
@@ -129,58 +98,6 @@ type ToRange = unsafe extern "system" fn(Raw, i32, Raw, i32) -> i32;
 type ByUnit = unsafe extern "system" fn(Raw, i32, i32, i32, *mut i32) -> i32;
 /// `IUIAutomationTextRange::GetText`.
 type GetText = unsafe extern "system" fn(Raw, i32, *mut *mut u16) -> i32;
-
-/// A COM object, let go of when this is dropped.
-struct Com(NonNull<c_void>);
-
-impl Com {
-    /// What a call that hands out an object gave: the object, if it succeeded and there is one.
-    fn got(result: i32, object: Raw) -> Option<Self> {
-        NonNull::new(object).filter(|_| result >= 0).map(Self)
-    }
-
-    /// The object as its methods take it.
-    fn raw(&self) -> Raw {
-        self.0.as_ptr()
-    }
-
-    /// The method at `place` of the object's table.
-    ///
-    /// # Safety
-    /// `F` has to be the method that the object's interface has at `place`.
-    unsafe fn method<F: Copy>(&self, place: usize) -> F {
-        debug_assert_eq!(size_of::<F>(), size_of::<Raw>(), "a method is a pointer");
-        // SAFETY: a COM object begins with the pointer to its table, which holds a method at every place
-        // its interface names; the caller says which one this is.
-        unsafe {
-            let table = *self.0.as_ptr().cast::<*const Raw>();
-            std::mem::transmute_copy(&*table.add(place))
-        }
-    }
-
-    /// Calls the method at `place`, which only hands out an object.
-    fn hands(&self, place: usize) -> Option<Self> {
-        let mut object = null_mut();
-        // SAFETY: only ever called with a place whose method takes nothing and gives an object.
-        let result = unsafe { self.method::<Hands>(place)(self.raw(), &raw mut object) };
-        Self::got(result, object)
-    }
-
-    /// Calls the method at `place`, which only tells a number.
-    fn tells(&self, place: usize) -> Option<i32> {
-        let mut number = 0;
-        // SAFETY: only ever called with a place whose method takes nothing and gives a number.
-        let result = unsafe { self.method::<Tells>(place)(self.raw(), &raw mut number) };
-        (result >= 0).then_some(number)
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: the third method of every COM object, for the count this holds.
-        unsafe { self.method::<Release>(2)(self.raw()) };
-    }
-}
 
 /// What is known of the program in front without asking it anything: that it is a terminal.
 pub fn known() -> Option<Before> {
@@ -213,9 +130,7 @@ fn ask(which: impl FnOnce(&Com) -> Option<Com>) -> Before {
         if CoInitializeEx(null_mut(), ANY_THREAD) < 0 {
             return Before::Unseen;
         }
-        let mut object = null_mut();
-        let result = CoCreateInstance(&raw const AUTOMATION, null_mut(), IN_PROCESS, &raw const ASKS, &raw mut object);
-        let element = Com::got(result, object).and_then(|automation| which(&automation));
+        let element = Com::new(&AUTOMATION, IN_PROCESS, &ASKS).and_then(|automation| which(&automation));
         let before = element.map_or(Before::Unseen, |element| read(&element));
         CoUninitialize();
         before
@@ -242,12 +157,9 @@ fn read(element: &Com) -> Before {
     let Some(marked) = text.hands(5).filter(|marked| marked.tells(3).is_some_and(|stretches| stretches > 0)) else {
         return Before::Unseen;
     };
-    let mut object = null_mut();
-    // SAFETY: `GetElement` of the stretches, of which there is a first.
-    let result = unsafe { marked.method::<Nth>(4)(marked.raw(), 0, &raw mut object) };
-    // `get_DocumentRange`: all of this element's text. In a page its text is a part of everything written
-    // there, so this is where it begins.
-    let (Some(stretch), Some(whole)) = (Com::got(result, object), text.hands(7)) else { return Before::Unseen };
+    // `GetElement` of the stretches, of which there is a first, and `get_DocumentRange`: all of this
+    // element's text. In a page its text is a part of everything written there, so this is where it begins.
+    let (Some(stretch), Some(whole)) = (marked.nth(4, 0), text.hands(7)) else { return Before::Unseen };
     end_before(&stretch, &whole).map_or(Before::Unseen, Before::Stands)
 }
 

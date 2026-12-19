@@ -11,12 +11,16 @@
 //! are put there ([`before`]), to know whether a space belongs between them and whether a sentence goes on
 //! there. They are asked of the program the way a screen reader asks, on Windows and macOS, never of a
 //! field that is typed blind or of a terminal, and they are not kept.
+//!
+//! And of what the other programs play, the app lowers or pauses it while the user speaks, where the user
+//! wants that and the system lets it ([`Quieter`]), and puts it back whatever happens.
 
 mod chord;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod quiet;
 #[cfg(windows)]
 mod windows;
 
@@ -42,6 +46,7 @@ pub use chord::{Chord, Pressed};
 #[cfg(target_os = "linux")]
 pub use platform::ask;
 pub use platform::{paste, screen};
+pub use quiet::{QUIETS, Quieter};
 
 use crate::log;
 

@@ -138,7 +138,9 @@ cargo fmt --all --check
   blind or a terminal, and they are not kept), and a line break that was said is never put into a terminal, where it would run what stands there (`Before::Prompt`); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
   microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
   can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
-  dropped without a word. The bar over other programs is drawn by the
+  dropped without a word. What other programs play is lowered or paused only while the microphone listens to
+  a dictation, and is as it was whatever ends it (`elsewhere/quiet.rs`: what is lowered is written down first,
+  `speech::Lowered`, and a volume somebody else moved is theirs). The bar over other programs is drawn by the
   app's own painter (`pill.rs`, `Renderer::draw_aside`), never by a second renderer.
 - **Updates only when asked** (`core/src/update.rs`, whose module comment is the rule book). The app never
   looks for a release by itself: not at start, not on a timer, not in the background. Looking, downloading

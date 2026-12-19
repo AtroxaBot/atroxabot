@@ -673,7 +673,9 @@ into any program.
   and macOS; never a password field, never a terminal, and they are not kept); the message box fits them
   the same way. Where a program does not say, the words go in as they were heard, and *Add a space after
   it* on the Voice page puts a space after them. A soft click says when it starts listening (two taps), and one
-  when it stops.
+  when it stops. While the microphone listens, the music and videos of other programs are lowered, and come
+  back when you are done (Windows). *Other sound* on the Voice page says what becomes of them: it stays as it
+  is, is lowered, or is paused where it can be (a browser's video, a music player) and plays again after.
   Should another program write while you dictate (one that listens to the same keys writes what you said
   as well), the app says so once, on Windows: give one of the two other keys.
 - **Ready before you speak.** A graphics driver prepares a model once for every program, which takes it

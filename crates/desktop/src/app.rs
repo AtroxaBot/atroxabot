@@ -535,6 +535,8 @@ pub struct App {
     escape_taken: bool,
     /// Whoever watches the keys was told that the user dictates.
     dictating: bool,
+    /// The other programs' sound is lowered because the user speaks; `true`: and paused where it can be.
+    quiet: Option<bool>,
     scheme: Scheme,
     /// Colours drawn this frame; differs from `scheme` during a cross-fade.
     palette: Palette,
@@ -677,6 +679,7 @@ impl App {
             pill_at: None,
             escape_taken: false,
             dictating: false,
+            quiet: None,
             proxy,
             clipboard: None,
             ui: Ui::default(),
@@ -778,6 +781,10 @@ impl App {
         let dictating = self.shell.dictating();
         if std::mem::replace(&mut self.dictating, dictating) != dictating {
             self.voice.dictating(dictating);
+        }
+        let quiet = self.shell.quiets();
+        if std::mem::replace(&mut self.quiet, quiet) != quiet {
+            self.voice.quiet(quiet);
         }
         // One that is on its way is drawn at its own pace.
         if self.pill_at.is_none() {

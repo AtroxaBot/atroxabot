@@ -22,7 +22,9 @@ use super::{Pasted, Picture, Screen};
 use crate::log;
 
 pub mod before;
+mod com;
 mod promise;
+pub mod quiet;
 
 type Handle = *mut c_void;
 type Procedure = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;

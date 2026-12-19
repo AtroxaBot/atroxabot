@@ -4,7 +4,7 @@
 //! time, over everything else.
 
 use arboard::Clipboard;
-use atroxabot_core::speech::tidy;
+use atroxabot_core::speech::{Quiet, tidy};
 use atroxabot_core::{Autonomy, Connection, ConnectionKind, KnownModel};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -65,6 +65,8 @@ pub(super) enum Menu {
     SpeechKeep,
     /// How long what was dictated is kept, in the settings.
     SpeechHistory,
+    /// What becomes of other programs' sound while the user speaks, in the settings.
+    SpeechQuiet,
 }
 
 impl Menu {
@@ -948,6 +950,16 @@ impl Shell {
                 };
                 super::voice::REMEMBERED.iter().map(choice).collect()
             }
+            Menu::SpeechQuiet => {
+                let current = self.config.speech.quiet;
+                let choice = |(at, quiet): (usize, &Quiet)| Item {
+                    value: at.to_string(),
+                    label: quiet.label().to_owned(),
+                    selected: *quiet == current,
+                    ..Item::default()
+                };
+                Quiet::ALL.iter().enumerate().map(choice).collect()
+            }
         }
     }
 
@@ -1088,6 +1100,13 @@ impl Shell {
                     actions.push(Action::SaveConfig);
                 }
             }
+            Menu::SpeechQuiet => {
+                let chosen = value.parse::<usize>().ok().and_then(|at| Quiet::ALL.get(at));
+                if let Some(quiet) = chosen.filter(|quiet| **quiet != self.config.speech.quiet) {
+                    self.config.speech.quiet = *quiet;
+                    actions.push(Action::SaveConfig);
+                }
+            }
         }
     }
 
@@ -1194,6 +1213,7 @@ impl Shell {
                 | Menu::TidyModel
                 | Menu::SpeechKeep
                 | Menu::SpeechHistory
+                | Menu::SpeechQuiet
         );
         let start = if at_the_right { anchor.right() - width } else { anchor.x };
         let x = start.min(view.right() - width - 12.0).max(view.x + 12.0);
