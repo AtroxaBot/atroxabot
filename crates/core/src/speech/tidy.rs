@@ -168,6 +168,7 @@ impl Tidier {
                             tools: &[],
                             web: false,
                             cache_key: None,
+                            max_output: None,
                         };
                         let done = client.stream_response(&request, &cancel, |event| {
                             if let StreamEvent::Text(text) = event {

@@ -57,11 +57,35 @@ pub fn open_url(url: &str) -> io::Result<()> {
     launch(command)
 }
 
-/// Shows `path` in the file manager.
-///
-/// # Errors
-/// The file manager could not be started.
-pub fn open_folder(path: &Path) -> io::Result<()> {
+/// `path` as the system itself writes it: in full, with its own separators,
+/// and on Windows without `.` and `..`. The file manager is handed nothing
+/// else. Explorer takes a `/` for the start of a switch: given
+/// `C:\project\docs/plan.md`, which is how a link in a reply names a file,
+/// it opens the Documents folder instead. Nor does it know the long form of a
+/// path (`\\?\C:\project`). Nothing is looked up for it, so a path that is
+/// not there stays what it was.
+fn native(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::{Component, Prefix};
+        let mut parts = path.components();
+        if let Some(Component::Prefix(prefix)) = parts.next()
+            && let Prefix::VerbatimDisk(drive) = prefix.kind()
+        {
+            // The rest begins at the drive's root, which a path is joined to as it stands.
+            let mut plain = PathBuf::from(format!("{}:", char::from(drive)));
+            plain.push(parts.as_path());
+            return plain;
+        }
+    }
+    path
+}
+
+/// The command that has the system open `path`: a folder in the file
+/// manager, a file in the program the user chose for its kind. It is
+/// handed the path as the system writes it ([`native`]).
+fn opening(path: &Path) -> Command {
     let program = if cfg!(target_os = "windows") {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -70,8 +94,16 @@ pub fn open_folder(path: &Path) -> io::Result<()> {
         "xdg-open"
     };
     let mut command = Command::new(program);
-    command.arg(path);
-    launch(command)
+    command.arg(native(path));
+    command
+}
+
+/// Shows `path` in the file manager.
+///
+/// # Errors
+/// The file manager could not be started.
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    launch(opening(path))
 }
 
 /// Opens a file or folder that a reply links to, as safely as a link: a
@@ -90,15 +122,7 @@ pub fn open_file(path: &Path) -> io::Result<()> {
         return open_folder(path);
     }
     if path.is_file() && opens_itself(path) {
-        let mut command = Command::new(if cfg!(target_os = "windows") {
-            "explorer"
-        } else if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        });
-        command.arg(path);
-        return launch(command);
+        return launch(opening(path));
     }
     reveal(path)
 }
@@ -174,21 +198,27 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        // Explorer reads `/select,"path"` itself; a Windows path holds no quote.
         let mut command = Command::new("explorer");
-        command.raw_arg(format!("/select,\"{}\"", path.display()));
+        command.raw_arg(selecting(path));
         launch(command)
     }
     #[cfg(target_os = "macos")]
     {
         let mut command = Command::new("open");
-        command.arg("-R").arg(path);
+        command.arg("-R").arg(native(path));
         launch(command)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         open_folder(path.parent().unwrap_or(path))
     }
+}
+
+/// What Explorer is told to show `path` selected in its folder. It reads
+/// `/select,"path"` itself; a Windows path holds no quote.
+#[cfg(target_os = "windows")]
+fn selecting(path: &Path) -> String {
+    format!("/select,\"{}\"", native(path).display())
 }
 
 /// Says that the app runs, where the installer looks (`AppMutex` in
@@ -1028,6 +1058,43 @@ mod opening {
         ] {
             assert!(!opens_itself(Path::new(run)), "{run}");
         }
+    }
+
+    /// A link in a reply names a file the way its agent writes paths. Explorer opened the
+    /// Documents folder for every one of these.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn explorer_is_handed_a_path_it_reads() {
+        for (written, read) in [
+            (r"C:\project\Docs/plan.md", r"C:\project\Docs\plan.md"),
+            ("C:/project/Docs/plan.md", r"C:\project\Docs\plan.md"),
+            (r"C:\project\.\Docs\..\plan.md", r"C:\project\plan.md"),
+            (r"C:\project\a folder, with a comma/plan.md", r"C:\project\a folder, with a comma\plan.md"),
+            (r"\\?\C:\project\Docs\plan.md", r"C:\project\Docs\plan.md"),
+            (r"\\?\C:\", r"C:\"),
+            (r"C:\project\Docs\plan.md", r"C:\project\Docs\plan.md"),
+        ] {
+            assert_eq!(native(Path::new(written)), PathBuf::from(read), "{written}");
+            assert_eq!(native(Path::new(written)).to_str(), Some(read), "{written}");
+            assert_eq!(selecting(Path::new(written)), format!("/select,\"{read}\""), "{written}");
+            let command = opening(Path::new(written));
+            assert_eq!(command.get_program(), "explorer");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new(read)], "{written}");
+        }
+        // One named from where the app runs is said in full.
+        let full = native(Path::new("docs/plan.md"));
+        assert!(full.is_absolute() && !full.to_string_lossy().contains('/'), "{}", full.display());
+    }
+
+    /// Elsewhere a path is only made whole: `..` may lead through a link there.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_path_is_said_in_full() {
+        assert_eq!(native(Path::new("/project/docs/./plan.md")), PathBuf::from("/project/docs/plan.md"));
+        assert_eq!(native(Path::new("/project/docs/../plan.md")), PathBuf::from("/project/docs/../plan.md"));
+        assert!(native(Path::new("docs/plan.md")).is_absolute());
+        let command = opening(Path::new("/project/docs/./plan.md"));
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new("/project/docs/plan.md")]);
     }
 }
 

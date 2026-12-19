@@ -12,10 +12,10 @@ use atroxabot_core::stats::{Ledger, Record, day_of};
 use atroxabot_core::update::{Release, Staged, Version};
 use atroxabot_core::worktree;
 use atroxabot_core::{
-    AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Ask, Autonomy, Block, ClaudeError,
-    ClaudeInfo, ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config, Connection,
-    ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, Reply, Session, Spent,
-    ToolUse, Usage, VoiceSettings, Worktree, unix_now,
+    AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Amount, Ask, Autonomy, Balance, Block,
+    ClaudeError, ClaudeInfo, ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config,
+    Connection, ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, Reply, Session,
+    Spent, ToolUse, Usage, VoiceSettings, Worktree, unix_now,
 };
 use atroxabot_voice::CallState;
 
@@ -50,6 +50,13 @@ const STOP_ROWS: (f32, f32) = (266.0, 368.0);
 /// "in 3h 12m" and "in 2d 4h". Each is most of a minute past what it reads as, so that it reads the same
 /// when the scene is drawn some seconds after it was built.
 const STARTS_OVER: (u64, u64) = (3 * 3600 + 12 * 60 + 55, 2 * 86_400 + 4 * 3600 + 55);
+
+/// A Monday at noon (UTC), 4 March 2024: no provider charges a peak price then.
+const QUIET: u64 = 1_709_553_600;
+
+/// That Monday a little past two at night (UTC), in the hours DeepSeek charges its peak price,
+/// which end at four.
+const PEAK: u64 = 1_709_517_620;
 
 /// The scale the snapshots are drawn at: 1, or what `ATROXABOT_SNAPSHOT_SCALE` asks for (1 to 4).
 fn scale() -> f32 {
@@ -195,6 +202,65 @@ fn snapshots() {
             });
             shell
         };
+        // A session on DeepSeek's own API: what its account has left, under what the session used.
+        let on_deepseek = |balance: Result<Balance, String>, at: u64| {
+            let mut shell = panel();
+            shell.config.connections.push(Connection {
+                id: "ds".into(),
+                kind: ConnectionKind::OpenAi,
+                name: "DeepSeek".into(),
+                base_url: "https://api.deepseek.com".into(),
+                api_key: Some("sk-secret".into()),
+                ..Connection::default()
+            });
+            // As `Client::models` reads its list: V4 Pro takes no pictures, and both can be told not to think.
+            let listed = |id: &str, kinds: &[&str], (input, output, cached): (f64, f64, f64)| Model {
+                id: id.into(),
+                input_cost_per_million: input,
+                output_cost_per_million: output,
+                cache_read_cost_per_million: Some(cached),
+                input_types: kinds.iter().map(|&kind| kind.to_owned()).collect(),
+                context_window: 1_048_576,
+                reasoning_levels: ["none", "low", "high", "max"].map(str::to_owned).into(),
+                default_effort: "high".into(),
+                max_output_tokens: 393_216,
+                ..Model::default()
+            };
+            let models = vec![
+                listed("deepseek-flash", &["text", "image"], (0.15, 0.60, 0.003)),
+                listed("deepseek-v4-pro", &["text"], (0.66, 1.98, 0.022)),
+            ];
+            shell.models_loaded("ds", Ok(models));
+            let agent = Agent {
+                connection: "ds".into(),
+                model: "deepseek-v4-pro".into(),
+                effort: String::new(),
+                ..shell.agents[0].clone()
+            };
+            shell.update_agent(agent, &mut Vec::new());
+            if let Some(thread) = shell.thread_mut() {
+                thread.session.provider.clear();
+            }
+            // Asked and answered, as the panel does when it first shows it.
+            shell.check_balance("ds", 0, &mut Vec::new());
+            shell.balance_checked("ds", balance);
+            shell.clock = Some(at);
+            shell
+        };
+        let held = |currency: &str, [total, granted, topped_up]: [&str; 3]| Amount {
+            currency: currency.into(),
+            total: total.into(),
+            granted: granted.into(),
+            topped_up: topped_up.into(),
+        };
+        let dollars = || Balance { available: true, amounts: vec![held("USD", ["12.34", "2.34", "10.00"])] };
+        let two = Balance {
+            available: true,
+            amounts: vec![held("USD", ["12.34", "2.34", "10.00"]), held("CNY", ["110.00", "", ""])],
+        };
+        let gone = Balance { available: false, amounts: vec![held("USD", ["0.00", "0.00", "0.00"])] };
+        let mut deepseek_models = on_deepseek(Ok(dollars()), QUIET);
+        deepseek_models.open_menu(Menu::Model, Rect::new(474.0, 836.0, 150.0, 30.0));
         // Its account's limits were last reported a while ago: the panel says since when.
         plain.set_limits([("claude-agent".to_owned(), seen([0.31, 0.61]))].into());
         // A turn with subagents: their cards in the conversation and their list in the side
@@ -1175,6 +1241,11 @@ fn snapshots() {
             ("panel-pull-open", on_pull(PullState::Open)),
             ("panel-pull-draft", on_pull(PullState::Draft)),
             ("panel-pull-merged", on_pull(PullState::Merged)),
+            ("panel-balance", on_deepseek(Ok(dollars()), QUIET)),
+            ("panel-balance-peak", on_deepseek(Ok(two), PEAK)),
+            ("panel-balance-empty", on_deepseek(Ok(gone), QUIET)),
+            ("panel-balance-unknown", on_deepseek(Err("The provider could not be reached.".into()), QUIET)),
+            ("menu-model-deepseek", deepseek_models),
             ("subagents", delegating),
             ("subagents-earlier", helping),
             ("plan-changed", changed),
@@ -1235,7 +1306,8 @@ fn snapshots() {
             ("skills-repository", skilled(Some(0))),
             ("settings-skills-updates", behind),
             ("add-provider", adding(Tab::Providers, Adding::PickProvider)),
-            ("add-provider-key", adding(Tab::Providers, Adding::Provider(1))),
+            ("add-provider-pick", foot(adding(Tab::Providers, Adding::PickProvider))),
+            ("add-provider-key", adding(Tab::Providers, Adding::Provider(super::settings::preset("OpenRouter")))),
             ("add-account", adding(Tab::Providers, Adding::Account(ConnectionKind::ClaudeAgent))),
             ("add-codex-account", adding(Tab::Providers, Adding::Account(ConnectionKind::Codex))),
             ("add-account-pick", pick),
@@ -1275,6 +1347,8 @@ fn snapshots() {
             ("tip-tools", used(), (1180.0, 176.0)),
             ("tip-skills", used(), (1180.0, 200.0)),
             ("tip-cost", used(), (1180.0, 224.0)),
+            ("tip-balance", on_deepseek(Ok(dollars()), QUIET), (1180.0, 282.0)),
+            ("tip-balance-peak", on_deepseek(Ok(dollars()), PEAK), (1180.0, 306.0)),
             ("tip-commit", committed(), (1200.0, COMMIT_ROW)),
             ("stop-subagent", stoppable(), (1200.0, STOP_ROWS.0)),
             ("stop-background", stoppable(), (1200.0, STOP_ROWS.1)),

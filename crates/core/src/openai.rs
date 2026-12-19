@@ -81,6 +81,8 @@ fn body(request: &ResponseRequest<'_>) -> Value {
             }
             // The output items as they arrived, encrypted reasoning and all.
             InputItem::Replay(items) => input.extend(items.iter().filter(|item| item.is_object()).cloned()),
+            // OpenAI's reasoning goes back only as the items it sent.
+            InputItem::Thought(_) => {}
         }
     }
     let mut body = json!({
@@ -307,6 +309,7 @@ mod tests {
             tools: &tools,
             web: false,
             cache_key: Some("s1"),
+            max_output: None,
         };
         let body = body(&request);
         let items = body["input"].as_array().unwrap();

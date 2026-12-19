@@ -203,9 +203,16 @@ pub struct Session {
     #[serde(skip_serializing_if = "is_zero")]
     pub cached_until: u64,
     /// Whether its model turned out to take no pictures (its provider
-    /// refused one): a `read` of one shows it no more.
+    /// refused one): a `read` of one shows it no more, and those the user
+    /// attaches go as their paths. Until another model is chosen.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub blind: bool,
+    /// Whether DeepSeek refused the reasoning that went back to it with
+    /// this conversation ([`crate::AgentEvent::Unthinking`]): it is asked
+    /// not to think, which takes none back. Until the conversation is
+    /// summarised or another model is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unthinking: bool,
     /// What its engine had counted for it in all, by model, when a turn last ended
     /// ([`crate::AgentEvent::Spent`]): Claude Code's running totals, which it keeps with the
     /// conversation and takes up again when that is resumed. What the next turn used is what is
@@ -709,6 +716,7 @@ impl Session {
             memory: self.memory.clone(),
             cached_until: if all && !apart { self.cached_until } else { 0 },
             blind: self.blind,
+            unthinking: self.unthinking,
             entries,
             ..Self::new(&self.agent)
         }
@@ -735,9 +743,12 @@ impl Session {
 
     /// Makes `agent`'s provider, model and effort this session's own.
     pub fn keep_choice(&mut self, agent: &Agent) {
-        // Another provider or model has nothing of this conversation cached.
+        // Another provider or model has nothing of this conversation cached, and may take the
+        // pictures and the reasoning the last one refused.
         if agent.connection != self.provider || agent.model != self.model {
             self.cached_until = 0;
+            self.blind = false;
+            self.unthinking = false;
         }
         agent.connection.clone_into(&mut self.provider);
         agent.model.clone_into(&mut self.model);
@@ -1809,6 +1820,13 @@ mod tests {
         let mut seen = agent.clone();
         session.apply_choice(&mut seen, true);
         assert_eq!(seen.model, "opus", "a session that chose nothing thinks as its agent does");
+        session.keep_choice(&agent);
+        // What a model refused says nothing of the next one.
+        session.blind = true;
+        session.keep_choice(&agent);
+        assert!(session.blind, "the same model");
+        session.keep_choice(&Agent { model: "sonnet".into(), ..agent.clone() });
+        assert!(!session.blind, "another one may take pictures");
         session.keep_choice(&agent);
         let json = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&json).unwrap();

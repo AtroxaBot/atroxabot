@@ -22,10 +22,10 @@ use atroxabot_core::tools::{Jobs, Workspace};
 use atroxabot_core::update;
 use atroxabot_core::worktree;
 use atroxabot_core::{
-    AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, ClaudeAgent, ClaudeError, ClaudeInfo, ClaudeMcpServer,
-    Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error, FollowUp, Kept,
-    KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session, SessionStore,
-    SessionSummary, Verdict,
+    AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, Balance, ClaudeAgent, ClaudeError, ClaudeInfo,
+    ClaudeMcpServer, Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error,
+    FollowUp, Kept, KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session,
+    SessionStore, SessionSummary, Verdict,
 };
 use atroxabot_voice::{Call, CallEvent, CallOptions, DictationEvent, VoiceConfig};
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -151,6 +151,13 @@ pub enum WorkerEvent {
         connection: String,
         /// Its plan's windows, or why it could not say.
         result: Result<PlanCheck, ClaudeError>,
+    },
+    /// An API provider said (or could not say) what its account has left to spend.
+    BalanceChecked {
+        /// The provider's connection id.
+        connection: String,
+        /// What is left (`None` from a provider that tells none), or why it could not say.
+        result: Result<Option<Balance>, Error>,
     },
     /// Claude Code said (or could not say) which MCP servers a Claude account's sessions get.
     Connectors {
@@ -325,6 +332,8 @@ pub enum Action {
     ProbeConnectors(Box<Connection>),
     /// Ask Claude Code where a Claude account's plan limits stand (its own `/usage`).
     CheckLimits(Box<Connection>),
+    /// Ask an API provider what its account has left to spend (`shell/balance.rs`).
+    CheckBalance(Box<Connection>),
     /// Open Claude Code's own sign-in for a Claude account, in a terminal.
     ClaudeLogin(Box<Connection>),
     /// Ask Codex what a Codex account offers.
@@ -1180,6 +1189,14 @@ impl App {
                 }
                 self.shell.limits_checked(&connection, result, &mut actions);
             }
+            WorkerEvent::BalanceChecked { connection, result } => {
+                if let Err(e) = &result {
+                    log::error(format!("a provider could not say what its account has left: {e}"));
+                }
+                let none = || "The provider sent no balance.".to_owned();
+                let result = result.map_err(|e| e.to_string()).and_then(|balance| balance.ok_or_else(none));
+                self.shell.balance_checked(&connection, result);
+            }
             WorkerEvent::Connectors { connection, result } => {
                 if let Err(e) = &result {
                     log::error(format!("Claude Code could not say which MCP servers an account has: {e}"));
@@ -1362,6 +1379,10 @@ impl App {
             }),
             Action::CheckLimits(connection) => self.spawn(move || WorkerEvent::LimitsChecked {
                 result: atroxabot_core::claude_usage(&connection),
+                connection: connection.id.clone(),
+            }),
+            Action::CheckBalance(connection) => self.spawn(move || WorkerEvent::BalanceChecked {
+                result: client_for(&connection).balance(),
                 connection: connection.id.clone(),
             }),
             Action::ClaudeLogin(connection) => {
@@ -1826,7 +1847,8 @@ impl App {
             system,
             workspace,
             autonomy: agent.autonomy,
-            // Anthropic's own web tools; other providers have none to offer here.
+            // Anthropic's own web tools, which run on its side. DeepSeek's search is a tool the
+            // engine runs, offered where its client says so (`Client::searches`).
             web: connection.kind == ConnectionKind::ClaudeApi,
             pricing: model.map(|model| *model),
             approved: Arc::clone(self.approved.entry(id).or_default()),

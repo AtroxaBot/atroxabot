@@ -88,14 +88,21 @@ impl Tab {
 /// address, and a line about it. The last one is the user's own.
 const PRESETS: [(ConnectionKind, &str, &str, &str); 6] = [
     (ConnectionKind::ClaudeApi, "Anthropic", "https://api.anthropic.com/v1", "Claude, with an API key"),
-    (ConnectionKind::OpenAi, "OpenRouter", "https://openrouter.ai/api/v1", "Many models, one key"),
-    (ConnectionKind::OpenAi, "Inworld", "https://api.inworld.ai/v1", "Inworld's model router"),
     (ConnectionKind::OpenAi, "OpenAI", "https://api.openai.com/v1", "GPT models"),
+    (ConnectionKind::OpenAi, "DeepSeek", "https://api.deepseek.com", "DeepSeek's own models"),
+    (ConnectionKind::OpenAi, "OpenRouter", "https://openrouter.ai/api/v1", "Many models, one key"),
     (ConnectionKind::OpenAi, "Ollama", "http://localhost:11434/v1", "Models on this computer"),
     (ConnectionKind::OpenAi, "Custom", "", "Any compatible address"),
 ];
 /// The preset the user fills in themselves.
 const CUSTOM: usize = PRESETS.len() - 1;
+
+/// Where the preset called `name` stands among them, for the tests and the
+/// pictures: they mean a provider, not a place in the list.
+#[cfg(test)]
+pub(super) fn preset(name: &str) -> usize {
+    PRESETS.iter().position(|preset| preset.1 == name).expect("a preset of that name")
+}
 
 /// The voice providers: what the config calls them, their name, and a line about them.
 const VOICE_PROVIDERS: [(&str, &str, &str); 2] =
@@ -942,7 +949,7 @@ impl Settings {
                         logo_badge(p, badge, logo, theme::provider_color(name));
                     }
                 }
-                y += 2.0 * 108.0;
+                y += PRESETS.len().div_ceil(3) as f32 * 108.0;
                 if button(p, ui, Rect::new(x, y, 84.0, 34.0), "Cancel", ButtonStyle::Ghost, true) {
                     self.add(Adding::Nothing);
                 }
@@ -1377,7 +1384,7 @@ mod tests {
         let mut settings = Settings::new(Tab::Providers);
         assert!(settings.visible().is_empty());
         settings.commit("lost");
-        settings.add(Adding::Provider(1));
+        settings.add(Adding::Provider(preset("OpenRouter")));
         assert_eq!(settings.visible(), [KEY], "a known provider only needs its key");
         settings.commit("sk-or");
         assert_eq!((settings.fields.text(KEY), settings.fields.text(NAME)), ("sk-or", ""));
@@ -1387,6 +1394,18 @@ mod tests {
         settings.tab = Tab::Integrations;
         settings.add(Adding::Mcp(true));
         assert_eq!((settings.visible(), settings.fields.focused()), (vec![NAME, URL, VARS], NAME));
+    }
+
+    #[test]
+    fn the_providers_offered_stand_in_their_order() {
+        let names: Vec<&str> = PRESETS.iter().map(|preset| preset.1).collect();
+        assert_eq!(names, ["Anthropic", "OpenAI", "DeepSeek", "OpenRouter", "Ollama", "Custom"]);
+        assert_eq!(preset("Custom"), CUSTOM, "the user's own comes last");
+        // Each but the user's own has an address, and a mark of its platform to wear.
+        for (_, name, url, _) in &PRESETS[..CUSTOM] {
+            assert!(url.starts_with("http"), "{name}");
+            assert!(Logo::named(name).is_some(), "{name}");
+        }
     }
 
     #[test]

@@ -1259,6 +1259,8 @@ pub fn is_picture(path: &Path) -> bool {
 /// the home folder after `~/`) or a `file:` URL. What follows a file's name
 /// to point into it is let go when the name alone is what is there: a
 /// `#fragment`, a `?query`, or a line (`main.rs:12`, `main.rs:12:5`).
+/// On Windows a path as Git Bash writes it (`/c/project/plan.md`) is the
+/// drive's, when nothing is there as written.
 /// Never a path on the network (`\\host\share`): only looking one up would
 /// hand the user's sign-in to that host, and a reply's words may come from
 /// a page the agent read.
@@ -1290,12 +1292,12 @@ pub fn local_file(src: &str, folder: &Path) -> Option<PathBuf> {
     }
     let found = |name: &str| -> Option<PathBuf> {
         let path = match name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
-            Some(rest) => std::env::home_dir()?.join(rest),
-            None if Path::new(name).is_absolute() => PathBuf::from(name),
-            None if folder.as_os_str().is_empty() => return None,
-            None => folder.join(name),
+            Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
+            None if Path::new(name).is_absolute() => Some(PathBuf::from(name)),
+            None if folder.as_os_str().is_empty() => None,
+            None => Some(folder.join(name)),
         };
-        path.exists().then_some(path)
+        path.filter(|path| path.exists()).or_else(|| on_drive(name).filter(|path| path.exists()))
     };
     // As written, then without what points into the file; each as it is and percent-decoded.
     let bare = named.split(['#', '?']).next().unwrap_or(named);
@@ -1316,6 +1318,17 @@ pub fn local_file(src: &str, folder: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The path Git Bash writes as `name` on Windows, where `/c/project` is
+/// `C:\project`: an agent that works in that shell names its files so.
+/// `None` elsewhere, and for a name that is no such path. Never a drive
+/// alone: `/c` in a reply is a switch of a command far more often.
+fn on_drive(name: &str) -> Option<PathBuf> {
+    let rest = name.strip_prefix('/').filter(|_| cfg!(target_os = "windows"))?;
+    let (drive, below) = rest.split_once('/').filter(|(_, below)| !below.is_empty())?;
+    let letter = drive.chars().next().filter(|letter| drive.len() == 1 && letter.is_ascii_alphabetic())?;
+    Some(PathBuf::from(format!("{}:\\{below}", letter.to_ascii_uppercase())))
 }
 
 /// `name` without a line (and column) after it: `main.rs:12:5` is
@@ -1795,6 +1808,21 @@ mod tests {
             assert_eq!(local_file(&format!("file://{full}"), Path::new("")), Some(page.clone()));
             assert_eq!(local_file(&format!("file://localhost{full}:3"), Path::new("")), Some(page.clone()));
         }
+        // As Git Bash names it on Windows: `/c/project/plan.md`, with or without a folder to start from.
+        if cfg!(target_os = "windows") {
+            let (drive, below) = full.split_once(':').expect("a path in full names its drive");
+            let bash = format!("/{}{}", drive.to_lowercase(), below.replace('\\', "/"));
+            for folder in [assets.as_path(), Path::new("")] {
+                assert_eq!(local_file(&bash, folder), Some(page.clone()), "{bash}");
+                assert_eq!(local_file(&format!("{bash}:12"), folder), Some(page.clone()), "{bash}:12");
+            }
+        }
+        assert_eq!(on_drive("/c/project/plan.md").is_some(), cfg!(target_os = "windows"));
+        for other in ["/cc/plan.md", "c/plan.md", "/1/plan.md", "plan.md", "", "/", "/c", "/c/"] {
+            assert_eq!(on_drive(other), None, "{other}");
+        }
+        // A switch of a command is no drive: `cmd /c dir` links nothing.
+        assert_eq!((local_file("/c", Path::new("")), local_file("/c/", Path::new(""))), (None, None));
         // A folder is a target too.
         assert_eq!(local_file("icon", &assets), Some(assets.join("icon")));
         for nothing in [

@@ -30,7 +30,7 @@ pub enum ConnectionKind {
     ClaudeAgent,
     /// Anthropic's Messages API, with an API key.
     ClaudeApi,
-    /// Any OpenAI-compatible gateway (`OpenRouter`, Inworld, `OpenAI`, Ollama, ...).
+    /// Any OpenAI-compatible gateway (`OpenAI`, `DeepSeek`, `OpenRouter`, Ollama, ...).
     #[serde(rename = "openai")]
     OpenAi,
     /// The Codex CLI the user installed and signed in to, driven through
@@ -210,6 +210,30 @@ impl Connection {
     pub fn host(&self) -> &str {
         let rest = self.base_url.split_once("://").map_or(self.base_url.as_str(), |(_, rest)| rest);
         rest.split('/').next().unwrap_or_default()
+    }
+
+    /// Whether the provider says what the account has left to spend
+    /// ([`crate::Client::balance`]): DeepSeek's own API does. It only reads
+    /// the address, so it is cheap enough to ask on every frame.
+    #[must_use]
+    pub fn tells_balance(&self) -> bool {
+        self.kind == ConnectionKind::OpenAi && crate::deepseek::serves(&self.base_url)
+    }
+
+    /// The page where the account's balance is topped up, of a provider
+    /// that tells one.
+    #[must_use]
+    pub fn top_up(&self) -> Option<&'static str> {
+        self.tells_balance().then_some(crate::deepseek::TOP_UP)
+    }
+
+    /// Until when the provider charges its peak price, in Unix seconds, if
+    /// it does at `now`: DeepSeek's own API doubles its prices in its peak
+    /// hours ([`crate::Client::price_factor`]).
+    #[must_use]
+    pub fn peak_until(&self, now: u64) -> Option<u64> {
+        let priced = !self.kind.is_account() && crate::deepseek::serves(&self.base_url);
+        priced.then(|| crate::deepseek::peak_until(now)).flatten()
     }
 }
 
@@ -632,6 +656,26 @@ fn private_file(path: &Path) -> std::io::Result<fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_that_tells_its_balance_is_known_by_its_address() {
+        let at = |kind, address: &str| Connection { kind, base_url: address.into(), ..Connection::default() };
+        let deepseek = at(ConnectionKind::OpenAi, "https://api.deepseek.com/v1");
+        assert!(deepseek.tells_balance());
+        assert_eq!(deepseek.top_up(), Some("https://platform.deepseek.com/top_up"));
+        // Friday 1 March 2024 at 02:00 UTC is a peak hour, which ends at four; noon is none.
+        let friday = 1_709_251_200;
+        assert_eq!(deepseek.peak_until(friday + 2 * 3_600), Some(friday + 4 * 3_600));
+        assert_eq!(deepseek.peak_until(friday + 12 * 3_600), None);
+        for other in [
+            at(ConnectionKind::OpenAi, "https://openrouter.ai/api/v1"),
+            at(ConnectionKind::OpenAi, "https://api.deepseek.com.evil.example/v1"),
+            at(ConnectionKind::ClaudeAgent, "https://api.deepseek.com"),
+        ] {
+            assert!(!other.tells_balance() && other.top_up().is_none(), "{}", other.base_url);
+            assert_eq!(other.peak_until(friday + 2 * 3_600), None, "{}", other.base_url);
+        }
+    }
 
     #[test]
     fn round_trips_and_keeps_unknown_keys() {

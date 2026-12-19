@@ -298,10 +298,12 @@ pub fn agent_color(name: &str, chose: &str) -> Color {
 }
 
 /// The colour a platform's mark is known in, for a provider called (or
-/// filed under) `name`: Claude's orange, Meta's blue, and so on. `None` for
-/// a mark that is black or white by its owner's design (`OpenAI`,
-/// Anthropic, `OpenRouter`) or that the app knows no colour of: those are
-/// drawn in the theme's own ink.
+/// filed under) `name`: Claude's orange, Meta's blue, `OpenRouter`'s purple
+/// (its "Grape") and so on. `None` for a mark that is black or white by its
+/// owner's design (`OpenAI`, Anthropic, Ollama: each shows its own in those
+/// two only) or that the app knows no colour of: those are drawn in the
+/// theme's own ink. A colour is a platform's own or none: never one made up
+/// so that a mark has one.
 #[must_use]
 pub fn provider_color(name: &str) -> Option<Color> {
     let name = name.to_lowercase();
@@ -314,6 +316,7 @@ pub fn provider_color(name: &str) -> Option<Color> {
         ("mistral", 0xFA_520F),
         ("groq", 0xF5_5036),
         ("deepseek", 0x4D_6BFE),
+        ("openrouter", 0x76_24F4),
     ];
     colors.iter().find(|(platform, _)| name.contains(platform)).map(|(_, rgb)| hex(*rgb))
 }
@@ -430,6 +433,24 @@ mod tests {
         let amber = parse_hex("#e8a55e").unwrap();
         assert_eq!(agent_color("Mira", "#e8a55e")[..3], amber);
         assert_eq!(agent_color("Mira", "nope"), agent_color("Mira", ""));
+    }
+
+    #[test]
+    fn a_mark_wears_its_platforms_colour_or_none() {
+        // As a provider is called, or as its address names it.
+        for (name, rgb) in [
+            ("OpenRouter", 0x76_24F4),
+            ("openrouter.ai", 0x76_24F4),
+            ("DeepSeek", 0x4D_6BFE),
+            ("claude", 0xD9_7757),
+            ("Gemini", 0x42_85F4),
+        ] {
+            assert_eq!(provider_color(name), Some(hex(rgb)), "{name}");
+        }
+        // A mark its owner shows in black and white only is drawn in the theme's ink.
+        for name in ["OpenAI", "api.openai.com", "Anthropic", "Ollama", "codex", "Custom", ""] {
+            assert_eq!(provider_color(name), None, "{name}");
+        }
     }
 
     #[test]

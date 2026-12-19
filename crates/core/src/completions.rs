@@ -1,5 +1,5 @@
 //! `POST /chat/completions` for OpenAI-compatible providers (OpenRouter,
-//! DeepSeek, Moonshot, Inworld, Ollama, local servers): the same
+//! DeepSeek, Moonshot, Ollama, local servers): the same
 //! [`ResponseRequest`] in and the same [`StreamEvent`]s out as the other
 //! wires, translated both ways.
 //!
@@ -12,6 +12,9 @@
 //! gets its own fields: `reasoning` for the effort (the only way it gives
 //! Claude one), `cache_control` so Claude is cached at all, and `session_id`
 //! so a conversation keeps going to the provider that holds its cache.
+//! DeepSeek's own API has rules of its own for thinking, for the reasoning
+//! that goes back and for how long a reply may be: `deepseek.rs` is their
+//! rule book.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,12 +22,42 @@ use serde_json::{Map, Value, json};
 
 use crate::client::{Client, parse_error_body};
 use crate::error::{Error, Result};
-use crate::responses::{Completion, InputItem, MAX_CALLS, ResponseRequest, StreamEvent, ToolCall, Usage, read_events};
+use crate::responses::{
+    Completion, InputItem, MAX_CALLS, ResponseRequest, Role, StreamEvent, ToolCall, Usage, read_events,
+};
 
 /// Most reasoning details one reply may keep; a hostile stream can't grow past it.
 const MAX_DETAILS: usize = 256;
+/// The `finish_reason` of a reply DeepSeek's servers could not finish.
+const GAVE_UP: &str = "insufficient_system_resource";
 /// Longest `session_id` OpenRouter takes.
 const MAX_SESSION_ID: usize = 256;
+
+/// Whose Chat Completions a request is written for: what the provider takes
+/// beyond the plain kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flavor {
+    /// Chat Completions as OpenAI wrote it down.
+    Plain,
+    /// OpenRouter: `reasoning`, `cache_control` and `session_id`.
+    OpenRouter,
+    /// DeepSeek's own API: `thinking`, and reasoning that goes back with
+    /// every reply (`deepseek.rs`).
+    DeepSeek,
+}
+
+impl Flavor {
+    /// The flavour `client`'s provider takes.
+    fn of(client: &Client) -> Self {
+        if client.openrouter {
+            Self::OpenRouter
+        } else if client.deepseek {
+            Self::DeepSeek
+        } else {
+            Self::Plain
+        }
+    }
+}
 
 /// Streams a reply from `client`'s provider; see [`Client::stream_response`].
 pub(crate) fn stream(
@@ -33,11 +66,15 @@ pub(crate) fn stream(
     cancel: &AtomicBool,
     on_event: &mut dyn FnMut(StreamEvent),
 ) -> Result<bool> {
-    let response = client.post("/chat/completions", &body(request, client.openrouter))?;
+    let response = client.post("/chat/completions", &body(request, Flavor::of(client)))?;
     let mut chunks = Chunks::default();
     let done = read_events(response, cancel, |data| chunks.data(data, on_event))?;
     // Some servers close the stream after the last chunk without `[DONE]`.
     if done || (chunks.finish.is_some() && !cancel.load(Ordering::Relaxed)) {
+        // A reply the provider's servers gave up on is no reply: it is asked for again.
+        if chunks.finish.as_deref() == Some(GAVE_UP) {
+            return Err(crate::deepseek::ran_out());
+        }
         on_event(StreamEvent::Completed(chunks.completion()));
         return Ok(true);
     }
@@ -46,19 +83,34 @@ pub(crate) fn stream(
 
 /// The Chat Completions body for `request`: instructions become the system
 /// message, a reply's calls join its assistant message, and a reply kept as
-/// it arrived goes back as it was. `openrouter` adds what OpenRouter takes
-/// beyond plain Chat Completions: `reasoning`, `cache_control` and
-/// `session_id`.
-fn body(request: &ResponseRequest<'_>, openrouter: bool) -> Value {
+/// it arrived goes back as it was. `flavor` adds what the provider takes
+/// beyond plain Chat Completions.
+fn body(request: &ResponseRequest<'_>, flavor: Flavor) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": request.instructions })];
     // A tool message holds text only: the pictures results show follow the
     // last of them, in a message of their own.
     let mut shown: Vec<Value> = Vec::new();
+    // What the model thought before the assistant message that comes next, for DeepSeek.
+    let mut thought: Option<&str> = None;
+    let assistant = |content: Value, thought: &mut Option<&str>| {
+        let mut message = json!({ "role": "assistant", "content": content });
+        if let Some(thought) = thought.take() {
+            message["reasoning_content"] = thought.into();
+        }
+        message
+    };
     for item in request.input {
         if !matches!(item, InputItem::ToolOutput { .. }) {
             show(&mut messages, &mut shown);
         }
         match item {
+            InputItem::Thought(text) => {
+                thought = (flavor == Flavor::DeepSeek).then_some(text.as_str());
+                continue;
+            }
+            InputItem::Message { role: Role::Assistant, text } => {
+                messages.push(assistant(text.as_str().into(), &mut thought));
+            }
             InputItem::Message { role, text } => messages.push(json!({ "role": role, "content": text })),
             InputItem::Image { media_type, data } => {
                 let url = format!("data:{media_type};base64,{data}");
@@ -74,7 +126,11 @@ fn body(request: &ResponseRequest<'_>, openrouter: bool) -> Value {
                             None => last["tool_calls"] = json!([call]),
                         }
                     }
-                    _ => messages.push(json!({ "role": "assistant", "content": null, "tool_calls": [call] })),
+                    _ => {
+                        let mut message = assistant(Value::Null, &mut thought);
+                        message["tool_calls"] = json!([call]);
+                        messages.push(message);
+                    }
                 }
             }
             InputItem::ToolOutput { call_id, output, picture, .. } => {
@@ -93,15 +149,20 @@ fn body(request: &ResponseRequest<'_>, openrouter: bool) -> Value {
                 if let Some(message) = kept.first().and_then(Value::as_object) {
                     let mut message = message.clone();
                     message.insert("role".to_owned(), "assistant".into());
-                    if !openrouter {
+                    if flavor != Flavor::OpenRouter {
                         message.remove("reasoning_details");
                     }
                     messages.push(Value::Object(message));
                 }
             }
         }
+        // A thought belongs to the reply right after it, and to no other.
+        thought = None;
     }
     show(&mut messages, &mut shown);
+    if flavor == Flavor::DeepSeek {
+        crate::deepseek::reasoned(&mut messages, crate::deepseek::thinks(request.reasoning));
+    }
     let mut body = json!({ "model": request.model, "messages": messages, "stream": true, "stream_options": { "include_usage": true } });
     if !request.tools.is_empty() {
         let tools: Vec<Value> = request
@@ -111,14 +172,16 @@ fn body(request: &ResponseRequest<'_>, openrouter: bool) -> Value {
             .collect();
         body["tools"] = tools.into();
     }
-    if let Some(effort) = request.reasoning {
-        if openrouter {
-            body["reasoning"] = json!({ "effort": effort });
-        } else {
-            body["reasoning_effort"] = effort.into();
-        }
+    match (flavor, request.reasoning) {
+        (Flavor::DeepSeek, effort) => crate::deepseek::think(&mut body, effort),
+        (Flavor::OpenRouter, Some(effort)) => body["reasoning"] = json!({ "effort": effort }),
+        (Flavor::Plain, Some(effort)) => body["reasoning_effort"] = effort.into(),
+        (_, None) => {}
     }
-    if openrouter {
+    if let Some(most) = request.max_output {
+        body["max_tokens"] = most.into();
+    }
+    if flavor == Flavor::OpenRouter {
         // Claude is only cached when asked; the breakpoint moves along with the conversation.
         if request.model.starts_with("anthropic/") {
             body["cache_control"] = json!({ "type": "ephemeral" });
@@ -338,6 +401,7 @@ mod tests {
             tools,
             web: false,
             cache_key: Some("session-1"),
+            max_output: None,
         }
     }
 
@@ -357,7 +421,7 @@ mod tests {
         ];
         let schema = json!({ "type": "object" });
         let tools = [ToolSpec { name: "speak", description: "d", parameters: &schema }];
-        let body = body(&request(&input, &tools, "m"), false);
+        let body = body(&request(&input, &tools, "m"), Flavor::Plain);
         let messages = body["messages"].as_array().unwrap();
         let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "assistant"]);
@@ -371,22 +435,119 @@ mod tests {
             body.get("reasoning").is_none() && body.get("cache_control").is_none() && body.get("session_id").is_none(),
             "OpenRouter's own fields go to OpenRouter only"
         );
+        assert!(
+            body.get("thinking").is_none() && body.get("max_tokens").is_none(),
+            "DeepSeek's own fields go to DeepSeek only, and the reply's length is the provider's"
+        );
+        assert!(messages.iter().all(|message| message.get("reasoning_content").is_none()));
+    }
+
+    #[test]
+    fn deepseek_gets_its_own_fields() {
+        let call = |id: &str| {
+            InputItem::ToolCall(ToolCall { call_id: id.into(), name: "read".into(), arguments: "{}".into() })
+        };
+        let output = |id: &str| InputItem::ToolOutput {
+            call_id: id.into(),
+            output: "ok".into(),
+            is_error: false,
+            picture: None,
+        };
+        let kept = json!({ "role": "assistant", "content": "Done.", "reasoning_content": "It worked." });
+        let bare = json!({ "role": "assistant", "content": "Hi." });
+        let input = [
+            InputItem::text(Role::User, "hi"),
+            // A reply another model wrote, with what it thought: its text and both its calls are one message.
+            InputItem::Thought("I should look.".into()),
+            InputItem::text(Role::Assistant, "Looking."),
+            call("a"),
+            call("b"),
+            output("a"),
+            output("b"),
+            // A reply that was only a call, and one that was stopped while it thought.
+            call("c"),
+            output("c"),
+            InputItem::Thought("Never said.".into()),
+            InputItem::text(Role::User, "and now?"),
+            InputItem::Replay(vec![kept.clone()]),
+            InputItem::text(Role::User, "again"),
+            InputItem::Replay(vec![bare]),
+            InputItem::text(Role::User, "go on"),
+        ];
+        let schema = json!({ "type": "object" });
+        let tools = [ToolSpec { name: "read", description: "d", parameters: &schema }];
+        let mut asked = request(&input, &tools, "deepseek-v4-pro");
+        asked.max_output = Some(131_072);
+        let body_of = |asked: &ResponseRequest<'_>| body(asked, Flavor::DeepSeek);
+
+        let thinking = body_of(&asked);
+        assert_eq!(thinking["thinking"], json!({ "type": "enabled" }));
+        assert_eq!((&thinking["reasoning_effort"], &thinking["max_tokens"]), (&json!("high"), &json!(131_072)));
+        assert!(thinking.get("reasoning").is_none() && thinking.get("session_id").is_none());
+        let messages = thinking["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            [
+                "system",
+                "user",
+                "assistant",
+                "tool",
+                "tool",
+                "assistant",
+                "tool",
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "user"
+            ]
+        );
+        let reasoning: Vec<&Value> =
+            messages.iter().filter(|m| m["role"] == "assistant").map(|m| &m["reasoning_content"]).collect();
+        assert_eq!(reasoning, ["I should look.", "", "It worked.", ""], "every reply goes back with its reasoning");
+        assert_eq!(messages[2]["tool_calls"].as_array().map(Vec::len), Some(2), "a reply's calls are one message");
+        assert_eq!(messages[8], kept, "a kept reply goes back as it was");
+        assert!(messages.iter().all(|m| m["role"] == "assistant" || m.get("reasoning_content").is_none()));
+        assert!(!thinking.to_string().contains("Never said."), "a thought with no reply after it is not sent");
+
+        // Left to DeepSeek, it thinks: the reasoning goes back all the same.
+        asked.reasoning = None;
+        let unsaid = body_of(&asked);
+        assert!(unsaid.get("thinking").is_none() && unsaid.get("reasoning_effort").is_none());
+        assert_eq!(unsaid["messages"][5]["reasoning_content"], "");
+
+        // Told not to think, it is sent no reasoning at all.
+        asked.reasoning = Some("none");
+        let off = body_of(&asked);
+        assert_eq!(off["thinking"], json!({ "type": "disabled" }));
+        assert!(off.get("reasoning_effort").is_none());
+        assert!(off["messages"].as_array().unwrap().iter().all(|m| m.get("reasoning_content").is_none()));
+
+        // Anyone else is sent no thought, and no empty reasoning.
+        asked.reasoning = Some("high");
+        let plain = body(&asked, Flavor::Plain);
+        let reasoning: Vec<bool> = (plain["messages"].as_array().unwrap().iter())
+            .filter(|m| m["role"] == "assistant")
+            .map(|m| m.get("reasoning_content").is_some())
+            .collect();
+        assert_eq!(reasoning, [false, false, true, false], "only what a kept reply holds itself");
     }
 
     #[test]
     fn openrouter_gets_its_own_fields() {
         let input = [InputItem::text(Role::User, "hi")];
-        let claude = body(&request(&input, &[], "anthropic/claude-opus-5.5"), true);
+        let claude = body(&request(&input, &[], "anthropic/claude-opus-5.5"), Flavor::OpenRouter);
         assert_eq!(claude["reasoning"], json!({ "effort": "high" }));
         assert!(claude.get("reasoning_effort").is_none());
         assert_eq!(claude["cache_control"], json!({ "type": "ephemeral" }), "Claude is cached only when asked");
         assert_eq!(claude["session_id"], "session-1");
-        let gemini = body(&request(&input, &[], "google/gemini-3-pro"), true);
+        let gemini = body(&request(&input, &[], "google/gemini-3-pro"), Flavor::OpenRouter);
         assert!(gemini.get("cache_control").is_none(), "the others cache by themselves");
         let long = "x".repeat(400);
         let mut keyed = request(&input, &[], "m");
         keyed.cache_key = Some(&long);
-        assert_eq!(body(&keyed, true)["session_id"].as_str().unwrap().len(), MAX_SESSION_ID);
+        assert_eq!(body(&keyed, Flavor::OpenRouter)["session_id"].as_str().unwrap().len(), MAX_SESSION_ID);
     }
 
     #[test]
@@ -410,9 +571,9 @@ mod tests {
             },
             InputItem::text(Role::User, "next"),
         ];
-        let openrouter = body(&request(&input, &[], "deepseek-reasoner"), true);
+        let openrouter = body(&request(&input, &[], "deepseek-reasoner"), Flavor::OpenRouter);
         assert_eq!(openrouter["messages"][2], kept, "unchanged, reasoning and all");
-        let body = body(&request(&input, &[], "deepseek-reasoner"), false);
+        let body = body(&request(&input, &[], "deepseek-reasoner"), Flavor::Plain);
         let messages = body["messages"].as_array().unwrap();
         let mut elsewhere = kept.clone();
         elsewhere.as_object_mut().unwrap().remove("reasoning_details");
@@ -526,5 +687,14 @@ mod tests {
         let overflow =
             r#"{"error":{"code":400,"message":"Too long","metadata":{"error_type":"context_length_exceeded"}}}"#;
         assert!(chunks.data(overflow, &mut |_| {}).unwrap_err().is_context_overflow());
+    }
+
+    #[test]
+    fn each_provider_gets_its_flavour() {
+        let flavor = |url: &str| Flavor::of(&Client::new(url, None));
+        assert_eq!(flavor("https://api.deepseek.com"), Flavor::DeepSeek);
+        assert_eq!(flavor("https://openrouter.ai/api/v1"), Flavor::OpenRouter);
+        assert_eq!(flavor("http://localhost:11434/v1"), Flavor::Plain);
+        assert_eq!(flavor("https://api.deepseek.com.evil.example/v1"), Flavor::Plain);
     }
 }

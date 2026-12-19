@@ -525,6 +525,7 @@ impl Shell {
                 label: if model.name.is_empty() { model.id.clone() } else { model.name.clone() },
                 detail: if model.name.is_empty() { String::new() } else { model.id.clone() },
                 efforts: model.reasoning_levels.clone(),
+                usual: model.default_effort.clone(),
                 ..ModelChoice::default()
             })
             .collect();

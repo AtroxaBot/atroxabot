@@ -28,7 +28,9 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
   `platform::opens_itself`) in the program you chose for it. Anything else (a program, a script, a
   shortcut, source code that a double-click may run) is shown selected in its folder, never started: a
   reply's words may come from a page the agent read. A link to a file that is not there says so.
-  Agents are told to link a file this way.
+  Agents are told to link a file this way. However the path is written (`Docs/plan.md` under a Windows
+  folder, `C:/project/plan.md`, or `/c/project/plan.md` as Git Bash names it), the file manager is handed
+  it the way the system writes it.
 - **Edits as a diff.** A call that changes a file (Claude Code's `Edit`, `MultiEdit` and `Write`, an API
   agent's `edit` and `write`, a Codex file change) says on its row how many lines it added and removed,
   and opens to those lines: what went in red, what came in green, the lines it only quoted to find its
@@ -305,7 +307,8 @@ Each session has its own provider, model and effort.
     with its own tools and models. Several accounts are kept apart; see
     [Grok Build accounts](ACCOUNTS.md#grok-build-accounts).
   - **Claude API**: Anthropic's Messages API with your key.
-  - **OpenAI-compatible**: OpenRouter, Inworld, OpenAI, Ollama, or any other Chat Completions gateway.
+  - **OpenAI-compatible**: OpenAI, DeepSeek, OpenRouter, Ollama, or any other Chat Completions
+    gateway.
 
   Click a provider's name in the settings to rename it, the first Claude account included.
 - **Swapping provider.** The chip in the top bar swaps the open session's provider; the agent's editor
@@ -385,8 +388,17 @@ Each session has its own provider, model and effort.
   them (when the app starts, with each turn, and when they are asked about as above). An Antigravity or
   Grok Build account shows none (see [Antigravity accounts](ACCOUNTS.md#antigravity-accounts) and
   [Grok Build accounts](ACCOUNTS.md#grok-build-accounts)).
-- **Provider marks.** A provider wears its platform's logo (Claude, Anthropic, OpenAI, OpenRouter, Meta,
-  Gemini, Mistral, Ollama; Antigravity's in its own colours), in the platform's colour where it has one;
+- **Balance.** A provider that sells from a balance paid in advance and says what is left of it
+  (DeepSeek's own API) shows it in the side panel, under what the session used, for the provider the top
+  bar names: the amount in the account's own currency, as the provider gave it, with what was paid in and
+  what was granted when the mouse rests on it. It is asked about only while it is on screen, and seldom:
+  when the panel shows it while the window is in front and it was last asked ten minutes ago or more,
+  after a turn on that provider, and with the refresh icon; never on a timer or in the background. A
+  balance that is used up shows in red with a link to the provider's page for adding to it, and a turn it
+  stopped says so in the conversation. In DeepSeek's peak hours (01:00 to 04:00 and 06:00 to 10:00 UTC,
+  Monday to Friday), when it charges twice its usual price, a line says so and when they end.
+- **Provider marks.** A provider wears its platform's logo (Claude, Anthropic, OpenAI, OpenRouter, DeepSeek,
+  Meta, Gemini, Mistral, Ollama; Antigravity's in its own colours), in the platform's colour where it has one;
   others (Grok Build among them) get an icon. The marks are
   their owners' trademarks, shown only to say which platform a provider is. To use a picture of your own,
   put an image (`png`, `jpg` or `webp`) in `~/.atroxabot/icons/` named after the provider: `claude`,
@@ -396,8 +408,9 @@ Each session has its own provider, model and effort.
 
 With an API provider, the app runs the agent loop itself, with its own tools: `read`, `write`, `edit`,
 `list`, `search`, `shell` (with `job` for what runs in the background), `fetch`, `todo` (its task list),
-`ask` (a question to you), `agent` (a subagent), `skill` (with skills installed) and, on the Claude API,
-Anthropic's web search and fetch.
+`ask` (a question to you), `agent` (a subagent), `skill` (with skills installed) and a web search where
+the provider has one: on the Claude API Anthropic's web search and fetch, which run on its side, and on
+DeepSeek `web_search`, which asks DeepSeek's search engine.
 
 - **Commands** run in bash: on Windows, Git for Windows' Git Bash when it is installed (never WSL's), else
   PowerShell 7, else Windows PowerShell; elsewhere bash, or `sh`. One that keeps running (a server, a
@@ -412,12 +425,23 @@ Anthropic's web search and fetch.
   last twenty; a later run of the app removes those older than a day). Calls of one reply that only look
   (`read`, `list`, `search`) run side by side.
 - **Pictures.** `read` shows a picture (PNG, JPEG, GIF, WebP, up to 3.5 MB) to a model that takes
-  pictures. It is kept with the session, so every later request sends the same bytes; a model whose
-  provider refuses one is shown none from then on.
-- **A failed request** is sent again up to four times, as long as nothing of the reply was shown: after a
+  pictures. It is kept with the session, so every later request sends the same bytes. A model that takes
+  none (its provider lists it without pictures, or refused one) is shown none: a picture you attach goes
+  to it as any other file does, by its path, and it is told why, so that it can tell you. That holds until
+  you choose another model.
+- **A failed request** is sent again up to six times, as long as nothing of the reply was shown: after a
   dropped connection, a rate limit, a conflict or a server's error, or not when the server says it is of no
-  use (`x-should-retry`). It waits as long as the server asks (at most ten minutes), else 2 to 30 seconds. A
-  server's error that stays is shown with the server's name for the request, which its support asks for.
+  use (`x-should-retry`). It waits as long as the server asks (at most ten minutes), else 2 seconds to a
+  minute, some three minutes in all. A server's error that stays is shown with the server's name for the
+  request, which its support asks for.
+- **A reply that goes wrong** is not left half-said.
+  - One that breaks off after it began (the connection closed on it, or its last line came in half) is
+    taken back and asked for again, twice at most; what it showed stays to read when that fails too.
+    On a call, what was still to be said of it is dropped, and the new one is spoken.
+  - One cut off at the model's output limit stays, and the model is told to go on from where it stops,
+    in smaller steps, up to three times in a row. A tool call it was still writing never runs.
+  - One that says and does nothing is asked for once more; should it stay empty, the turn says so
+    instead of ending without a word.
 - **Each provider in its own way.**
   - Anthropic's API gets Messages: the prompt cache, Claude's thinking replayed unchanged, old tool
     results cleared once the context passes 100,000 tokens (at least 20,000 at a time, the latest eight
@@ -427,13 +451,34 @@ Anthropic's web search and fetch.
     reasoning goes back with its reply, so it keeps it between tool calls, and the session's id keeps the
     conversation on OpenAI's cache.
   - Every other provider gets Chat Completions, and a reply goes back to the model as it arrived, its
-    reasoning included (DeepSeek's and Moonshot's `reasoning_content`, which DeepSeek requires, and
-    OpenRouter's `reasoning_details`, which carry Gemini's thought signatures). OpenRouter is also asked
+    reasoning included (DeepSeek's and Moonshot's `reasoning_content`, and OpenRouter's
+    `reasoning_details`, which carry Gemini's thought signatures). OpenRouter is also asked
     to cache Claude (which it does not by itself), given the effort in its own field, and told the
     session's id, so the conversation stays with the provider that holds its cache.
+  - DeepSeek's own API (`api.deepseek.com`) is asked as its documentation says. The effort menu holds
+    the levels its model list names (*Low*, *High*, *Max*) and *None*, which turns thinking off. While it
+    thinks, every earlier reply goes back with its reasoning (an empty one where another model wrote the
+    reply), which DeepSeek requires once tools are in play; should it refuse what went back all the same,
+    the conversation goes on without thinking and says so, until it is summarised or you choose another
+    model. A reply of a model in its list may be 131,072 tokens long (DeepSeek's own default cuts a long
+    file off). Costs are counted at its listed prices, twice that in its peak hours,
+    and a turn its servers gave up on for lack of capacity is asked for again. Once the balance is used
+    up, the turn says so and where to add to it (see *Balance*).
+  - On DeepSeek the agent searches the web with `web_search`: DeepSeek's Search API, at the address and
+    with the key the conversation uses already. It answers a query with up to 20 pages (10 unless the
+    agent says), each with its title, address, date and a summary; the agent reads a page whole with
+    `fetch`. Like `fetch` it goes online, so it is asked about unless the agent's autonomy allows it. A
+    search that finds something costs what DeepSeek charges for one ($0.75 for a thousand), counted with
+    the reply that reads it; one that finds nothing or fails costs nothing, and one that was too busy is
+    asked twice more first. Subagents search too.
 - **Full context.** A context that fills up is summarised: what came before the prompt when a turn
-  begins, and mid-turn everything, the turn's own work included, after which the agent carries on. A
-  provider that names its window when it is exceeded is believed from then on.
+  begins, and mid-turn everything, the turn's own work included, after which the agent carries on. The
+  summary is asked for the way the turn's own requests are (the same tools, its replies as they arrived,
+  the same effort), so the provider reads the conversation from its cache and only the summary is paid
+  in full; a conversation that outgrew the context is summarised in plain words, without tools or
+  pictures. What a summary used is in the statistics. A provider that names its window when it is
+  exceeded is believed from then on. A prompt that alone is too much for the model ends the turn
+  saying so.
 - **A fixed system prompt.** An API agent's system prompt (its instructions, its folder, a worktree, its
   tools, the project's instruction files and its notes) is made at the session's first turn and kept with
   the session, so the cache stays valid, and so does Claude's kept reasoning, which Anthropic refuses

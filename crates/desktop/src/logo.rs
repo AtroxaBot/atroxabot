@@ -2,9 +2,9 @@
 //! `OpenRouter`, …), drawn from their outlines at whatever size is asked
 //! for, in one colour, through the glyph atlas: a logo costs what a letter
 //! costs. The outlines are SVG path data on a 24-unit square (from Simple
-//! Icons, CC0); the marks themselves are their owners' trademarks, shown
-//! only to say which platform a provider is. The app's own mark, three
-//! bodies in a line, is drawn the same way.
+//! Icons, CC0; `OpenRouter`'s from its own brand page); the marks themselves
+//! are their owners' trademarks, shown only to say which platform a provider
+//! is. The app's own mark, three bodies in a line, is drawn the same way.
 
 use ttf_parser::OutlineBuilder;
 
@@ -24,7 +24,7 @@ pub enum Logo {
     Anthropic,
     /// `OpenAI`'s knot (also Codex).
     OpenAi,
-    /// `OpenRouter`'s arrows.
+    /// `OpenRouter`'s glyph: an O that runs on into an R.
     OpenRouter,
     /// Meta's loop (also Muse).
     Meta,
@@ -34,6 +34,8 @@ pub enum Logo {
     Mistral,
     /// Ollama's llama.
     Ollama,
+    /// `DeepSeek`'s whale.
+    DeepSeek,
 }
 
 /// A platform's mark that one colour cannot say: its owner's own picture,
@@ -74,7 +76,7 @@ impl Picture {
 impl Logo {
     /// Every mark, for the tests.
     #[cfg(test)]
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::App,
         Self::Claude,
         Self::Anthropic,
@@ -84,6 +86,7 @@ impl Logo {
         Self::Gemini,
         Self::Mistral,
         Self::Ollama,
+        Self::DeepSeek,
     ];
 
     /// The mark of the platform called (or reached at an address holding)
@@ -103,6 +106,7 @@ impl Logo {
             ("gemini", Self::Gemini),
             ("mistral", Self::Mistral),
             ("ollama", Self::Ollama),
+            ("deepseek", Self::DeepSeek),
         ];
         marks.iter().find(|(platform, _)| name.contains(platform)).map(|(_, logo)| *logo)
     }
@@ -124,6 +128,7 @@ impl Logo {
             Self::Gemini => include_str!("../assets/logos/googlegemini.path"),
             Self::Mistral => include_str!("../assets/logos/mistralai.path"),
             Self::Ollama => include_str!("../assets/logos/ollama.path"),
+            Self::DeepSeek => include_str!("../assets/logos/deepseek.path"),
         }
     }
 

@@ -1,6 +1,7 @@
 //! The side panel, right of the session: what the session used and how full
 //! its context is, the agent's task list and the turn's subagents, where
-//! the account's plan limits stand, and its folder's git repository
+//! the account's plan limits stand (or what an API provider's account has
+//! left, where it tells: `balance.rs`), and its folder's git repository
 //! (the branch, the pull request it is on, what changed and the commits that
 //! wait to be pushed: committing and pushing are the agent's to do). A changed
 //! file opens as a diff, a modal, and so does what a commit changed.
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, Job, PullRequest, PullState, Report};
 use atroxabot_core::skills::Loaded;
 use atroxabot_core::stats::{Calls, Tally};
-use atroxabot_core::{ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState};
+use atroxabot_core::{Connection, ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState};
 use winit::window::CursorIcon;
 
 use super::change::Touched;
@@ -112,7 +113,7 @@ fn cache_tip(context: u64, over: bool) -> Tip {
 }
 
 /// Words that act, ending at `right`: brighter under the mouse. Returns whether they were clicked.
-fn link(p: &mut Painter, ui: &mut Ui, words: &str, (right, y): (f32, f32)) -> bool {
+pub(super) fn link(p: &mut Painter, ui: &mut Ui, words: &str, (right, y): (f32, f32)) -> bool {
     let t = p.theme;
     let text = p.layout(words, theme::TINY, None);
     let rect = Rect::new(right - text.width() - 6.0, y - 3.0, text.width() + 12.0, text.height() + 6.0);
@@ -126,14 +127,15 @@ fn link(p: &mut Painter, ui: &mut Ui, words: &str, (right, y): (f32, f32)) -> bo
     hovered && ui.clicked(rect)
 }
 
-/// A line of what the session used: its name, and what it comes to at the right. It is washed
+/// A line of what the session used: its name, and what it comes to at the right, in `ink`. It is washed
 /// under the mouse, as what opens into more is. Returns where it is, `height` tall, for its tooltip.
-fn usage_row(
+pub(super) fn usage_row(
     p: &mut Painter,
     ui: &mut Ui,
     (x, y, w): (f32, f32, f32),
     (name, value): (&str, &str),
     height: f32,
+    ink: Color,
 ) -> Rect {
     let t = p.theme;
     let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, height);
@@ -141,7 +143,7 @@ fn usage_row(
     p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
     p.label(name, theme::SMALL, x, y, mix(t.text_muted, t.text, hover));
     let value = p.layout(value, theme::SMALL, None);
-    p.text(&value, x + w - value.width(), y, t.text);
+    p.text(&value, x + w - value.width(), y, ink);
     row
 }
 
@@ -691,7 +693,7 @@ impl Shell {
         let window = if thread.session.window > 0 { thread.session.window } else { listed().unwrap_or(0) };
         let filled = if window > 0 { format!("{} of {}", compact(context), compact(window)) } else { compact(context) };
 
-        let row = usage_row(p, ui, (x, y, w), ("Context", &filled), if window > 0 { 38.0 } else { 24.0 });
+        let row = usage_row(p, ui, (x, y, w), ("Context", &filled), if window > 0 { 38.0 } else { 24.0 }, t.text);
         ui.tip(id("context"), row, || context_tip(&context_now(&thread.session.context, context), window));
         y += 24.0;
         if window > 0 {
@@ -715,11 +717,11 @@ impl Shell {
 
         let tokens = format!("{} in · {} out", compact(total.input), compact(total.output));
         for said in [("Tokens", tokens), ("From cache", format!("{:.0}%", total.cache_rate() * 100.0))] {
-            let row = usage_row(p, ui, (x, y, w), (said.0, &said.1), 24.0);
+            let row = usage_row(p, ui, (x, y, w), (said.0, &said.1), 24.0, t.text);
             ui.tip(id(said.0), row, || tokens_tip(&total));
             y += 24.0;
         }
-        let row = usage_row(p, ui, (x, y, w), ("Tool calls", &total.tools.to_string()), 24.0);
+        let row = usage_row(p, ui, (x, y, w), ("Tool calls", &total.tools.to_string()), 24.0, t.text);
         ui.tip(id("tool-calls"), row, || tools_tip(&thread.spread().calls));
         y += 24.0;
 
@@ -732,7 +734,7 @@ impl Shell {
             let fresh = (count - ui.drift(id(("skills-loaded", &thread.session.id)), count)).clamp(0.0, 1.0);
             let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, 24.0);
             p.rect(row, fade(t.active, fresh), theme::RADIUS_SM);
-            let row = usage_row(p, ui, (x, y, w), ("Skills", ""), 24.0);
+            let row = usage_row(p, ui, (x, y, w), ("Skills", ""), 24.0, t.text);
             match skills.first() {
                 None => {
                     let empty = p.layout("None loaded", theme::SMALL, None);
@@ -752,7 +754,7 @@ impl Shell {
             y += 24.0;
         }
         if total.cost > 0.0 {
-            let row = usage_row(p, ui, (x, y, w), ("Cost", &money(total.cost)), 24.0);
+            let row = usage_row(p, ui, (x, y, w), ("Cost", &money(total.cost)), 24.0, t.text);
             ui.tip(id("cost"), row, || cost_tip(&thread.spread().models, total.cost));
             y += 24.0;
         }
@@ -971,8 +973,14 @@ impl Shell {
     /// goes to (whatever account it ran on before). `None` when that is an
     /// API provider.
     pub(super) fn limits_account(&self) -> Option<String> {
-        let connection = self.agent_in_use().and_then(|agent| self.connection(&agent))?;
+        let connection = self.provider_in_use()?;
         connection.kind.is_account().then_some(connection.id)
+    }
+
+    /// The provider the top bar names: the one the open session's next
+    /// message goes to.
+    pub(super) fn provider_in_use(&self) -> Option<Connection> {
+        self.agent_in_use().and_then(|agent| self.connection(&agent))
     }
 
     /// Where the plan limits of the account the top bar names stand: a bar
@@ -983,37 +991,42 @@ impl Shell {
     /// (`plan.rs`); a line under them says when Claude Code's answer is no
     /// longer understood. Who is signed in to the account is not put on
     /// screen here. Returns where they end (`y` itself for an API provider).
+    /// `provider` is the one the top bar names ([`Shell::provider_in_use`]).
     fn draw_limits(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (x, mut y, w): (f32, f32, f32),
+        provider: Option<&Connection>,
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let Some(account) = self.limits_account() else { return y };
+        let Some(account) = provider.filter(|provider| provider.kind.is_account()).map(|provider| provider.id.as_str())
+        else {
+            return y;
+        };
         if ui.focused {
-            self.check_limits(&account, plan::RECHECK, false, actions);
+            self.check_limits(account, plan::RECHECK, false, actions);
         }
         p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
         y += 18.0;
         field_label(p, icon::ACTIVITY, "PLAN USAGE", x, y);
-        let checking = self.checking(&account);
-        if self.config.connection(&account).is_some_and(|connection| self.can_check(&connection))
+        let checking = self.checking(account);
+        if self.config.connection(account).is_some_and(|connection| self.can_check(&connection))
             && icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !checking)
         {
-            self.check_limits(&account, 0, true, actions);
+            self.check_limits(account, 0, true, actions);
         }
         y += 28.0;
-        let known = self.limits.get(&account).filter(|limits| !limits.windows.is_empty());
+        let known = self.limits.get(account).filter(|limits| !limits.windows.is_empty());
         if let Some(limits) = known {
             y = limit_bars(p, ui, limits, (x, y, w));
         }
         // Claude Code no longer answers as the app expects: said, with what it answered on the line's tooltip.
-        if let Some(why) = self.check_changed(&account) {
+        if let Some(why) = self.check_changed(account) {
             let line = p.layout(plan::CHANGED, theme::TINY, Some(w));
             p.text(&line, x, y, t.text_faint);
-            ui.tip(id(("limits-changed", &account)), Rect::new(x, y, w, line.height()), || Tip::text(why));
+            ui.tip(id(("limits-changed", account)), Rect::new(x, y, w, line.height()), || Tip::text(why));
             y += line.height() + 8.0;
         }
         if let Some(limits) = known {
@@ -1063,7 +1076,10 @@ impl Shell {
         y = self.draw_todos(p, ui, (x, y, w));
         y = self.draw_subagents(p, ui, (x, y, w), actions);
         y = self.draw_background(p, ui, (x, y, w), actions);
-        y = self.draw_limits(p, ui, (x, y, w), actions);
+        // Looked up once a frame: an account's plan limits, or what an API provider's account has left.
+        let provider = self.provider_in_use();
+        y = self.draw_limits(p, ui, (x, y, w), provider.as_ref(), actions);
+        y = self.draw_balance(p, ui, (x, y, w), provider.as_ref(), actions);
         p.rect(Rect::new(rect.x, y, rect.w, 1.0), t.border, 0.0);
         y += 18.0;
         field_label(p, icon::BRANCH, "GIT", x, y);

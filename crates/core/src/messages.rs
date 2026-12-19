@@ -190,6 +190,8 @@ fn body(request: &ResponseRequest<'_>, first_party: bool, clearing: bool) -> Val
                 }
                 continue;
             }
+            // Claude's own thinking goes back only in the blocks it signed.
+            InputItem::Thought(_) => continue,
         };
         let n = turns.len();
         // A reply's calls come each with its result; Claude wants them all in
@@ -475,6 +477,7 @@ mod tests {
             tools: &tools,
             web: false,
             cache_key: None,
+            max_output: None,
         };
         let body = body(&request, false, false);
         let messages = body["messages"].as_array().unwrap();
