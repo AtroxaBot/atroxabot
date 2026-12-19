@@ -533,6 +533,8 @@ pub struct App {
     pill_at: Option<Instant>,
     /// Esc is taken from the other programs: a dictation into one of them goes on.
     escape_taken: bool,
+    /// Whoever watches the keys was told that the user dictates.
+    dictating: bool,
     scheme: Scheme,
     /// Colours drawn this frame; differs from `scheme` during a cross-fade.
     palette: Palette,
@@ -674,6 +676,7 @@ impl App {
             pill: Floating::default(),
             pill_at: None,
             escape_taken: false,
+            dictating: false,
             proxy,
             clipboard: None,
             ui: Ui::default(),
@@ -771,6 +774,10 @@ impl App {
         let taken = self.shell.dictating_elsewhere();
         if std::mem::replace(&mut self.escape_taken, taken) != taken {
             self.voice.take_escape(taken);
+        }
+        let dictating = self.shell.dictating();
+        if std::mem::replace(&mut self.dictating, dictating) != dictating {
+            self.voice.dictating(dictating);
         }
         // One that is on its way is drawn at its own pace.
         if self.pill_at.is_none() {

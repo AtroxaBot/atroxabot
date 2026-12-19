@@ -92,6 +92,14 @@ pub enum Speak {
     Rest,
 }
 
+/// What this program is to a graphics driver, which does its work for a speech model once for every
+/// program that asks ([`Paces::ready`]): where it is, and its version, whose engine may be another.
+#[must_use]
+pub fn program() -> String {
+    let path = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
+    format!("{} {path}", env!("CARGO_PKG_VERSION"))
+}
+
 /// The model `speech` hears with, as the engine is told of it, if it is on this computer.
 #[must_use]
 pub fn model_of(speech: &Speech) -> Option<Model> {
@@ -256,6 +264,14 @@ impl Voice {
     pub fn take_escape(&self, on: bool) {
         if let Some(elsewhere) = &self.elsewhere {
             elsewhere.take_escape(on);
+        }
+    }
+
+    /// The user dictates, or no more: whoever watches the keys tells of another program that writes
+    /// meanwhile.
+    pub fn dictating(&self, on: bool) {
+        if let Some(elsewhere) = &self.elsewhere {
+            elsewhere.dictating(on);
         }
     }
 

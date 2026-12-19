@@ -298,6 +298,10 @@ pub enum Pressed {
     Choosing(Chord),
     /// While keys are being chosen: these were pressed; none for Esc.
     Chosen(Option<Chord>),
+    /// Nothing the user pressed: while they dictated, another program wrote where they type. It very
+    /// likely listens to the same keys, and both write what was said.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows says which keys a program pressed"))]
+    Written,
 }
 
 /// What to do with a key that went up or down.
@@ -316,6 +320,9 @@ pub struct Verdict {
 /// How long after a key last told it is still down it counts as let go of, unseen: a held key repeats more
 /// often than this.
 const FORGOTTEN: u32 = 1_300;
+/// How long after a dictation another program's writing still goes with it, in milliseconds: one that
+/// listened to the same keys is done about as soon as this app is.
+const AFTER: u32 = 2_000;
 
 /// Follows which keys are down and says when they are the user's.
 #[derive(Debug, Clone, Default)]
@@ -334,6 +341,12 @@ pub struct Watcher {
     taken: Vec<(KeyCode, u32)>,
     /// The user chooses keys: what is down of them.
     choosing: Option<Chosen>,
+    /// The user dictates, with keys or without: from when they begin until their words are there.
+    dictating: bool,
+    /// When their words were last there.
+    ended: Option<u32>,
+    /// Another program wrote during this dictation, which was told.
+    wrote: bool,
 }
 
 /// The keys being chosen.
@@ -353,6 +366,31 @@ impl Watcher {
     pub fn choose(&mut self, on: bool) {
         self.choosing = on.then(Chosen::default);
         self.active = false;
+    }
+
+    /// The user begins to dictate, or their words are there (or forgotten), at `now` (in milliseconds).
+    pub fn dictate(&mut self, on: bool, now: u32) {
+        if on {
+            (self.wrote, self.ended) = (false, None);
+        } else if self.dictating {
+            self.ended = Some(now);
+        }
+        self.dictating = on;
+    }
+
+    /// A program pressed `key` at `now` with `mods` down, or typed a character, which has no key. Says,
+    /// once for a dictation, that it wrote where the user types while they dictated or right after: keys
+    /// that paste (Ctrl+V, Shift+Insert, with Shift for a terminal) or a character. Of anything else a
+    /// program presses, and of all of it while nobody dictates, nothing is said.
+    pub fn written(&mut self, key: Option<KeyCode>, mods: Mods, now: u32) -> Option<Pressed> {
+        let writes = match key {
+            None => true,
+            Some(KeyCode::KeyV) => mods.ctrl && !mods.alt && !mods.meta,
+            Some(KeyCode::Insert) => mods.shift && !mods.ctrl && !mods.alt && !mods.meta,
+            Some(_) => false,
+        };
+        let meanwhile = self.dictating || self.ended.is_some_and(|ended| now.wrapping_sub(ended) < AFTER);
+        (writes && meanwhile && !std::mem::replace(&mut self.wrote, true)).then_some(Pressed::Written)
     }
 
     /// Whether keys are down that were taken, or are the user's.
@@ -627,6 +665,47 @@ mod tests {
         assert_eq!(press(&mut watcher, &[(KeyCode::Escape, true)]), (vec![Pressed::Escape], vec![true]));
         watcher.escape = false;
         assert!(watcher.key(KeyCode::Escape, false, NONE, 1_100).taken, "its way up too, though they stopped");
+    }
+
+    #[test]
+    fn a_program_that_writes_while_they_dictate_is_told_of_once() {
+        const SHIFT: Mods = Mods { ctrl: false, alt: false, shift: true, meta: false };
+        const CTRL_SHIFT: Mods = Mods { ctrl: true, alt: false, shift: true, meta: false };
+        const CTRL_ALT: Mods = Mods { ctrl: true, alt: true, shift: false, meta: false };
+        let mut watcher = Watcher { dictate: Chord::parse("Ctrl+Space"), ..Watcher::default() };
+        // Nobody dictates: whatever a program pastes or types is nobody's business.
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), CTRL, 1_000), None);
+        assert_eq!(watcher.written(None, NONE, 1_000), None);
+
+        // They dictate, and a program pastes: said once, however much it writes.
+        watcher.dictate(true, 2_000);
+        assert_eq!(watcher.written(Some(KeyCode::KeyC), CTRL, 2_100), None, "a copy writes nothing");
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), NONE, 2_100), None, "a letter it pressed is no paste");
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), CTRL_ALT, 2_100), None, "nor is AltGr with a letter");
+        assert_eq!(watcher.written(Some(KeyCode::Insert), NONE, 2_100), None);
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), CTRL, 2_200), Some(Pressed::Written));
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), CTRL, 2_300), None, "told already");
+        assert_eq!(watcher.written(None, NONE, 2_400), None);
+
+        // The next dictation is another: a terminal's paste, the old one, and typed characters count too.
+        for (key, mods) in [(Some(KeyCode::KeyV), CTRL_SHIFT), (Some(KeyCode::Insert), SHIFT), (None, NONE)] {
+            watcher.dictate(false, 3_000);
+            watcher.dictate(true, 3_500);
+            assert_eq!(watcher.written(key, mods, 3_600), Some(Pressed::Written), "{key:?}");
+        }
+
+        // Right after their words are there it still goes with them: the other was a little slower.
+        watcher.dictate(false, 5_000);
+        watcher.dictate(true, 6_000);
+        watcher.dictate(false, 9_000);
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), CTRL, 9_000 + AFTER - 1), Some(Pressed::Written));
+        watcher.dictate(true, 20_000);
+        watcher.dictate(false, 21_000);
+        watcher.dictate(false, 60_000);
+        assert_eq!(watcher.written(Some(KeyCode::KeyV), CTRL, 21_000 + AFTER), None, "later it is its own");
+
+        // None of it changes what the user's own keys do, or keeps a key from anybody.
+        assert_eq!(press(&mut watcher, &[(KeyCode::ControlLeft, true), (KeyCode::Space, true)]).0, [Pressed::Down]);
     }
 
     #[test]

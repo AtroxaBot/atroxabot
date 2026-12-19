@@ -132,7 +132,9 @@ Deliberate, for now.
   the bar) are written, and compiled, linted and unit-tested in CI, and have not been tried on a real desktop.
   On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
   until then the words are copied. A program that runs as administrator on Windows is not typed into (the
-  words are copied). There is no echo cancellation: what the speakers play is heard too.
+  words are copied). There is no echo cancellation: what the speakers play is heard too. Another
+  program that listens to the same keys writes what was said as well: the app only says so, and only on
+  Windows. After a graphics driver was updated, the first dictation may wait for it once.
 - **Releases** are not code-signed: Windows warns when the installer is first run (*More info*, *Run
   anyway*), and macOS when the app is first opened. Only Windows has an installer. The app's own update is
   tested on Windows up to the swap (the checks, the download, putting it in place); on macOS and Linux it

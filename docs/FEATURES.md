@@ -665,6 +665,11 @@ into any program.
   more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
   leave them out); with typing off, or where the program in front does not let the app type, they are
   copied and the bar says so. A soft click says when it starts listening (two taps), and one when it stops.
+  Should another program write while you dictate (one that listens to the same keys writes what you said
+  as well), the app says so once, on Windows: give one of the two other keys.
+- **Ready before you speak.** A graphics driver prepares a model once for every program, which takes it
+  a third of a minute. A copy of the app that never had your model ready (a first start, another folder,
+  a new version) loads it once as it starts, so that your first words do not wait for that.
 - **What is written.** "Uh" and words said twice are left out. Your own names and words (*What is
   written*, *Your own words*) are told to the models that take them, and what a model keeps hearing
   instead is replaced. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put

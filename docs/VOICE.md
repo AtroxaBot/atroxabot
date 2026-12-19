@@ -39,6 +39,23 @@ on it next: how it is put together, what was decided, and what is left.
   twice as long as silence on a graphics card (measured with Parakeet Unified on an RTX 4060: 56 ms
   against 100 ms for eight seconds; 588 against 640 on the processor), so a figure from speech stands.
   Nothing is run to fill the list: a model that never listened here is worked out from those that did.
+- **The first words do not wait for the graphics driver** (`Shell::get_ready`, `Paces::ready`). A
+  graphics driver does its work for a model once for every program that asks, by where that program is.
+  Measured with Parakeet Unified on an RTX 4060: a copy of the app the driver had not seen was ready
+  after 18 to 22 seconds, and after 1.3 from then on, also with a newer version put in its place. A
+  dictation that begins meanwhile loses nothing, but its words wait that long. So the pace file also
+  keeps which program (its version and where it is) last had each model ready, and one that never had
+  the user's model ready loads it once as it starts: only for a model they chose, once in a run, and
+  never under a call or a dictation. A new version counts as another program, since its engine may bring
+  other work for the driver; a driver that was updated is not known of, and costs the wait once.
+- **Two that listen are said** (`Pressed::Written`, `Shell::another_wrote`). Another dictation program
+  set to the same keys hears the same press, and both write what was said: whichever put its hook in
+  last hears the keys first, so it is chance which of them writes, or both. The app cannot settle that
+  and takes nothing away. On Windows, where the hook is told which keys a program pressed rather than a
+  keyboard, it says so once in a run, as a notice: when, from a dictation's beginning until two seconds
+  after its words are there, another program pastes (Ctrl+V, Shift+Insert) or types a character
+  (`Watcher::written`). Nothing else of what a program presses is looked at, and nothing while nobody
+  dictates. A character a program types never counts as one of the user's keys.
 - **The catalog is data.** A model is a row of `SPEECH_MODELS`; which three stand in front for a language
   comes from its numbers (`models_for`), never from a list by hand. Of two that get as many words wrong,
   the one whose text is tied to the sound (a transducer or CTC model, `SpeechModel::steady`) stands before
