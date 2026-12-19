@@ -15,9 +15,16 @@ use std::time::{Duration, Instant};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 
+use atroxabot_core::speech::{Before, Speech, placed};
+
 use super::chord::{Chord, Mods, Pressed, Watcher};
 use super::{Pasted, Picture, Screen};
 use crate::log;
+
+pub mod before;
+mod com;
+mod promise;
+pub mod quiet;
 
 type Handle = *mut c_void;
 type Procedure = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -85,11 +92,14 @@ const LOOK_AFTER: u32 = 5_000;
 const DEAF: u32 = 10_000;
 /// How long the user may still hold keys before the words are pasted with Ctrl+V.
 const LET_GO: Duration = Duration::from_secs(2);
-/// How long a program has to take what is on the clipboard before what was there is put back.
+/// How long a program has at least to take what is on the clipboard before what was there is put back:
+/// all there is where it cannot be told who read it ([`promise`]).
 const TAKES: Duration = Duration::from_millis(500);
 /// The same for a window onto another computer, whose clipboard follows later; and how long before Ctrl+V.
 const TAKES_REMOTE: Duration = Duration::from_secs(3);
 const BEFORE_REMOTE: Duration = Duration::from_millis(400);
+/// What the user is told when no program read the words.
+const NOT_TAKEN: &str = "Nothing took it there. Press Ctrl+V";
 /// What is on the clipboard is put back only up to this many bytes.
 const LARGEST: usize = 64 * 1024 * 1024;
 
@@ -258,7 +268,7 @@ unsafe extern "system" {
     fn EnumClipboardFormats(after: u32) -> u32;
     fn GetClipboardData(format: u32) -> Handle;
     fn SetClipboardData(format: u32, memory: Handle) -> Handle;
-    fn GetClipboardSequenceNumber() -> u32;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn RegisterClipboardFormatW(name: *const u16) -> u32;
 }
 
@@ -816,31 +826,73 @@ fn out_of_reach(window: Handle) -> bool {
     }
 }
 
-/// The clipboard while it is ours, with the window that owns what is put on it.
-struct Clipboard(Handle);
+/// The clipboard, with the window of this thread's that owns what is put on it and answers for what was
+/// promised to it ([`promise`]). It is ours to change while it is open.
+struct Clipboard {
+    window: Handle,
+    open: bool,
+}
 
 impl Clipboard {
     /// Opens it, waiting a moment for a program that has it open.
     fn open() -> Result<Self, String> {
-        let class = wide("STATIC");
-        let (no, message_only) = (null_mut(), (-3_isize) as Handle);
-        // SAFETY: a window of the system's own class that is never shown, for this thread only.
-        let window = unsafe { CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, message_only, no, no, no) };
+        let mut clipboard = Self { window: promise::window(), open: false };
+        if clipboard.reopen() { Ok(clipboard) } else { Err("Another program holds the clipboard.".to_owned()) }
+    }
+
+    /// Opens it again, waiting a moment for a program that has it open. Returns whether it is.
+    fn reopen(&mut self) -> bool {
         for _ in 0..40 {
             // SAFETY: the window is ours.
-            if unsafe { OpenClipboard(window) } != 0 {
-                return Ok(Self(window));
+            if self.open || unsafe { OpenClipboard(self.window) } != 0 {
+                self.open = true;
+                return true;
             }
-            thread::sleep(Duration::from_millis(10));
+            // Whoever has it open may be waiting for what this thread promised.
+            promise::pump(Duration::from_millis(10));
         }
-        // SAFETY: the window is ours.
-        unsafe { DestroyWindow(window) };
-        Err("Another program holds the clipboard.".to_owned())
+        false
+    }
+
+    /// Lets others have it, with what was put on it.
+    fn close(&mut self) {
+        if std::mem::replace(&mut self.open, false) {
+            // SAFETY: opened by `reopen`.
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    /// Whether what is on it is still what this put there: nothing was copied since.
+    fn ours(&self) -> bool {
+        promise::owns(self.window)
+    }
+
+    /// Promises `text` to it rather than putting it there: it is handed over when a program reads it,
+    /// which tells that one did ([`promise::taken`]). The keys will go to `programs`. Returns whether the
+    /// clipboard took the promise.
+    fn promise(&self, text: &str, programs: Vec<u32>) -> bool {
+        debug_assert!(self.open, "it is ours to change");
+        promise::make(Self::units(text), programs);
+        // SAFETY: the clipboard is open. Nothing is handed over yet, which is the promise; whether it was
+        // taken shows in what the clipboard says it has.
+        let promised = unsafe {
+            SetClipboardData(CF_UNICODETEXT, null_mut());
+            IsClipboardFormatAvailable(CF_UNICODETEXT) != 0
+        };
+        if !promised {
+            promise::forget();
+        }
+        promised
+    }
+
+    /// `text` as the clipboard takes it: lines end the way Windows ends them.
+    fn units(text: &str) -> Vec<u16> {
+        wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"))
     }
 
     /// Everything on it that can be put back as it is. `None` when that is too much.
     fn all(&self) -> Option<Vec<(u32, Vec<u8>)>> {
-        debug_assert!(!self.0.is_null(), "it has an owner");
+        debug_assert!(self.open, "it is ours to read");
         let (mut formats, mut total, mut format) = (Vec::new(), 0, 0);
         loop {
             // SAFETY: the clipboard is open.
@@ -872,7 +924,7 @@ impl Clipboard {
 
     /// Puts `data` on it as `format`.
     fn put(&self, format: u32, data: &[u8]) -> bool {
-        debug_assert!(!self.0.is_null(), "it has an owner");
+        debug_assert!(self.open, "it is ours to change");
         // SAFETY: the memory is made here at its size and belongs to the clipboard once it took it.
         unsafe {
             let memory = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1));
@@ -913,18 +965,18 @@ impl Clipboard {
 
     /// Puts `text` on it.
     fn write(&self, text: &str) -> bool {
-        let text = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-        self.put(CF_UNICODETEXT, &text.into_iter().flat_map(u16::to_le_bytes).collect::<Vec<u8>>())
+        debug_assert!(self.open, "it is ours to change");
+        promise::hand_over(&Self::units(text))
     }
 }
 
 impl Drop for Clipboard {
     fn drop(&mut self) {
-        // SAFETY: opened by `open`, with a window of this thread's.
-        unsafe {
-            CloseClipboard();
-            DestroyWindow(self.0);
-        }
+        self.close();
+        // SAFETY: a window of this thread's. Should it go with a promise nobody asked for, it is asked
+        // now, and keeps it.
+        unsafe { DestroyWindow(self.window) };
+        promise::forget();
     }
 }
 
@@ -935,9 +987,16 @@ fn copy(text: &str, why: &str) -> Result<Pasted, String> {
     if clipboard.write(text) { Ok(Pasted::Copied(why.to_owned())) } else { Err("It could not be copied.".to_owned()) }
 }
 
-/// Puts `text` where the user types; or, with no `paste` or nowhere to type, on the clipboard. Blocks for
-/// about as long as the program in front takes: not for the thread that draws.
-pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
+/// Puts `said` where the user types; or, with no `paste` or nowhere to type, on the clipboard. Where it is
+/// typed it is fitted to what stands before it, if the program says what does ([`super::before`],
+/// [`placed`]); where the program does not, and on the clipboard, it is as `how` the user speaks says.
+/// What was on the clipboard is back once the program has read the words; when none did, they stay there
+/// and the user is told ([`promise`]). Blocks for about as long as the program in front takes: not for the
+/// thread that draws.
+pub fn paste(said: &str, paste: bool, how: &Speech) -> Result<Pasted, String> {
+    // On the clipboard nothing stands before it.
+    let copied = placed(said, &Before::Unseen, how);
+    let text = copied.as_str();
     if !paste {
         return copy(text, "");
     }
@@ -954,18 +1013,20 @@ pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
         return copy(text, "Keys were held down. Press Ctrl+V");
     }
     let remote = class == "TscShellContainerClass";
-    let clipboard = Clipboard::open()?;
+    // Asked now, with the keys let go of: this is where the words will stand.
+    let typed = placed(said, &super::before(), how);
+    let mut clipboard = Clipboard::open()?;
     let before = clipboard.all();
     clipboard.clear(true);
-    if !clipboard.write(text) {
+    // Promised, the words are asked for as a program reads them. Where Windows takes no promise they are
+    // put there, and waited for as long as it always was.
+    let promised = clipboard.promise(&typed, promise::programs_of(window));
+    if !promised && !clipboard.write(&typed) {
         return Err("It could not be put on the clipboard.".to_owned());
     }
-    drop(clipboard);
-    // SAFETY: a plain call.
-    let sequence = || unsafe { GetClipboardSequenceNumber() };
-    let ours = sequence();
+    clipboard.close();
     if remote {
-        thread::sleep(BEFORE_REMOTE);
+        promise::pump(BEFORE_REMOTE);
     }
     // Terminals of another world, where Ctrl+V is a character.
     let keys = if matches!(class.as_str(), "mintty" | "PuTTY") {
@@ -973,15 +1034,28 @@ pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
     } else {
         [(VK_CONTROL, true), (VK_V, true), (VK_V, false), (VK_CONTROL, false)]
     };
+    promise::pressed();
     if !press(&keys) {
+        drop(clipboard);
         return copy(text, "It could not be typed there. Press Ctrl+V");
     }
-    thread::sleep(if remote { TAKES_REMOTE } else { TAKES });
+    let usual = if remote { TAKES_REMOTE } else { TAKES };
+    let taken = if promised {
+        promise::taken(usual)
+    } else {
+        promise::pump(usual);
+        promise::Taken::Unknown
+    };
     // If something was copied since, that is what belongs there now.
-    if let Some(before) = before.filter(|_| sequence() == ours)
-        && let Ok(clipboard) = Clipboard::open()
-        && sequence() == ours
-    {
+    if !clipboard.ours() || !clipboard.reopen() || !clipboard.ours() {
+        return Ok(Pasted::There);
+    }
+    if taken == promise::Taken::Never {
+        // Nobody read them: nothing was pasted. They stay, as they were heard, for the user to paste.
+        clipboard.clear(false);
+        return if clipboard.write(text) { Ok(Pasted::Copied(NOT_TAKEN.to_owned())) } else { Ok(Pasted::There) };
+    }
+    if let Some(before) = before {
         clipboard.clear(!before.is_empty());
         for (format, data) in before {
             clipboard.put(format, &data);

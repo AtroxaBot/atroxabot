@@ -6,12 +6,21 @@
 //! beyond whether it is those keys. Of what a program presses, only this is told, once for a dictation:
 //! that it pasted or typed while the user dictated ([`Pressed::Written`]), since then it listens to the
 //! same keys and both write what was said. Windows says which keys a program pressed; the others do not.
+//!
+//! Of what a program holds, a few characters are looked at: those before the cursor at the moment words
+//! are put there ([`before`]), to know whether a space belongs between them and whether a sentence goes on
+//! there. They are asked of the program the way a screen reader asks, on Windows and macOS, never of a
+//! field that is typed blind or of a terminal, and they are not kept.
+//!
+//! And of what the other programs play, the app lowers or pauses it while the user speaks, where the user
+//! wants that and the system lets it ([`Quieter`]), and puts it back whatever happens.
 
 mod chord;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod quiet;
 #[cfg(windows)]
 mod windows;
 
@@ -22,12 +31,77 @@ use macos as platform;
 #[cfg(windows)]
 use windows as platform;
 
+#[cfg(not(target_os = "linux"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "linux"))]
+use std::sync::mpsc;
+#[cfg(not(target_os = "linux"))]
+use std::thread;
+#[cfg(not(target_os = "linux"))]
+use std::time::Duration;
+
+#[cfg(not(target_os = "linux"))]
+use atroxabot_core::speech::Before;
 pub use chord::{Chord, Pressed};
 #[cfg(target_os = "linux")]
 pub use platform::ask;
 pub use platform::{paste, screen};
+pub use quiet::{QUIETS, Quieter};
 
 use crate::log;
+
+/// Whether a program is asked here what stands before its cursor ([`before`]).
+pub const ASKS: bool = cfg!(not(target_os = "linux"));
+
+/// How long a program is given to say what stands before its cursor. Most answer in a few hundredths of
+/// a second; one that hangs would hold its answer back for as long as it likes.
+#[cfg(not(target_os = "linux"))]
+const PATIENCE: Duration = Duration::from_millis(300);
+
+/// What stands before the cursor of the program in front, or before what is marked there, as the program
+/// itself says. [`Before::Unseen`] when it does not, or not within [`PATIENCE`]: for that long this blocks
+/// at most.
+#[cfg(not(target_os = "linux"))]
+pub fn before() -> Before {
+    // One program is asked at a time: an answer that never came is not asked for again meanwhile.
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    /// Says that nobody is asking any more, also should the asking end badly.
+    struct Asked;
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            ASKING.store(false, Ordering::Release);
+        }
+    }
+    // A terminal is known by its window, and has to be known whatever else happens: a line break put into
+    // one runs what stands there.
+    #[cfg(windows)]
+    if let Some(known) = platform::before::known() {
+        return known;
+    }
+    if ASKING.swap(true, Ordering::AcqRel) {
+        return Before::Unseen;
+    }
+    let asked = Asked;
+    let (tell, told) = mpsc::channel();
+    let asks = thread::Builder::new().name("before the cursor".to_owned()).spawn(move || {
+        let asked = asked;
+        let before = platform::before::stands();
+        drop(asked);
+        let _ = tell.send(before);
+    });
+    if asks.is_err() {
+        return Before::Unseen;
+    }
+    told.recv_timeout(PATIENCE).unwrap_or_default()
+}
+
+/// The user began to dictate into the program in front. It is asked once now what stands before its
+/// cursor, and the answer dropped: a browser only gets ready to tell of a page when somebody asks, and has
+/// by the time the words are there.
+pub fn expect_words() {
+    #[cfg(not(target_os = "linux"))]
+    let _ = thread::Builder::new().name("before the cursor".to_owned()).spawn(before);
+}
 
 /// What became of a text that was to go where the user types.
 #[derive(Debug, Clone, PartialEq, Eq)]

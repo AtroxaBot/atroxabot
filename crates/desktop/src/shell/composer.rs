@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use arboard::Clipboard;
 use atroxabot_core::attach::media_type;
 use atroxabot_core::skills::short_name;
+use atroxabot_core::speech::{Speech, after, fitted};
 use atroxabot_core::{Agent, Ask, Connection, ConnectionKind, Verdict};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -120,8 +121,9 @@ impl Composer {
     }
 
     /// Puts what the user said into the message written for `owner`, at its caret, set apart from the words
-    /// around it. Nothing that is marked there is written over: only typing does that.
-    pub fn dictated(&mut self, owner: &str, text: &str) {
+    /// around it and without its capital where a sentence goes on there (`how` the user speaks says which
+    /// capitals are a word's own). Nothing that is marked there is written over: only typing does that.
+    pub fn dictated(&mut self, owner: &str, text: &str, how: &Speech) {
         if text.is_empty() {
             return;
         }
@@ -131,7 +133,8 @@ impl Composer {
         let at = editor.cursor();
         editor.set_cursor(at, false);
         let (before, behind) = editor.text().split_at(at);
-        let lead = atroxabot_core::speech::after(before, text);
+        let text = fitted(text, before, how);
+        let lead = after(before, &text);
         let trail = if behind.chars().next().is_some_and(char::is_alphanumeric) { " " } else { "" };
         editor.insert(&format!("{lead}{text}{trail}"));
     }
@@ -1150,6 +1153,22 @@ mod tests {
 
     use super::super::tests::{paint, signed_in};
     use super::*;
+
+    #[test]
+    fn what_is_dictated_goes_on_with_the_sentence_that_stands_there() {
+        let (mut composer, how) = (Composer::default(), Speech::default());
+        composer.dictated("", "We went home", &how);
+        composer.dictated("", "And then we slept.", &how);
+        assert_eq!(composer.editor.text(), "We went home and then we slept.");
+        composer.dictated("", "It was late.\n", &how);
+        composer.dictated("", "I think.", &how);
+        assert_eq!(composer.editor.text(), "We went home and then we slept. It was late.\nI think.");
+        // Before words that stand there already, it is set apart from them too.
+        composer.editor.set_cursor("We went".len(), false);
+        composer.dictated("", "All", &how);
+        assert_eq!(composer.before_the_caret(), "We went all");
+        assert!(composer.editor.text().starts_with("We went all home and"));
+    }
 
     #[test]
     fn a_skill_is_found_and_sent_by_its_own_name() {

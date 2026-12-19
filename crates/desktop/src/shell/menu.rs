@@ -4,7 +4,7 @@
 //! time, over everything else.
 
 use arboard::Clipboard;
-use atroxabot_core::speech::tidy;
+use atroxabot_core::speech::{Quiet, tidy};
 use atroxabot_core::{Autonomy, Connection, ConnectionKind, KnownModel};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -65,6 +65,8 @@ pub(super) enum Menu {
     SpeechKeep,
     /// How long what was dictated is kept, in the settings.
     SpeechHistory,
+    /// What becomes of other programs' sound while the user speaks, in the settings.
+    SpeechQuiet,
 }
 
 impl Menu {
@@ -97,6 +99,15 @@ pub(super) struct MenuState {
     /// Where the mouse last was on the `More models` row: on the way from
     /// there to its choices, the choices stay open.
     flyout_from: Option<(f32, f32)>,
+    /// Where those choices were drawn last frame, while they show.
+    flyout: Option<Rect>,
+}
+
+impl MenuState {
+    /// Whether `at` is on the list, or on the choices beside it, as they were drawn last.
+    fn holds(&self, at: (f32, f32)) -> bool {
+        self.rect.contains(at) || self.flyout.is_some_and(|choices| choices.contains(at))
+    }
 }
 
 /// One choice.
@@ -229,7 +240,22 @@ impl Shell {
             flyout_open: false,
             flyout_scroll: Scroll::default(),
             flyout_from: None,
+            flyout: None,
         });
+    }
+
+    /// Puts the open list away when what it hangs from is about to move: a list stays where its button was
+    /// as it opened, and would be left behind. That is a wheel turned beside the list, which scrolls what
+    /// is under the mouse there (on the list it is the list's own), and a window of another size, which
+    /// lays everything out anew. Called before anything of the frame is drawn.
+    pub(super) fn menu_goes_with_its_button(&mut self, ui: &Ui, view: Rect) {
+        let size = (view.w, view.h);
+        let before = self.laid_out.replace(size);
+        let resized = before.is_some_and(|was| (was.0 - size.0).abs() > 0.5 || (was.1 - size.1).abs() > 0.5);
+        let turned = ui.scroll != 0.0 || ui.scroll_x != 0.0;
+        if resized || (turned && self.menu.as_ref().is_some_and(|open| !open.holds(ui.mouse))) {
+            self.menu = None;
+        }
     }
 
     /// Opens `menu` at `anchor`, or closes it if it is the one open.
@@ -948,6 +974,16 @@ impl Shell {
                 };
                 super::voice::REMEMBERED.iter().map(choice).collect()
             }
+            Menu::SpeechQuiet => {
+                let current = self.config.speech.quiet;
+                let choice = |(at, quiet): (usize, &Quiet)| Item {
+                    value: at.to_string(),
+                    label: quiet.label().to_owned(),
+                    selected: *quiet == current,
+                    ..Item::default()
+                };
+                Quiet::ALL.iter().enumerate().map(choice).collect()
+            }
         }
     }
 
@@ -1088,6 +1124,13 @@ impl Shell {
                     actions.push(Action::SaveConfig);
                 }
             }
+            Menu::SpeechQuiet => {
+                let chosen = value.parse::<usize>().ok().and_then(|at| Quiet::ALL.get(at));
+                if let Some(quiet) = chosen.filter(|quiet| **quiet != self.config.speech.quiet) {
+                    self.config.speech.quiet = *quiet;
+                    actions.push(Action::SaveConfig);
+                }
+            }
         }
     }
 
@@ -1194,6 +1237,7 @@ impl Shell {
                 | Menu::TidyModel
                 | Menu::SpeechKeep
                 | Menu::SpeechHistory
+                | Menu::SpeechQuiet
         );
         let start = if at_the_right { anchor.right() - width } else { anchor.x };
         let x = start.min(view.right() - width - 12.0).max(view.x + 12.0);
@@ -1339,6 +1383,7 @@ impl Shell {
         if let Some(state) = &mut self.menu {
             (state.rect, state.scroll) = (rect, scroll);
             (state.flyout_open, state.flyout_scroll, state.flyout_from) = (flyout_open, flyout_scroll, flyout_from);
+            state.flyout = flyout_rect;
         }
         if let Some(level) = effort {
             // An effort is most often the only thing changed: picking one puts the list away.

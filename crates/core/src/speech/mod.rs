@@ -8,6 +8,7 @@
 mod catalog;
 mod history;
 mod pace;
+mod quiet;
 pub mod store;
 mod text;
 pub mod tidy;
@@ -19,22 +20,44 @@ use serde::{Deserialize, Serialize};
 pub use catalog::{DETECTOR, SPEECH_MODELS, SpeechModel, language_name, languages, models_for};
 pub use history::{Said, SaidBefore};
 pub use pace::{Pace, Paces, Wait};
-pub use text::{after, finish};
+pub use quiet::{Lowered, Quiet};
+pub use text::{Before, after, break_words, finish, fitted, framed, placed};
 
 use crate::{Config, Result};
 
 /// The folder the models are kept in unless the user chose another, in `~/.atroxabot/`.
 const FOLDER: &str = "speech";
 
-/// A name or word of the user's own, and what it is heard as instead.
+/// A name, word or sign of the user's own, and what it is heard as instead.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OwnWord {
-    /// How it is written.
+    /// How it is written. Empty: what is heard is left out.
     pub word: String,
     /// What else is written for it, which is replaced by it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<String>,
+}
+
+impl OwnWord {
+    /// Whether it is a name or word, which a model can be told to expect and which is heard as itself. A
+    /// sign ("@") is neither: it is only written for what [`Self::heard`] says.
+    #[must_use]
+    pub fn is_word(&self) -> bool {
+        self.word.chars().any(char::is_alphanumeric)
+    }
+
+    /// Whether there is nothing to write for it: what is heard is left out.
+    #[must_use]
+    pub fn leaves_out(&self) -> bool {
+        self.word.trim().is_empty()
+    }
+
+    /// Whether it does anything: a word does by itself, anything else for what is heard.
+    #[must_use]
+    pub fn does(&self) -> bool {
+        self.is_word() || self.heard.iter().any(|heard| heard.chars().any(char::is_alphanumeric))
+    }
 }
 
 /// How the user speaks to the app, and through it to other programs.
@@ -60,14 +83,20 @@ pub struct Speech {
     pub again: String,
     /// Put what was said where the user types; otherwise it is only copied.
     pub paste: bool,
-    /// A space after what is put there, for the next words to follow on.
+    /// A space after what is put there, for the next words to follow on: where nothing was seen before the
+    /// cursor ([`Before::Unseen`], [`Before::Prompt`]). Where the program there says what stands before it,
+    /// the space goes before the words, if one is missing.
     pub space: bool,
     /// Sounds when it starts and stops listening.
     pub sounds: bool,
+    /// What becomes of the sound other programs play while the user speaks.
+    pub quiet: Quiet,
     /// Show what is heard at the bottom of the screen rather than at its top.
     pub below: bool,
     /// Leave out "uh" and words said twice.
     pub fillers: bool,
+    /// Write a line break where "new line" is said, and an empty line where "new paragraph" is.
+    pub breaks: bool,
     /// Names and words to expect.
     pub words: Vec<OwnWord>,
     /// The provider that tidies what was said, by its connection's id. Empty: none, the words never leave
@@ -95,8 +124,10 @@ impl Default for Speech {
             paste: true,
             space: false,
             sounds: true,
+            quiet: Quiet::default(),
             below: false,
             fillers: true,
+            breaks: false,
             words: Vec::new(),
             tidy: String::new(),
             tidy_model: String::new(),
@@ -128,16 +159,31 @@ impl Speech {
         Some((model, store::installed(&self.models_folder().ok()?, model)?))
     }
 
-    /// The names and words to expect, as a model is told them.
+    /// The names and words to expect, as a model is told them: never a sign, nor what is left out.
     #[must_use]
     pub fn expected(&self) -> Vec<String> {
-        self.words.iter().map(|own| own.word.trim().to_owned()).filter(|word| !word.is_empty()).collect()
+        self.words.iter().filter(|own| own.is_word()).map(|own| own.word.trim().to_owned()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_told_the_words_and_not_the_signs_or_what_is_left_out() {
+        let own = |word: &str, heard: &[&str]| OwnWord {
+            word: word.into(),
+            heard: heard.iter().map(|heard| (*heard).to_owned()).collect(),
+        };
+        let words = vec![own(" AtroxaBot ", &[]), own("@", &["at sign"]), own("", &["you know"]), own("C++", &[])];
+        let speech = Speech { words, ..Speech::default() };
+        assert_eq!(speech.expected(), ["AtroxaBot", "C++"]);
+        let kinds: Vec<_> = speech.words.iter().map(|own| (own.is_word(), own.leaves_out(), own.does())).collect();
+        assert_eq!(kinds, [(true, false, true), (false, false, true), (false, true, true), (true, false, true)]);
+        // A sign nothing stands for, and nothing left out for nothing, do nothing.
+        assert!(!own("@", &[]).does() && !own("", &[" , "]).does());
+    }
 
     #[test]
     fn there_are_keys_to_dictate_with_until_the_user_chooses_none() {

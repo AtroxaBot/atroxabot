@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use arboard::SetExtLinux;
 use atroxabot_core::Config;
+use atroxabot_core::speech::{Before, Speech, placed};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use x11rb::connection::{Connection, RequestConnection};
@@ -1018,9 +1019,20 @@ fn copy(text: &str) -> Result<(), String> {
     clipboard(|clipboard| clipboard.set_text(text)).map_err(|e| format!("It could not be copied: {e}"))
 }
 
+/// Whether the program in front is a terminal, where X says which one is.
+fn at_a_prompt() -> bool {
+    let Ok((conn, number)) = x11rb::connect(None) else { return false };
+    conn.setup().roots.get(number).is_some_and(|screen| in_terminal(&conn, screen.root))
+}
+
 /// Puts `text` where the user types; or, with no `paste` or no way to type there, on the clipboard. Blocks
 /// for about as long as the program in front takes: not for the thread that draws.
-pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
+pub fn paste(text: &str, paste: bool, how: &Speech) -> Result<Pasted, String> {
+    // No program is asked what stands before its cursor here: it is as the user speaks. Only a terminal is
+    // known, where X says what is in front: a line break put into one runs what stands there.
+    let before = if paste && !wayland() && at_a_prompt() { Before::Prompt } else { Before::Unseen };
+    let text = placed(text, &before, how);
+    let text = text.as_str();
     if !paste {
         return copy(text).map(|()| Pasted::Copied(String::new()));
     }

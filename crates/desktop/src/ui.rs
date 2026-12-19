@@ -395,6 +395,10 @@ pub mod icon {
     pub const SPACE: char = '\u{e3dd}';
     /// An eraser: what is left out.
     pub const ERASER: char = '\u{e28f}';
+    /// An arrow down and back to the left: a new line.
+    pub const NEW_LINE: char = '\u{e0a1}';
+    /// A speaker with one wave: sound that is lowered.
+    pub const VOLUME_LOW: char = '\u{e1aa}';
     /// A stopwatch: for how long.
     pub const TIMER: char = '\u{e1e0}';
     /// A chip: the processor.
@@ -699,6 +703,8 @@ mod tests {
             icon::QUESTION,
             icon::GAUGE,
             icon::VOLUME,
+            icon::NEW_LINE,
+            icon::VOLUME_LOW,
             icon::HOURGLASS,
             icon::APP_WINDOW,
             icon::COFFEE,

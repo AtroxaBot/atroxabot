@@ -133,10 +133,14 @@ cargo fmt --all --check
   lands in the message box or where the user types, and nothing sends it. Of what the user presses in other
   programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and of what another
   program presses only whether it wrote while the user dictated, which is said once and never taken away
-  (`Pressed::Written`); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
+  (`Pressed::Written`); of what another program holds only the few characters before the cursor are asked,
+  as words are put there, to know whether a space is missing and whether a sentence goes on (`elsewhere::before`: never of a field typed
+  blind or a terminal, and they are not kept), and a line break that was said is never put into a terminal, where it would run what stands there (`Before::Prompt`); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
   microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
   can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
-  dropped without a word. The bar over other programs is drawn by the
+  dropped without a word. What other programs play is lowered or paused only while the microphone listens to
+  a dictation, and is as it was whatever ends it (`elsewhere/quiet.rs`: what is lowered is written down first,
+  `speech::Lowered`, and a volume somebody else moved is theirs). The bar over other programs is drawn by the
   app's own painter (`pill.rs`, `Renderer::draw_aside`), never by a second renderer.
 - **Updates only when asked** (`core/src/update.rs`, whose module comment is the rule book). The app never
   looks for a release by itself: not at start, not on a timer, not in the background. Looking, downloading
@@ -256,7 +260,9 @@ which platform a provider is. Never use one as the app's own branding.
   Adding something is a button, then a choice of what, then only the fields that choice needs.
 - Whatever scrolls uses `widgets::Scroll`: the wheel moves a target that never leaves the content, and the
   view eases after it. Call its `update` before drawing what scrolls and its `bar` after: the bar thickens
-  under the mouse and drags, and while it is held (`Ui::held`) nothing else is hovered or clicked.
+  under the mouse and drags, and while it is held (`Ui::held`) nothing else is hovered or clicked. An open
+  list stays where its button was as it opened, so what would move that button puts the list away first
+  (`Shell::menu_goes_with_its_button`: the wheel turned beside it, a window of another size).
 - Colours and sizes live in `theme.rs`, from the active `Palette` (`p.theme`), never hard-coded, so every
   theme (Black default, White, Amber) keeps working.
 - Icons come from the Lucide font (`ui::icon`): add a glyph by its codepoint from `lucide-static`'s

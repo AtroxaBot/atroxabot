@@ -22,7 +22,7 @@ use atroxabot_voice::{Cue, Dictation, DictationEvent, Setup};
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::WorkerEvent;
-use crate::elsewhere::{Elsewhere, Pasted, Picture, Pressed};
+use crate::elsewhere::{Elsewhere, Pasted, Picture, Pressed, Quieter};
 use crate::log;
 
 /// How often a download says how far it is.
@@ -58,7 +58,12 @@ pub enum Speak {
         text: String,
         /// Type it there, rather than only copying it.
         paste: bool,
+        /// A space after it, where the program does not say what stands before its cursor: the user's
+        /// choice, or none for what is pasted once more.
+        space: bool,
     },
+    /// The user began to dictate into another program, which will be asked what stands before its cursor.
+    Expect,
     /// Keep a dictation to be found again, for this many days.
     Keep(String, u32),
     /// Forget every dictation that was kept.
@@ -180,13 +185,23 @@ pub struct Voice {
     /// The downloads, by the model's id, with what stops each.
     fetching: HashMap<&'static str, Arc<AtomicBool>>,
     elsewhere: Option<Elsewhere>,
+    /// What lowers the other programs' sound while the user speaks.
+    quieter: Quieter,
 }
 
 impl Voice {
     /// Nothing, yet.
     #[must_use]
     pub fn new(proxy: EventLoopProxy<WorkerEvent>) -> Self {
-        Self { proxy, dictation: None, made_for: None, tidier: None, fetching: HashMap::new(), elsewhere: None }
+        Self {
+            proxy,
+            dictation: None,
+            made_for: None,
+            tidier: None,
+            fetching: HashMap::new(),
+            elsewhere: None,
+            quieter: Quieter::default(),
+        }
     }
 
     /// Something to say what happened with, from any thread.
@@ -214,6 +229,10 @@ impl Voice {
         let speech = &config.speech;
         let model = model_of(speech);
         let on = model.is_some();
+        if on {
+            // What an app that ended badly left lowered comes back with the first that can speak again.
+            self.quieter.mend();
+        }
         if on && self.dictation.is_none() {
             let tell = self.teller();
             let made = std::env::current_exe().map_err(|e| e.to_string()).and_then(|program| {
@@ -264,6 +283,15 @@ impl Voice {
     pub fn take_escape(&self, on: bool) {
         if let Some(elsewhere) = &self.elsewhere {
             elsewhere.take_escape(on);
+        }
+    }
+
+    /// The user speaks, or no more: while they do, what other programs play is lowered, or with `pause`
+    /// paused where it can be.
+    pub fn quiet(&mut self, speaking: Option<bool>) {
+        match speaking {
+            Some(pause) => self.quieter.begin(pause),
+            None => self.quieter.end(),
         }
     }
 
@@ -325,8 +353,10 @@ impl Voice {
                     tell(SpeechEvent::Tidied { take, result: Err("Nobody is there to tidy it.".to_owned()) });
                 }
             }
-            Speak::Paste { text, paste } => {
-                Self::spawn(move || tell(SpeechEvent::Pasted(crate::elsewhere::paste(&text, paste))));
+            Speak::Expect => crate::elsewhere::expect_words(),
+            Speak::Paste { text, paste, space } => {
+                let how = Speech { space, ..config.speech.clone() };
+                Self::spawn(move || tell(SpeechEvent::Pasted(crate::elsewhere::paste(&text, paste, &how))));
             }
             Speak::Keep(text, days) => Self::spawn(move || {
                 let mut said = SaidBefore::load();

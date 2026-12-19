@@ -6,6 +6,8 @@
 
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
+use std::borrow::Cow;
+
 use atroxabot_core::speech::{self, OwnWord, SpeechModel, Wait, language_name, models_for, tidy};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
@@ -17,7 +19,7 @@ use super::speech::Engine;
 use super::widgets::{dropdown, row, toggle, veiled};
 use super::{Shell, ago};
 use crate::app::Action;
-use crate::elsewhere::Chord;
+use crate::elsewhere::{Chord, QUIETS};
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::speech::Speak;
 use crate::theme;
@@ -332,7 +334,12 @@ impl Settings {
         }
         y += 66.0;
         if settings.paste {
-            let spaced = "So that what you say next follows on.";
+            // A space before the words needs no asking for where the program says what stands there.
+            let spaced = if crate::elsewhere::ASKS {
+                "Only where a program does not say what stands before the cursor."
+            } else {
+                "So that what you say next follows on."
+            };
             if switch(p, ui, y, (icon::SPACE, "Add a space after it", spaced), settings.space) {
                 settings.space = !settings.space;
             }
@@ -343,6 +350,16 @@ impl Settings {
             settings.sounds = !settings.sounds;
         }
         y += 66.0;
+        if QUIETS {
+            let rect = Rect::new(x, y, w, 58.0);
+            let others = "Music and videos while you speak. They come back after.";
+            row(p, rect, (icon::VOLUME_LOW, None), "Other sound", others, 256.0);
+            let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
+            if dropdown(p, ui, anchor, None, settings.quiet.label(), shell.menu_open(Menu::SpeechQuiet)) {
+                shell.toggle_menu(Menu::SpeechQuiet, anchor);
+            }
+            y += 66.0;
+        }
         let shown = "What you say shows in a small bar over the program you are in. Off, at the top.";
         if switch(p, ui, y, (icon::MONITOR, "Show it at the bottom of the screen", shown), settings.below) {
             settings.below = !settings.below;
@@ -354,6 +371,17 @@ impl Settings {
         let fillers = "No \u{201c}uh\u{201d} and \u{201c}um\u{201d}, and no word said twice by accident.";
         if switch(p, ui, y, (icon::ERASER, "Leave out slips", fillers), settings.fillers) {
             settings.fillers = !settings.fillers;
+        }
+        y += 66.0;
+        // In the words of the language that is spoken; the English ones are understood beside them.
+        let (line, paragraph) = speech::break_words(&settings.language);
+        let breaks = if (line, paragraph) == speech::break_words("en") {
+            format!("Say \u{201c}{line}\u{201d}, or \u{201c}{paragraph}\u{201d} for an empty line between.")
+        } else {
+            format!("Say \u{201c}{line}\u{201d} or \u{201c}{paragraph}\u{201d}. The English words work too.")
+        };
+        if switch(p, ui, y, (icon::NEW_LINE, "Break the line when I say so", &breaks), settings.breaks) {
+            settings.breaks = !settings.breaks;
         }
         y += 66.0;
         let rect = Rect::new(x, y, w, 58.0);
@@ -515,8 +543,8 @@ impl Settings {
         end
     }
 
-    /// The names and words of the user's own: what the model is told to expect, and what is written in the
-    /// place of what it hears instead. Returns where what follows starts.
+    /// The names, words and signs of the user's own: what the model is told to expect, what is written in
+    /// the place of what it hears instead, and what is left out. Returns where what follows starts.
     fn own_words(
         &mut self,
         p: &mut Painter,
@@ -533,12 +561,18 @@ impl Settings {
         let mut remove = None;
         for (index, own) in settings.words.iter().enumerate() {
             let rect = Rect::new(x, y, w, 58.0);
-            let heard = if own.heard.is_empty() {
-                "Spelled this way".to_owned()
+            let heard = own.heard.join(", ");
+            // What it is called by, and what is done with it.
+            let (glyph, name, does) = if own.leaves_out() {
+                (icon::ERASER, heard.as_str(), "Left out".to_owned())
+            } else if heard.is_empty() {
+                (icon::BOOK, own.word.as_str(), "Spelled this way".to_owned())
+            } else if own.is_word() {
+                (icon::BOOK, own.word.as_str(), format!("Also written for: {heard}"))
             } else {
-                format!("Also written for: {}", own.heard.join(", "))
+                (icon::BOOK, own.word.as_str(), format!("Written for: {heard}"))
             };
-            row(p, rect, (icon::BOOK, None), &own.word, &heard, 56.0);
+            row(p, rect, (glyph, None), name, &does, 56.0);
             if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::TRASH, true) {
                 remove = Some(index);
             }
@@ -548,25 +582,27 @@ impl Settings {
             settings.words.remove(index);
         }
         if settings.words.is_empty() && !adding {
-            y = Self::empty(p, (x, y, w), "Names it gets wrong, and words of your trade, go here.");
+            y = Self::empty(p, (x, y, w), "Names it gets wrong, words of your trade and what to leave out go here.");
         }
         if adding {
             let card = Rect::new(x, y, w, 198.0);
             p.bordered(card, t.surface, theme::RADIUS, 1.0, t.border_focus);
             let field = |at: f32| Rect::new(card.x + 16.0, card.y + at, card.w - 32.0, 42.0);
-            self.field(p, ui, super::settings::NAME, field(16.0), "A name or word, as it is written");
-            self.field(
-                p,
-                ui,
-                super::settings::URL,
-                field(68.0),
-                "What is written instead by mistake, with commas (optional)",
-            );
+            let written = "A name, word or sign as it is written, or nothing to leave words out";
+            self.field(p, ui, super::settings::NAME, field(16.0), written);
             let word = self.fields.text(super::settings::NAME).split_whitespace().collect::<Vec<_>>().join(" ");
+            // A name is heard as itself too; a sign, and what is left out, only as what is said here.
+            let instead = if word.chars().any(char::is_alphanumeric) {
+                "What is written instead by mistake, with commas (optional)"
+            } else {
+                "What is written instead, with commas"
+            };
+            self.field(p, ui, super::settings::URL, field(68.0), instead);
             let heard: Vec<String> = (self.fields.text(super::settings::URL).split(','))
                 .map(|heard| heard.split_whitespace().collect::<Vec<_>>().join(" "))
                 .filter(|heard| !heard.is_empty())
                 .collect();
+            let own = OwnWord { word, heard };
             let by = card.y + 146.0;
             if button(p, ui, Rect::new(card.right() - 216.0, by, 84.0, 34.0), "Cancel", ButtonStyle::Ghost, true) {
                 self.add(Adding::Nothing);
@@ -574,12 +610,15 @@ impl Settings {
                 p,
                 ui,
                 Rect::new(card.right() - 124.0, by, 108.0, 34.0),
-                "Add",
+                if own.leaves_out() && own.does() { "Leave out" } else { "Add" },
                 ButtonStyle::Primary,
-                !word.is_empty(),
+                own.does(),
             ) {
-                settings.words.retain(|own| !own.word.eq_ignore_ascii_case(&word));
-                settings.words.push(OwnWord { word, heard });
+                // One of each: a word by how it is written, what is left out by all of it.
+                settings.words.retain(|known| {
+                    if own.leaves_out() { *known != own } else { !known.word.eq_ignore_ascii_case(&own.word) }
+                });
+                settings.words.push(own);
                 self.add(Adding::Nothing);
             }
             y += 206.0;
@@ -608,7 +647,13 @@ impl Settings {
             let lit = ui.anim(id(("said", said.at)), f32::from(u8::from(hovered)));
             p.bordered(rect, mix(t.surface, t.hover, lit * 0.6), theme::RADIUS_SM, 1.0, t.border);
             let when = p.layout(&ago(now, said.at), theme::TINY, None);
-            let mut words = p.layout(said.text.lines().next().unwrap_or_default(), theme::SMALL, None);
+            // On one line: a line break that was said is a space here.
+            let line = if said.text.contains('\n') {
+                Cow::Owned(said.text.split_whitespace().collect::<Vec<_>>().join(" "))
+            } else {
+                Cow::Borrowed(said.text.as_str())
+            };
+            let mut words = p.layout(&line, theme::SMALL, None);
             words.truncate(p.fonts, rect.w - 70.0 - when.width());
             let at = (rect.x + 12.0, rect.y + (rect.h - words.height()) * 0.5);
             // What was said is nobody else's to read: in streamer mode it shows under the mouse only.

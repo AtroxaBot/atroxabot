@@ -231,8 +231,11 @@ enum Live {
 /// How a model is told which names and words to expect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Words {
-    /// As a list of at most so many.
+    /// As a list of at most so many, which it reads before it listens.
     Listed(usize),
+    /// As a list of at most so many that it leans towards while it writes: one it has begun, it finishes
+    /// ([`leant`]).
+    Leant(usize),
     /// In the text it is told came before.
     Prompt,
     Ignored,
@@ -279,7 +282,11 @@ impl Engine {
         let words = if family == "whisper" && model.supports(Feature::ContextPrompt) {
             Words::Prompt
         } else if model.supports(Feature::Vocabulary) {
-            Words::Listed(if family.starts_with("qwen") { 48 } else { 128 })
+            match family.as_str() {
+                "parakeet" => Words::Leant(128),
+                family if family.starts_with("qwen") => Words::Listed(48),
+                _ => Words::Listed(128),
+            }
         } else {
             Words::Ignored
         };
@@ -496,6 +503,7 @@ impl Engine {
         let mut options = RunOptions { language: known_as(&begin.language, &self.languages), ..RunOptions::default() };
         match self.words {
             Words::Listed(most) => options.vocabulary = begin.words.iter().take(most).cloned().collect(),
+            Words::Leant(most) => options.vocabulary = leant(&begin.words, most),
             Words::Prompt if !begin.words.is_empty() => {
                 // What came before, as far as the model knows: it goes on in the same spelling.
                 let mut prompt = String::new();
@@ -512,6 +520,33 @@ impl Engine {
         }
         options
     }
+}
+
+/// `words` as a model is told them that finishes a word of its list once it has begun it: at most `most`,
+/// the first ones first.
+///
+/// Such a model is held to what it began, and the further into a word it is, the more any other word
+/// costs it. With "Open a new tab" in its list it writes that for "open a new thread", and with
+/// `antigravity.json` it ends the sentence after "Antigravity" and writes nothing of what follows (both
+/// measured with Parakeet Unified). It is not held to what it has finished. So every word comes with its
+/// leading parts ("Open", "Open a", "Open a new"; `antigravity`): from the end of each the model only
+/// leans towards the next, and what was said instead wins. A word that does not fit with its parts is left
+/// out with all that follow it, never told without them.
+fn leant(words: &[String], most: usize) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for word in words {
+        let word = word.trim();
+        // A part ends where something follows a letter or digit that is neither.
+        let ends =
+            word.char_indices().filter(|(at, c)| !c.is_alphanumeric() && word[..*at].ends_with(char::is_alphanumeric));
+        let parts = ends.map(|(at, _)| &word[..at]).chain((!word.is_empty()).then_some(word));
+        let new: Vec<&str> = parts.filter(|part| !list.iter().any(|told| told == part)).collect();
+        if list.len() + new.len() > most {
+            break;
+        }
+        list.extend(new.into_iter().map(str::to_owned));
+    }
+    list
 }
 
 /// What a model that can be told of `languages` calls `language`. `None` when it cannot be told of it, and
@@ -628,5 +663,23 @@ mod tests {
         assert_eq!(known_as("fil", &known).as_deref(), Some("tl"));
         assert_eq!(known_as("de", &known), None, "it finds out by itself");
         assert_eq!(known_as("", &known), None);
+    }
+
+    #[test]
+    fn a_model_that_finishes_what_it_began_is_told_every_part_of_a_word() {
+        let told = |words: &[&str], most| leant(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>(), most);
+        assert_eq!(told(&["AtroxaBot", " wgpu ", ""], 8), ["AtroxaBot", "wgpu"]);
+        assert_eq!(told(&["Open a new tab"], 8), ["Open", "Open a", "Open a new", "Open a new tab"]);
+        assert_eq!(told(&["antigravity.json", "Antigravity"], 8), ["antigravity", "antigravity.json", "Antigravity"]);
+        assert_eq!(told(&["speech-pace.json"], 8), ["speech", "speech-pace", "speech-pace.json"]);
+        assert_eq!(
+            told(&["Jerry's", "C++", ".NET", "日本 語"], 9),
+            ["Jerry", "Jerry's", "C", "C++", ".NET", "日本", "日本 語"]
+        );
+        // A part that is a word of the list already is told once.
+        assert_eq!(told(&["Claude", "Claude Code"], 8), ["Claude", "Claude Code"]);
+        // Never a word without its parts: that one is held to, and what follows it is lost.
+        assert_eq!(told(&["wgpu", "Open a new tab", "winit"], 3), ["wgpu"]);
+        assert_eq!(told(&["a", "b", "c"], 2), ["a", "b"]);
     }
 }

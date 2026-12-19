@@ -28,7 +28,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use atroxabot_core::speech::{self, Pace, Paces, SaidBefore, SpeechModel, tidy};
+use atroxabot_core::speech::{self, Pace, Paces, Quiet, SaidBefore, SpeechModel, tidy};
 use atroxabot_voice::hear::Listen;
 use atroxabot_voice::{Cue, DictationEvent};
 
@@ -296,6 +296,16 @@ impl Shell {
         self.speech.now.is_some()
     }
 
+    /// Whether what other programs play is to be quiet right now: for as long as the microphone listens to
+    /// a dictation, if the user wants that. `true`: paused where it can be, and not only lowered.
+    pub fn quiets(&self) -> Option<bool> {
+        let listens = self.speech.now.as_ref().is_some_and(|now| now.phase == Phase::Listening);
+        match self.config.speech.quiet {
+            Quiet::Stays => None,
+            quiet => listens.then_some(quiet == Quiet::Pause),
+        }
+    }
+
     /// Another program wrote where the user types while they dictated: it very likely listens to their
     /// keys too, so that both wrote what was said. Nothing else shows that, so it is a notice, once.
     fn another_wrote(&mut self) {
@@ -373,6 +383,11 @@ impl Shell {
                 self.choose_speech_model();
             }
             return;
+        }
+        // The program that is dictated into will be asked what stands before its cursor. It hears of that
+        // now already: one may need a moment before it can say.
+        if to == To::Elsewhere && self.config.speech.paste {
+            actions.push(Action::Speech(Speak::Expect));
         }
         self.speech.take += 1;
         self.speech.told = None;
@@ -542,7 +557,7 @@ impl Shell {
                 if last.is_empty() {
                     self.speech.told = Some((true, "Nothing was dictated yet.".to_owned(), Instant::now()));
                 } else {
-                    actions.push(Action::Speech(Speak::Paste { text: last, paste: true }));
+                    actions.push(Action::Speech(Speak::Paste { text: last, paste: true, space: false }));
                 }
             }
             Pressed::Written => self.another_wrote(),
@@ -642,15 +657,19 @@ impl Shell {
                 let Some(now) = self.speech.now.as_mut().filter(|now| now.take == take) else { return };
                 let Phase::Tidying(heard) = &mut now.phase else { return };
                 let heard = std::mem::take(heard);
-                let text = result.unwrap_or_else(|why| {
-                    crate::log::error(format!("what was said could not be tidied: {why}"));
-                    let said = format!("What you said could not be tidied: {why} It is written as it was heard.");
-                    // Once is enough: it may go wrong every time.
-                    if self.warned.insert(said.clone()) {
-                        self.notify(said);
+                let text = match result {
+                    // The line breaks around it were asked for.
+                    Ok(tidied) => speech::framed(&heard, &tidied),
+                    Err(why) => {
+                        crate::log::error(format!("what was said could not be tidied: {why}"));
+                        let said = format!("What you said could not be tidied: {why} It is written as it was heard.");
+                        // Once is enough: it may go wrong every time.
+                        if self.warned.insert(said.clone()) {
+                            self.notify(said);
+                        }
+                        heard
                     }
-                    heard
-                });
+                };
                 self.deliver(&text, actions);
             }
             SpeechEvent::Found(found) => {
@@ -865,7 +884,8 @@ impl Shell {
                 let Some(now) = now.filter(|now| !matches!(now.phase, Phase::Tidying(_))) else { return };
                 let text = speech::finish(&text, &self.config.speech);
                 let tidied = self.config.connection(&self.config.speech.tidy).is_some_and(|c| tidy::can_tidy(&c));
-                if !text.is_empty() && tidied {
+                // A line break alone is nothing to tidy.
+                if !text.trim().is_empty() && tidied {
                     // What is there so far stays in view, as it was heard.
                     (now.sure, now.guess) = (String::new(), text.clone());
                     now.phase = Phase::Tidying(text.clone());
@@ -909,12 +929,11 @@ impl Shell {
         match now.to {
             To::Elsewhere if text.is_empty() => {}
             To::Elsewhere => {
-                let spaced = if self.config.speech.space { format!("{text} ") } else { text.to_owned() };
-                let paste = self.config.speech.paste;
-                actions.push(Action::Speech(Speak::Paste { text: spaced, paste }));
+                let (paste, space) = (self.config.speech.paste, self.config.speech.space);
+                actions.push(Action::Speech(Speak::Paste { text: text.to_owned(), paste, space }));
             }
             To::Box(owner) => {
-                self.composer.dictated(&owner, text);
+                self.composer.dictated(&owner, text, &self.config.speech);
                 // Only what the user looks at goes off.
                 if now.send && self.draft_owner().as_deref() == Some(&owner) {
                     let (text, files) = self.take_draft();
@@ -952,13 +971,15 @@ impl Shell {
     pub(super) fn live_words(&self) -> Option<Live> {
         let now = self.speech.now.as_ref().filter(|now| now.to != To::Elsewhere)?;
         let first = if now.sure.is_empty() { now.guess.trim_start() } else { now.sure.as_str() };
-        let before = speech::after(self.composer.before_the_caret(), first);
-        let guess = if now.sure.is_empty() { first } else { now.guess.as_str() };
-        // The space before the first word is there with it.
+        // As they will stand there: with the space before the first word, and without its capital where a
+        // sentence goes on.
+        let stands = self.composer.before_the_caret();
+        let first = speech::fitted(first, stands, &self.config.speech);
+        let before = speech::after(stands, &first);
         if now.sure.is_empty() {
-            return (!first.is_empty()).then(|| Live { sure: String::new(), guess: format!("{before}{guess}") });
+            return (!first.is_empty()).then(|| Live { sure: String::new(), guess: format!("{before}{first}") });
         }
-        Some(Live { sure: format!("{before}{}", now.sure), guess: guess.to_owned() })
+        Some(Live { sure: format!("{before}{first}"), guess: now.guess.clone() })
     }
 
     /// The microphone in the message box, at `rect`: held, it listens until it is let go of; clicked, until

@@ -741,6 +741,8 @@ fn snapshots() {
             speech.words = vec![
                 OwnWord { word: "AtroxaBot".into(), heard: vec!["a troxa bot".into(), "atrox about".into()] },
                 OwnWord { word: "wgpu".into(), heard: Vec::new() },
+                OwnWord { word: "@".into(), heard: vec!["at sign".into()] },
+                OwnWord { word: String::new(), heard: vec!["you know".into(), "I mean".into()] },
             ];
             shell.speech.find(vec!["parakeet-unified-en"], vec!["Microphone (Yeti Nano)".into()]);
             shell.speech.engine = Engine::Ready { device: "NVIDIA GeForce RTX 4060".into(), graphics: true };
@@ -760,8 +762,22 @@ fn snapshots() {
             }
             shell
         };
+        // What is written: the user's words, a sign and what is left out; and the card that adds one.
+        let written = |adding: bool| {
+            let mut shell = speaks(false);
+            if let Some(Modal::Settings(settings)) = &mut shell.modal {
+                if adding {
+                    settings.add(Adding::Word);
+                }
+                settings.scroll.shift(if adding { 1040.0 } else { 640.0 });
+            }
+            shell
+        };
         let mut speech_language = speaks(false);
         speech_language.open_menu(Menu::SpeechLanguage, Rect::new(905.0, 404.0, 240.0, 40.0));
+        // What becomes of the other programs' sound while the user speaks.
+        let mut speech_quiet = written(false);
+        speech_quiet.open_menu(Menu::SpeechQuiet, Rect::new(905.0, 294.0, 240.0, 40.0));
         // The user speaks to the message box: what is heard so far, what may still change, and the row
         // that ends it; then the same while it is written down and tidied.
         let speaking = |heard: (&str, &str), phase: u8| {
@@ -1292,8 +1308,11 @@ fn snapshots() {
             ("settings-voice", settings(Tab::Voice)),
             ("settings-voice-speaking", speaks(false)),
             ("settings-voice-foot", foot(speaks(false))),
+            ("settings-voice-words", written(false)),
+            ("settings-voice-word", written(true)),
             ("settings-voice-models", speaks(true)),
             ("menu-speech-language", speech_language),
+            ("menu-speech-quiet", speech_quiet),
             ("speaking", speaking(("Take the parser apart and", " look at how it"), 0)),
             ("speaking-nothing-yet", speaking(("", ""), 0)),
             ("speaking-writing", speaking(("Take the parser apart and look at how it reads escapes.", ""), 1)),

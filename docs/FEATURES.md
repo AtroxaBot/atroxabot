@@ -664,15 +664,31 @@ into any program.
   next dictation as soon as those are there. Other keys of your choosing type what you said last once
   more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
   leave them out); with typing off, or where the program in front does not let the app type, they are
-  copied and the bar says so. A soft click says when it starts listening (two taps), and one when it stops.
+  copied and the bar says so. On Windows the app knows when the program has read them: a slow program is
+  waited for rather than handed your old clipboard, and when nothing took them (no text field had the
+  keys) they stay on the clipboard and the bar says so. The words are fitted to what stands there: a space before them where one is
+  missing, and no capital where your sentence goes on ("We went home" + "And then we slept." reads "We
+  went home and then we slept."). "I", your own names, abbreviations, days and months keep theirs, as does
+  German. For this the app asks the program in front for the few characters before your cursor (Windows
+  and macOS; never a password field, never a terminal, and they are not kept); the message box fits them
+  the same way. Where a program does not say, the words go in as they were heard, and *Add a space after
+  it* on the Voice page puts a space after them. A soft click says when it starts listening (two taps), and one
+  when it stops. While the microphone listens, the music and videos of other programs are lowered, and come
+  back when you are done (Windows). *Other sound* on the Voice page says what becomes of them: it stays as it
+  is, is lowered, or is paused where it can be (a browser's video, a music player) and plays again after.
   Should another program write while you dictate (one that listens to the same keys writes what you said
   as well), the app says so once, on Windows: give one of the two other keys.
 - **Ready before you speak.** A graphics driver prepares a model once for every program, which takes it
   a third of a minute. A copy of the app that never had your model ready (a first start, another folder,
   a new version) loads it once as it starts, so that your first words do not wait for that.
-- **What is written.** "Uh" and words said twice are left out. Your own names and words (*What is
-  written*, *Your own words*) are told to the models that take them, and what a model keeps hearing
-  instead is replaced. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put
+- **What is written.** "Uh" and words said twice are left out. With *Break the line when I say so* on,
+  "new line" starts a new line and "new paragraph" leaves an empty one between, in English and in the
+  language you speak (Dutch, German, French, Spanish, Italian, Portuguese); "add a new line" stays words.
+  In a terminal a line break would run what stands there, so it is written as a space. Your own names and words (*What is
+  written*, *Your names and words*) are told to the models that take them, and what a model keeps hearing
+  instead is replaced. A sign is written for what you say stands for it ("at sign" for @), against the word
+  it belongs to ("@Jerry", "20%"). With nothing to write, what you name is left out ("you know"), and the
+  sentence around it stays one. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put
   right and what you took back is left out. It is off by default, sends the words and never the sound, is
   offered for API providers and Claude accounts only, and is never in the way: after six seconds, or when
   what comes back cannot be a cleaned copy of what you said, your words stay as they were heard.
