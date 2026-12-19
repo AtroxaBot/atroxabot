@@ -207,6 +207,9 @@ pub struct Shell {
     panel_floats: bool,
     composer: Composer,
     menu: Option<MenuState>,
+    /// How large the window was when it was last drawn: an open list does not outlive another size
+    /// ([`Shell::menu_goes_with_its_button`]).
+    laid_out: Option<(f32, f32)>,
     /// Model lists of API connections, by connection id.
     models: HashMap<String, Models>,
     /// What Claude Code says of each Claude account, by connection id.
@@ -314,6 +317,7 @@ impl Shell {
             modal,
             modal_by_press: false,
             panel_floats: false,
+            laid_out: None,
             composer: Composer::default(),
             menu: None,
             models: HashMap::new(),
@@ -1993,6 +1997,7 @@ impl Shell {
         });
         self.panel_floats = floating.is_some();
         // A modal takes the mouse from the whole screen; an open list, or else the floating panel, from what is under it.
+        self.menu_goes_with_its_button(ui, view);
         let list = self.menu.as_ref().map(|menu| menu.rect);
         // A modal opened by this frame's click must not take that same click for one outside it.
         let modal_was_open = self.modal.is_some();
@@ -3223,6 +3228,43 @@ mod tests {
             shell.draw(&mut p, ui, view, Scheme::Black, &mut Vec::new());
             ui.end();
         }
+    }
+
+    #[test]
+    fn an_open_list_is_not_left_behind_by_its_button() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut ui = Ui::default();
+        let anchor = Rect::new(900.0, 300.0, 240.0, 40.0);
+        let open = |shell: &mut Shell, ui: &mut Ui| {
+            shell.open_menu(Menu::NotifyWhen, anchor);
+            ui.mouse = (10.0, 10.0);
+            paint(shell, ui);
+            shell.menu.as_ref().expect("it stays open while nothing happens").rect
+        };
+        // The wheel turned on the list is the list's: it stays.
+        let list = open(&mut shell, &mut ui);
+        assert!(list.h > 60.0 && !list.contains((10.0, 10.0)), "drawn under its button: {list:?}");
+        (ui.mouse, ui.scroll) = ((list.x + 20.0, list.y + 20.0), 120.0);
+        paint(&mut shell, &mut ui);
+        assert!(shell.menu.is_some());
+        // Turned beside it, what is there scrolls and the button with it: the list goes.
+        (ui.mouse, ui.scroll) = ((list.x - 200.0, list.y + 20.0), 120.0);
+        paint(&mut shell, &mut ui);
+        assert!(shell.menu.is_none());
+        // Sideways counts the same, and the mouse merely moving does not.
+        open(&mut shell, &mut ui);
+        ui.mouse = (list.x - 200.0, list.y + 20.0);
+        paint(&mut shell, &mut ui);
+        assert!(shell.menu.is_some());
+        ui.scroll_x = -40.0;
+        paint(&mut shell, &mut ui);
+        assert!(shell.menu.is_none());
+        // A window of another size lays everything out anew; one of the same size does not.
+        open(&mut shell, &mut ui);
+        paints_at(&mut shell, &mut ui, (1440.0, 900.0), 2);
+        assert!(shell.menu.is_some());
+        paints_at(&mut shell, &mut ui, (1200.0, 900.0), 1);
+        assert!(shell.menu.is_none());
     }
 
     #[test]

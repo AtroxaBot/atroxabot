@@ -285,51 +285,85 @@ mod tests {
         assert!(stepped(0.6, true) < 0.6 && stepped(0.6, false) > 0.6);
     }
 
+    /// What was done so far.
+    fn so_far() -> Vec<String> {
+        DONE.lock().expect("no test ended badly").clone()
+    }
+
+    /// Waits until what was done is as `until` says: for as long as a busy computer may take, never for a
+    /// time that was guessed.
+    fn wait(until: impl Fn(&[String]) -> bool) {
+        let start = std::time::Instant::now();
+        while !until(&so_far()) {
+            assert!(start.elapsed() < Duration::from_secs(30), "it never came: {:?}", so_far());
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The levels the sound was put at, of what was done.
+    fn levels(done: &[String]) -> Vec<f32> {
+        done.iter().filter_map(|what| what.parse().ok()).collect()
+    }
+
     #[test]
     fn what_is_lowered_comes_back_whatever_ends_it() {
-        let levels = |done: &[String]| done.iter().filter_map(|what| what.parse::<f32>().ok()).collect::<Vec<_>>();
-        let heard = |orders: Vec<(Order, Duration)>| {
+        // A thread as the app has it, with sound that only writes down what is done to it.
+        let begin = || {
             DONE.lock().expect("no test ended badly").clear();
             let (tell, told) = mpsc::channel();
-            let runs = thread::spawn(move || run::<Told>(&told, false));
-            for (order, then) in orders {
-                tell.send(order).expect("a thread that listens");
-                thread::sleep(then);
-            }
-            drop(tell);
-            runs.join().expect("it ends");
-            DONE.lock().expect("no test ended badly").clone()
+            (tell, thread::spawn(move || run::<Told>(&told, false)))
         };
-        let ms = Duration::from_millis;
+        let last = |done: &[String], what: &str| done.last().is_some_and(|last| last == what);
 
         // A dictation: down, held, and back up once it is over; then it is let go of.
-        let done = heard(vec![(Order::Begin { pause: true }, ms(400)), (Order::End, ms(1_400))]);
+        let (tell, runs) = begin();
+        tell.send(Order::Begin { pause: true }).expect("a thread that listens");
+        wait(|done| last(done, "0.20"));
+        tell.send(Order::End).expect("a thread that listens");
+        wait(|done| last(done, "as it was"));
+        drop(tell);
+        runs.join().expect("it ends");
+        let done = so_far();
         assert_eq!((done[0].as_str(), done[1].as_str()), ("found", "paused"));
-        assert_eq!(done.last().map(String::as_str), Some("as it was"));
         let (moved, plays) = (levels(&done), done.iter().position(|what| what == "plays").expect("it plays again"));
         let lowest = moved.iter().copied().fold(1.0, f32::min);
         assert!((lowest - LOW).abs() < 0.001 && moved.last().is_some_and(|last| *last >= 1.0), "{moved:?}");
         assert!(done[..plays].iter().any(|what| what == "0.20"), "it was down before it came back");
+        assert!(moved.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 0.11), "no jolt on the way: {moved:?}");
         assert_eq!(done.iter().filter(|what| *what == "found").count(), 1);
+        assert_eq!(done.iter().filter(|what| *what == "as it was").count(), 1);
 
         // The app ends in the middle of one: nothing waits for the way back.
-        let done = heard(vec![(Order::Begin { pause: false }, ms(60))]);
+        let (tell, runs) = begin();
+        tell.send(Order::Begin { pause: false }).expect("a thread that listens");
+        wait(|done| !levels(done).is_empty());
+        drop(tell);
+        runs.join().expect("it ends");
+        let done = so_far();
         assert_eq!((done[0].as_str(), done.last().map(String::as_str)), ("found", Some("as it was")));
         assert!(!done.iter().any(|what| what == "paused" || what == "plays"));
 
         // The next one begins while the sound still comes back: it goes down again from where it is, with
         // the volumes it found the first time.
-        let again = vec![
-            (Order::Begin { pause: false }, ms(300)),
-            (Order::End, ms(300)),
-            (Order::Begin { pause: false }, ms(300)),
-        ];
-        let done = heard(again);
+        let (tell, runs) = begin();
+        tell.send(Order::Begin { pause: false }).expect("a thread that listens");
+        wait(|done| last(done, "0.20"));
+        tell.send(Order::End).expect("a thread that listens");
+        wait(|done| levels(done).last().is_some_and(|level| *level > LOW + 0.01));
+        tell.send(Order::Begin { pause: false }).expect("a thread that listens");
+        wait(|done| last(done, "0.20"));
+        drop(tell);
+        runs.join().expect("it ends");
+        let done = so_far();
         assert_eq!(done.iter().filter(|what| *what == "found").count(), 1);
         assert!(levels(&done).iter().all(|level| *level < 1.0), "never all the way back in between");
 
         // And nobody spoke: nothing is looked for.
-        assert_eq!(heard(vec![(Order::End, ms(30))]), Vec::<String>::new());
+        let (tell, runs) = begin();
+        tell.send(Order::End).expect("a thread that listens");
+        drop(tell);
+        runs.join().expect("it ends");
+        assert_eq!(so_far(), Vec::<String>::new());
     }
 
     /// Lowers what plays on this computer for half a second, as a dictation does, and waits for it to come
