@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use arboard::SetExtLinux;
 use atroxabot_core::Config;
+use atroxabot_core::speech::{Before, placed};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use x11rb::connection::{Connection, RequestConnection};
@@ -1020,7 +1021,10 @@ fn copy(text: &str) -> Result<(), String> {
 
 /// Puts `text` where the user types; or, with no `paste` or no way to type there, on the clipboard. Blocks
 /// for about as long as the program in front takes: not for the thread that draws.
-pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
+pub fn paste(text: &str, paste: bool, space: bool) -> Result<Pasted, String> {
+    // No program is asked what stands before its cursor here: the user's own space it is.
+    let text = placed(text, Before::Unseen, space);
+    let text = text.as_str();
     if !paste {
         return copy(text).map(|()| Pasted::Copied(String::new()));
     }

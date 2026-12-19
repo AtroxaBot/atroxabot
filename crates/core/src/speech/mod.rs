@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 pub use catalog::{DETECTOR, SPEECH_MODELS, SpeechModel, language_name, languages, models_for};
 pub use history::{Said, SaidBefore};
 pub use pace::{Pace, Paces, Wait};
-pub use text::{after, finish};
+pub use text::{Before, after, finish, placed};
 
 use crate::{Config, Result};
 
@@ -81,7 +81,9 @@ pub struct Speech {
     pub again: String,
     /// Put what was said where the user types; otherwise it is only copied.
     pub paste: bool,
-    /// A space after what is put there, for the next words to follow on.
+    /// A space after what is put there, for the next words to follow on: where nothing was seen before the
+    /// cursor ([`Before::Unseen`]). Where the program there says what stands before it, the space goes
+    /// before the words, if one is missing.
     pub space: bool,
     /// Sounds when it starts and stops listening.
     pub sounds: bool,

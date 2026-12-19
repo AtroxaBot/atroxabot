@@ -374,6 +374,11 @@ impl Shell {
             }
             return;
         }
+        // The program that is dictated into will be asked what stands before its cursor. It hears of that
+        // now already: one may need a moment before it can say.
+        if to == To::Elsewhere && self.config.speech.paste {
+            actions.push(Action::Speech(Speak::Expect));
+        }
         self.speech.take += 1;
         self.speech.told = None;
         let now = Instant::now();
@@ -542,7 +547,7 @@ impl Shell {
                 if last.is_empty() {
                     self.speech.told = Some((true, "Nothing was dictated yet.".to_owned(), Instant::now()));
                 } else {
-                    actions.push(Action::Speech(Speak::Paste { text: last, paste: true }));
+                    actions.push(Action::Speech(Speak::Paste { text: last, paste: true, space: false }));
                 }
             }
             Pressed::Written => self.another_wrote(),
@@ -909,9 +914,8 @@ impl Shell {
         match now.to {
             To::Elsewhere if text.is_empty() => {}
             To::Elsewhere => {
-                let spaced = if self.config.speech.space { format!("{text} ") } else { text.to_owned() };
-                let paste = self.config.speech.paste;
-                actions.push(Action::Speech(Speak::Paste { text: spaced, paste }));
+                let (paste, space) = (self.config.speech.paste, self.config.speech.space);
+                actions.push(Action::Speech(Speak::Paste { text: text.to_owned(), paste, space }));
             }
             To::Box(owner) => {
                 self.composer.dictated(&owner, text);

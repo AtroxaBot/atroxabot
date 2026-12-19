@@ -332,7 +332,12 @@ impl Settings {
         }
         y += 66.0;
         if settings.paste {
-            let spaced = "So that what you say next follows on.";
+            // A space before the words needs no asking for where the program says what stands there.
+            let spaced = if crate::elsewhere::ASKS {
+                "Only where a program does not say what stands before the cursor."
+            } else {
+                "So that what you say next follows on."
+            };
             if switch(p, ui, y, (icon::SPACE, "Add a space after it", spaced), settings.space) {
                 settings.space = !settings.space;
             }

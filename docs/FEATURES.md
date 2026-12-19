@@ -664,7 +664,11 @@ into any program.
   next dictation as soon as those are there. Other keys of your choosing type what you said last once
   more. The words are pasted (the clipboard is as it was afterwards, and clipboard histories are told to
   leave them out); with typing off, or where the program in front does not let the app type, they are
-  copied and the bar says so. A soft click says when it starts listening (two taps), and one when it stops.
+  copied and the bar says so. A space is put before the words where one is missing: the app asks the
+  program in front for the one character before your cursor (Windows and macOS; never a password field,
+  never a terminal, and it is not kept). Where a program does not say, *Add a space after it* on the Voice
+  page puts one after the words instead. A soft click says when it starts listening (two taps), and one
+  when it stops.
   Should another program write while you dictate (one that listens to the same keys writes what you said
   as well), the app says so once, on Windows: give one of the two other keys.
 - **Ready before you speak.** A graphics driver prepares a model once for every program, which takes it

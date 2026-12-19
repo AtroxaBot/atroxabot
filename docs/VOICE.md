@@ -12,7 +12,7 @@ on it next: how it is put together, what was decided, and what is left.
 | Microphone to words | `crates/voice/src/dictation.rs` | `Dictation`: opens the microphone only while somebody speaks, feeds the engine, tells `DictationEvent`s (levels, `Partial { sure, guess }`, the final text). |
 | A call's hearing | `crates/voice/src/call.rs` | `Hearing` in `CallOptions`: the call writes down what its own `Ears` hear rather than asking its provider. |
 | Off the drawing thread | `crates/desktop/src/speech.rs` | `Voice` runs what the shell asks (`Speak`) and tells what happened (`SpeechEvent`). |
-| Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
+| Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste, what stands before the cursor (`before.rs`, not on Linux) and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
 | What the user sees | `crates/desktop/src/shell/speech.rs`, `shell/voice.rs` | Speaking to the message box and elsewhere; the Voice page and the models to choose from. |
 
 ## Decided
@@ -56,6 +56,18 @@ on it next: how it is put together, what was decided, and what is left.
   after its words are there, another program pastes (Ctrl+V, Shift+Insert) or types a character
   (`Watcher::written`). Nothing else of what a program presses is looked at, and nothing while nobody
   dictates. A character a program types never counts as one of the user's keys.
+- **The space before the words comes from the program** (`elsewhere::before`, `speech::placed`). At the
+  moment words are put in another program it is asked for the one character before the cursor, the way a
+  screen reader asks: UI Automation on Windows (`windows/before.rs`), Accessibility on macOS
+  (`macos/before.rs`, with the permission the paste needs). A plain text field of Windows' own tells UI
+  Automation no cursor, measured also from another process: it is sent the `EM_` messages it has always
+  answered. Never a field typed blind, never a terminal (its cursor is where the program in it left it),
+  never the app itself, for 0.3 s at most, and nothing is kept. Only before the cursor: what a web page
+  said stood after it was wrong for an empty field. A browser tells of a page only once somebody asked,
+  so the program is asked once as a dictation begins (`Speak::Expect`) and has by the time the words are
+  there. Where nothing is seen (`Before::Unseen`: a text's beginning, or a program that does not say) the
+  user's own switch decides as it did, and three dictations in a row come out the same either way. Hex
+  has this as an experiment, on macOS only.
 - **The catalog is data.** A model is a row of `SPEECH_MODELS`; which three stand in front for a language
   comes from its numbers (`models_for`), never from a list by hand. Of two that get as many words wrong,
   the one whose text is tied to the sound (a transducer or CTC model, `SpeechModel::steady`) stands before
@@ -100,7 +112,7 @@ build the static C runtime and keeps it from being tuned to the computer it is b
   (`handy-computer/smart-turn-v3.2-gguf`, 10.7 MB). Speaking still needs a provider, so the phone still
   needs a key.
 - **macOS and Linux on a real desktop.** `elsewhere/macos.rs` and `elsewhere/linux.rs` compile and pass
-  their unit tests in CI, and were never run: the hot keys, the paste, the bar's window, Wayland's
-  `atroxabot --dictate`.
+  their unit tests in CI, and were never run: the hot keys, the paste, the bar's window, asking what
+  stands before the cursor (`macos/before.rs`), Wayland's `atroxabot --dictate`.
 - **Echo.** Nothing cancels what the speakers play.
 - **V on another keyboard layout** (macOS): Cmd+V is pressed by the key's place, which is wrong on Dvorak.

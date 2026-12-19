@@ -132,7 +132,12 @@ Deliberate, for now.
   the bar) are written, and compiled, linted and unit-tested in CI, and have not been tried on a real desktop.
   On macOS, typing into another program wants the app allowed under Privacy & Security, Accessibility;
   until then the words are copied. A program that runs as administrator on Windows is not typed into (the
-  words are copied). There is no echo cancellation: what the speakers play is heard too. Another
+  words are copied). The space before dictated words comes from asking the program what stands before
+  the cursor. Tried: the plain and rich text fields of Windows, and the fields of web pages in Edge.
+  Not tried: Chrome, VS Code and the other programs built like a browser, Word, and anything on macOS.
+  A terminal is not asked, Linux has no asking, and a program that runs as administrator does not
+  answer; there the words go in as before. Only the space is fitted, not the capital letter. There is no
+  echo cancellation: what the speakers play is heard too. Another
   program that listens to the same keys writes what was said as well: the app only says so, and only on
   Windows. After a graphics driver was updated, the first dictation may wait for it once. A name of your
   own in several parts (`speech-pace.json`, "Claude Code") is finished by a Parakeet model one part at a

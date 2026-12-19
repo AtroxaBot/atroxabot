@@ -58,7 +58,11 @@ pub enum Speak {
         text: String,
         /// Type it there, rather than only copying it.
         paste: bool,
+        /// A space after it, where the program does not say what stands before its cursor.
+        space: bool,
     },
+    /// The user began to dictate into another program, which will be asked what stands before its cursor.
+    Expect,
     /// Keep a dictation to be found again, for this many days.
     Keep(String, u32),
     /// Forget every dictation that was kept.
@@ -325,8 +329,9 @@ impl Voice {
                     tell(SpeechEvent::Tidied { take, result: Err("Nobody is there to tidy it.".to_owned()) });
                 }
             }
-            Speak::Paste { text, paste } => {
-                Self::spawn(move || tell(SpeechEvent::Pasted(crate::elsewhere::paste(&text, paste))));
+            Speak::Expect => crate::elsewhere::expect_words(),
+            Speak::Paste { text, paste, space } => {
+                Self::spawn(move || tell(SpeechEvent::Pasted(crate::elsewhere::paste(&text, paste, space))));
             }
             Speak::Keep(text, days) => Self::spawn(move || {
                 let mut said = SaidBefore::load();

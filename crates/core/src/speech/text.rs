@@ -44,8 +44,32 @@ pub fn after(before: &str, said: &str) -> &'static str {
     let open = |c: char| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | '“' | '‘' | '/' | '@' | '#');
     let wide = |c: char| u32::from(c) >= 0x2E80;
     let (Some(last), Some(first)) = (before.chars().next_back(), said.chars().next()) else { return "" };
-    let close = open(last) || first.is_whitespace() || (wide(last) && wide(first));
+    let close = open(last) || first.is_whitespace() || trails(first) || (wide(last) && wide(first));
     if close { "" } else { " " }
+}
+
+/// What stands before the place a dictation is put, in another program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Before {
+    /// Nothing that was seen: the text begins there, or the program does not say what it holds.
+    #[default]
+    Unseen,
+    /// It is typed blind there, as a password is: nothing is added to what goes there.
+    Blind,
+    /// This character.
+    Stands(char),
+}
+
+/// `said` as it is put after what stands `before` it in another program: with a space where [`after`]
+/// says one is missing. `otherwise`: a space after it where nothing was seen before it, for the next words
+/// to follow on.
+#[must_use]
+pub fn placed(said: &str, before: Before, otherwise: bool) -> String {
+    match before {
+        Before::Stands(last) => format!("{}{said}", after(last.encode_utf8(&mut [0; 4]), said)),
+        Before::Unseen if otherwise => format!("{said} "),
+        Before::Unseen | Before::Blind => said.to_owned(),
+    }
 }
 
 /// The letters and digits of `word`, in lower case.
@@ -380,6 +404,36 @@ mod tests {
         assert_eq!(after("(", "There"), "");
         assert_eq!(after("今日", "は"), "");
         assert_eq!(after("line\n", "There"), "");
+        assert_eq!(after("Hello", ", there"), "", "what closes stays against the word");
+        assert_eq!((after("20", "%"), after("draw", "_main"), after("Hello", "@Jerry")), ("", "", " "));
+    }
+
+    #[test]
+    fn a_dictation_is_put_after_what_another_program_says_stands_there() {
+        let after = |last| placed("and then", Before::Stands(last), false);
+        assert_eq!(after('.'), " and then");
+        assert_eq!(after('o'), " and then");
+        assert_eq!((after(' '), after('\n'), after('(')), ("and then".into(), "and then".into(), "and then".into()));
+        assert_eq!(after('/'), "and then", "in an address");
+        assert_eq!(placed("今日は", Before::Stands('。'), false), "今日は", "no spaces are written there");
+        assert_eq!(placed(", and then", Before::Stands('o'), false), ", and then");
+        // Where something was seen, the user's own space is not needed: the next words find theirs.
+        assert_eq!(placed("Hello.", Before::Stands(' '), true), "Hello.");
+        assert_eq!(placed("Hello.", Before::Stands('.'), true), " Hello.");
+        // Where nothing was, it is as the user chose; and nothing is ever added to what is typed blind.
+        assert_eq!(placed("Hello.", Before::Unseen, true), "Hello. ");
+        assert_eq!(placed("Hello.", Before::Unseen, false), "Hello.");
+        assert_eq!(placed("hunter2", Before::Blind, true), "hunter2");
+        // Three dictations in a row come out the same either way.
+        let said = ["Hello.", "And then.", "So."];
+        for answers in [true, false] {
+            let mut there = String::new();
+            for words in said {
+                let before = there.chars().next_back().filter(|_| answers).map_or(Before::Unseen, Before::Stands);
+                there += &placed(words, before, true);
+            }
+            assert_eq!(there.trim_end(), "Hello. And then. So.", "a program that answers: {answers}");
+        }
     }
 
     #[test]

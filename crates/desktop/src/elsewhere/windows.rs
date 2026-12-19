@@ -15,9 +15,13 @@ use std::time::{Duration, Instant};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 
+use atroxabot_core::speech::{Before, placed};
+
 use super::chord::{Chord, Mods, Pressed, Watcher};
 use super::{Pasted, Picture, Screen};
 use crate::log;
+
+pub mod before;
 
 type Handle = *mut c_void;
 type Procedure = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
@@ -935,9 +939,14 @@ fn copy(text: &str, why: &str) -> Result<Pasted, String> {
     if clipboard.write(text) { Ok(Pasted::Copied(why.to_owned())) } else { Err("It could not be copied.".to_owned()) }
 }
 
-/// Puts `text` where the user types; or, with no `paste` or nowhere to type, on the clipboard. Blocks for
-/// about as long as the program in front takes: not for the thread that draws.
-pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
+/// Puts `said` where the user types; or, with no `paste` or nowhere to type, on the clipboard. Where it is
+/// typed it gets the space that is missing between it and what stands before it, if the program says what
+/// does ([`super::before`]); `space` is one after it where the program does not, and on the clipboard.
+/// Blocks for about as long as the program in front takes: not for the thread that draws.
+pub fn paste(said: &str, paste: bool, space: bool) -> Result<Pasted, String> {
+    // On the clipboard nothing stands before it.
+    let copied = placed(said, Before::Unseen, space);
+    let text = copied.as_str();
     if !paste {
         return copy(text, "");
     }
@@ -954,10 +963,12 @@ pub fn paste(text: &str, paste: bool) -> Result<Pasted, String> {
         return copy(text, "Keys were held down. Press Ctrl+V");
     }
     let remote = class == "TscShellContainerClass";
+    // Asked now, with the keys let go of: this is where the words will stand.
+    let typed = placed(said, super::before(), space);
     let clipboard = Clipboard::open()?;
     let before = clipboard.all();
     clipboard.clear(true);
-    if !clipboard.write(text) {
+    if !clipboard.write(&typed) {
         return Err("It could not be put on the clipboard.".to_owned());
     }
     drop(clipboard);
