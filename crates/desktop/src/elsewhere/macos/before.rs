@@ -125,7 +125,7 @@ impl Owned {
         }
         let whole = match units.split_first() {
             Some((0xDC00..=0xDFFF, rest)) => rest,
-            _ => &units,
+            _ => units.as_slice(),
         };
         Some(String::from_utf16_lossy(whole))
     }
@@ -190,10 +190,10 @@ pub fn stands() -> Before {
     if blind(c"AXRole") || blind(c"AXSubrole") {
         return Before::Blind;
     }
-    let stands = || {
+    let stands = || -> Option<String> {
         let marked = focused.says(c"AXSelectedTextRange")?.stretch()?;
         // The few units of UTF-16 before it, or as many as there are.
-        let units = marked.location.min(FEW as isize);
+        let units = marked.location.min(isize::try_from(FEW).ok()?);
         let asked = Stretch { location: marked.location - units, length: units };
         // SAFETY: the stretch is copied into a value that is ours.
         let asked = Owned::new(unsafe { AXValueCreate(STRETCH, (&raw const asked).cast()) }).filter(|_| units > 0)?;
@@ -201,9 +201,9 @@ pub fn stands() -> Before {
         // SAFETY: an element, a text and a value that live for the call; what is copied out is ours.
         let status = unsafe { AXUIElementCopyParameterizedAttributeValue(focused.0, name.0, asked.0, &raw mut text) };
         // A program may hand over more than it was asked for: only its end is looked at.
-        Owned::new(text).filter(|_| status == 0)?.end(FEW)?
+        Owned::new(text).filter(|_| status == 0)?.end(FEW)
     };
-    stands().filter(|few: &String| !few.is_empty()).map_or(Before::Unseen, Before::Stands)
+    stands().filter(|few| !few.is_empty()).map_or(Before::Unseen, Before::Stands)
 }
 
 #[cfg(test)]
