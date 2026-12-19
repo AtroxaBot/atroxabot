@@ -9,6 +9,12 @@
 //! that listened here, worked out for the others from how much quicker or slower this computer was than
 //! the laptop. Nothing is measured for the list: a model that never listened here has no figure of its
 //! own, and before any did, none has.
+//!
+//! Kept with it is which program last had the model ready ([`Paces::ready`]). A graphics driver does its
+//! work for a model once for every program that asks, by where that program is: measured on an RTX 4060,
+//! a copy of the app the driver had not seen needed 18 to 22 seconds before it listened, and 1.3
+//! from then on, also with a newer version put in its place. So a program that never had the model ready
+//! loads it once as it starts ([`Paces::was_ready`]), rather than under the user's first words.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,6 +44,8 @@ pub struct Pace {
     pub processor: bool,
     /// That was speech, rather than the silence a model hears when it is loaded.
     pub spoken: bool,
+    /// The program that last had the model ready, as it names itself; none when none had.
+    pub by: String,
 }
 
 /// How long somebody waits for their words once they stop speaking a sentence.
@@ -83,6 +91,8 @@ impl Paces {
         if pace.took == 0 || SpeechModel::by_id(id).is_none() {
             return false;
         }
+        // Who had it ready is another matter than how quick it was.
+        pace.by = self.0.get(id).map(|known| known.by.clone()).unwrap_or_default();
         let known = self.0.get(id).filter(|known| known.processor == pace.processor && known.device == pace.device);
         if let Some(known) = known {
             if known.spoken && !pace.spoken {
@@ -98,6 +108,21 @@ impl Paces {
             }
         }
         self.0.insert(id.to_owned(), pace);
+        true
+    }
+
+    /// Whether `program` had the model `id` ready before: the graphics driver's work for it is done.
+    #[must_use]
+    pub fn was_ready(&self, id: &str, program: &str) -> bool {
+        !program.is_empty() && self.0.get(id).is_some_and(|pace| pace.by == program)
+    }
+
+    /// `program` has the model `id` ready. Returns whether that is new, and so worth keeping.
+    pub fn ready(&mut self, id: &str, program: &str) -> bool {
+        if program.is_empty() || SpeechModel::by_id(id).is_none() || self.was_ready(id, program) {
+            return false;
+        }
+        program.clone_into(&mut self.0.entry(id.to_owned()).or_default().by);
         true
     }
 
@@ -134,7 +159,8 @@ mod tests {
     use super::*;
 
     fn pace(took: u32, processor: bool) -> Pace {
-        Pace { took, device: if processor { "Ryzen 7" } else { "RTX 4060" }.into(), processor, spoken: false }
+        let device = if processor { "Ryzen 7" } else { "RTX 4060" }.into();
+        Pace { took, device, processor, ..Pace::default() }
     }
 
     fn spoken(took: u32) -> Pace {
@@ -188,6 +214,43 @@ mod tests {
         assert!(!paces.measured("parakeet-unified-en", pace(0, false)));
         assert!(!paces.measured("somebody-elses", pace(100, false)));
         assert!(!paces.is_empty());
+    }
+
+    #[test]
+    fn the_program_that_had_a_model_ready_is_kept_whatever_is_measured() {
+        let mut paces = Paces::default();
+        let (here, moved) = ("0.2.2 C:\\Apps\\AtroxaBot.exe", "0.2.2 D:\\AtroxaBot.exe");
+        assert!(!paces.was_ready("parakeet-unified-en", here), "nobody had it ready yet");
+        assert!(paces.ready("parakeet-unified-en", here));
+        assert!(!paces.ready("parakeet-unified-en", here), "known already: nothing to keep");
+        assert!(paces.was_ready("parakeet-unified-en", here));
+        // Ready, and nothing measured: no wait is said of that.
+        assert_eq!(paces.wait(model("parakeet-unified-en"), false), None);
+
+        // What is measured afterwards, on whatever device, leaves it be.
+        assert!(paces.measured("parakeet-unified-en", pace(100, false)));
+        assert!(paces.measured("parakeet-unified-en", spoken(200)));
+        assert!(paces.measured("parakeet-unified-en", pace(700, true)));
+        assert!(paces.was_ready("parakeet-unified-en", here));
+
+        // Another place or another version is another program to the driver, and one model is not another.
+        assert!(!paces.was_ready("parakeet-unified-en", moved));
+        assert!(!paces.was_ready("parakeet-unified-en", "0.2.3 C:\\Apps\\AtroxaBot.exe"));
+        assert!(!paces.was_ready("cohere-2", here));
+        assert!(paces.ready("parakeet-unified-en", moved));
+        assert!(!paces.was_ready("parakeet-unified-en", here), "the last one counts");
+        assert_eq!(paces.wait(model("parakeet-unified-en"), true).map(|wait| wait.ms), Some(962));
+
+        // A program without a name, or a model nobody offers: nothing to keep.
+        assert!(!paces.ready("parakeet-unified-en", ""));
+        assert!(!paces.ready("somebody-elses", here));
+        assert!(!Paces::default().was_ready("parakeet-unified-en", ""));
+
+        // A file from before this was kept reads as nobody having had it ready.
+        let before: Paces =
+            serde_json::from_slice(br#"{"cohere-2": {"took": 90, "device": "RTX 4060"}}"#).expect("reads");
+        assert!(!before.was_ready("cohere-2", here));
+        assert!(!before.was_ready("cohere-2", ""), "nobody is not a program");
     }
 
     #[test]

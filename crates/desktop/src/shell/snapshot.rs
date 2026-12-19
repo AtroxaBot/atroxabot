@@ -745,7 +745,8 @@ fn snapshots() {
             shell.speech.find(vec!["parakeet-unified-en"], vec!["Microphone (Yeti Nano)".into()]);
             shell.speech.engine = Engine::Ready { device: "NVIDIA GeForce RTX 4060".into(), graphics: true };
             // It listened here, so the waits are this computer's.
-            let pace = Pace { took: 104, device: "NVIDIA GeForce RTX 4060".into(), processor: false, spoken: true };
+            let device = "NVIDIA GeForce RTX 4060".into();
+            let pace = Pace { took: 104, device, spoken: true, ..Pace::default() };
             shell.speech.paces.measured("parakeet-unified-en", pace);
             shell.speech.said.0 = vec![
                 Said { text: "Take the parser apart and look at how it reads escapes.".into(), at: unix_now() - 240 },

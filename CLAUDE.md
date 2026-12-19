@@ -124,14 +124,16 @@ cargo fmt --all --check
   book; `docs/VOICE.md` says how it is put together). Before the user chose a speech model nothing of it is
   downloaded, loaded or listening: no thread, no process, no hook; from then on other programs' keys are
   watched for the keys the Voice page shows (Ctrl+Space until the user chooses others), and not at all once
-  they chose none. A model is taken only with the catalog's size and SHA-256 (`speech/store.rs`), and
+  they chose none, and the model is loaded by itself once only: as a program starts that never had it
+  ready (`Shell::get_ready`), so that the graphics driver's work is not under the first words. A model is taken only with the catalog's size and SHA-256 (`speech/store.rs`), and
   is a row of `SPEECH_MODELS`: which stand in front for a language comes from its numbers. The engine runs
   in a process of its own (the app started with `--hear`, `voice/src/hear`), never in the app's. Sound never
   leaves the computer; words do only to the provider the user chose to tidy them (`speech/tidy.rs`: never a
   hands-on account, and never in the way of the words). **A person sends every message**: what is dictated
   lands in the message box or where the user types, and nothing sends it. Of what the user presses in other
-  programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and what a platform
-  cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
+  programs (`elsewhere/`) nothing is kept or looked at beyond whether it is their keys, and of what another
+  program presses only whether it wrote while the user dictated, which is said once and never taken away
+  (`Pressed::Written`); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
   microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
   can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
   dropped without a word. The bar over other programs is drawn by the

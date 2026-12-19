@@ -32,6 +32,8 @@ const ORDERS: u32 = WM_APP + 1;
 const MASK: u32 = WM_APP + 2;
 const WH_KEYBOARD_LL: i32 = 13;
 const LLKHF_EXTENDED: u32 = 0x01;
+/// A program pressed the key, not a keyboard.
+const LLKHF_INJECTED: u32 = 0x10;
 const LLKHF_UP: u32 = 0x80;
 /// The scan code of the Ctrl that Windows itself presses with `AltGr`.
 const ALTGR_CTRL: u32 = 0x21D;
@@ -43,6 +45,8 @@ const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 const VK_INSERT: u16 = 0x2D;
 const VK_V: u16 = 0x56;
+/// No key, but a character a program types: its scan code is the character.
+const VK_PACKET: u32 = 0xE7;
 /// A virtual key that is assigned to nothing.
 const VK_NOTHING: u16 = 0xE8;
 /// The modifiers' virtual keys: Shift, Ctrl, Alt and Win, the left of each first.
@@ -311,6 +315,7 @@ fn wide(text: &str) -> Vec<u16> {
 enum Order {
     Keys(Option<Chord>, Option<Chord>),
     Escape(bool),
+    Dictating(bool),
     Choose(bool),
     Show(Option<Picture>),
 }
@@ -360,6 +365,11 @@ impl Desk {
     /// Whether Esc is taken too.
     pub fn take_escape(&self, on: bool) {
         self.order(Order::Escape(on));
+    }
+
+    /// Whether the user dictates: another program that writes meanwhile is told of ([`Pressed::Written`]).
+    pub fn dictating(&self, on: bool) {
+        self.order(Order::Dictating(on));
     }
 
     /// Whether the user chooses their keys.
@@ -443,6 +453,8 @@ fn watch(tell: impl Fn(Pressed) + 'static, orders: &Receiver<Order>) {
                     hooked(|hooked| (hooked.watcher.dictate, hooked.watcher.again) = (dictate, again))
                 }
                 Order::Escape(on) => hooked(|hooked| hooked.watcher.escape = on),
+                // SAFETY: a plain call.
+                Order::Dictating(on) => hooked(|hooked| hooked.watcher.dictate(on, unsafe { GetTickCount() })),
                 Order::Choose(on) => hooked(|hooked| hooked.watcher.choose(on)),
                 Order::Show(shown) => {
                     picture = Some(shown);
@@ -550,6 +562,19 @@ fn hears(event: &KeyEvent) -> bool {
     if event.extra == OURS || event.scan == ALTGR_CTRL {
         return false;
     }
+    let down = event.flags & LLKHF_UP == 0;
+    // A character a program types is no key of the user's, whatever stands where a scan code would. That
+    // it was written while they dictate is all that is said of it.
+    if event.virtual_key == VK_PACKET {
+        hooked(|hooked| {
+            hooked.heard = event.time;
+            let said = down.then(|| hooked.watcher.written(None, Mods::default(), event.time)).flatten();
+            if let Some(pressed) = said {
+                (hooked.tell)(pressed);
+            }
+        });
+        return false;
+    }
     let scan = match event.scan & 0xFF {
         // Pressed by a program that only named the key.
         // SAFETY: a plain call.
@@ -558,10 +583,14 @@ fn hears(event: &KeyEvent) -> bool {
         scan => scan,
     };
     let PhysicalKey::Code(key) = PhysicalKey::from_scancode(scan) else { return false };
-    let down = event.flags & LLKHF_UP == 0;
     let mods = mods_after(key, down);
+    let pressed_by_a_program = down && event.flags & LLKHF_INJECTED != 0;
     let verdict = hooked(|hooked| {
         hooked.heard = event.time;
+        let written = pressed_by_a_program.then(|| hooked.watcher.written(Some(key), mods, event.time));
+        if let Some(pressed) = written.flatten() {
+            (hooked.tell)(pressed);
+        }
         let verdict = hooked.watcher.key(key, down, mods, event.time);
         if let Some(pressed) = verdict.said {
             (hooked.tell)(pressed);
@@ -994,8 +1023,43 @@ mod tests {
         let desk = Desk::new(|_| {}).expect("a thread");
         desk.keys(None, None);
         desk.take_escape(true);
+        desk.dictating(true);
         desk.show(None);
         assert!(screen().is_none_or(|screen| screen.scale > 0.4 && screen.size.0 > 0));
+    }
+
+    #[test]
+    fn a_character_a_program_types_is_no_key_and_is_told_of_while_they_dictate() {
+        use std::rc::Rc;
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let hears_of = Rc::clone(&told);
+        let mut watcher = Watcher::default();
+        watcher.dictate = Chord::parse("F9");
+        assert!(watcher.dictate.is_some());
+        watcher.dictate(true, 1_000);
+        HOOKED.with(|hooked| {
+            let tell = Box::new(move |pressed| hears_of.borrow_mut().push(pressed));
+            *hooked.borrow_mut() = Some(Hooked { watcher, tell, heard: 0 });
+        });
+        // The character 'C' stands where the scan code of F9 would: it is not the user's key,
+        // and it reaches whoever it was typed for.
+        let typed =
+            |up: u32, time| KeyEvent { virtual_key: VK_PACKET, scan: 0x43, flags: LLKHF_INJECTED | up, time, extra: 0 };
+        assert!(!hears(&typed(0, 1_100)));
+        assert!(!hears(&typed(LLKHF_UP, 1_110)));
+        assert!(!hears(&typed(0, 1_120)));
+        assert_eq!(*told.borrow(), [Pressed::Written], "once, and no dictation began");
+        assert_eq!(hooked(|hooked| hooked.heard), Some(1_120), "the hook did hear");
+        // What the app itself types is never looked at.
+        let ours = KeyEvent { extra: OURS, ..typed(0, 1_200) };
+        assert!(!hears(&ours));
+        // F9 itself is still the user's key (unless somebody holds a modifier down as this runs).
+        let key = KeyEvent { virtual_key: 0x78, scan: 0x43, flags: 0, time: 1_300, extra: 0 };
+        if mods_after(KeyCode::F9, true) == Mods::default() {
+            assert!(hears(&key), "taken from the other programs");
+            assert_eq!(*told.borrow(), [Pressed::Written, Pressed::Down]);
+        }
+        HOOKED.with(|hooked| *hooked.borrow_mut() = None);
     }
 
     /// Shows a grey bar at the top of the screen for a moment, over whatever is there, and takes it away.

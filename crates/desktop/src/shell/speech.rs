@@ -19,6 +19,11 @@
 //!   was said last can be had again.
 //! * **Words go where they were meant to.** Looking at another session ends the dictation, and its words go
 //!   to the session it was begun in.
+//! * **Two that listen are said.** Another program that writes where the user types while they dictate
+//!   listens to the same keys, and both write what was said: the app says so once ([`Shell::another_wrote`]),
+//!   and takes nothing away, which is the user's to settle.
+//! * **The first words do not wait for the graphics driver.** A program that never had the user's model
+//!   ready loads it once as it starts ([`Shell::get_ready`]): only for a model they chose, and once.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -206,6 +211,8 @@ pub(super) struct SpeechView {
     /// The last text that was dictated.
     last: String,
     pub engine: Engine,
+    /// It was seen to that this program had the model ready once ([`Shell::get_ready`]).
+    readied: bool,
     /// Whether it was looked at what is there ([`Speak::Look`]).
     pub looked: bool,
     /// The models on this computer, by id.
@@ -281,6 +288,28 @@ impl Shell {
     /// that there is always a way out of it.
     pub fn dictating_elsewhere(&self) -> bool {
         self.speech.now.as_ref().is_some_and(|now| now.to == To::Elsewhere)
+    }
+
+    /// Whether the user dictates, into the message box or another program: from when they begin until
+    /// their words are there.
+    pub fn dictating(&self) -> bool {
+        self.speech.now.is_some()
+    }
+
+    /// Another program wrote where the user types while they dictated: it very likely listens to their
+    /// keys too, so that both wrote what was said. Nothing else shows that, so it is a notice, once.
+    fn another_wrote(&mut self) {
+        let keys = self.config.speech.shortcut.replace('+', " + ");
+        let said = if keys.is_empty() {
+            "Another program wrote while you dictated.".to_owned()
+        } else {
+            format!(
+                "Another program wrote while you dictated. If it listens to {keys} too, give one of the two other keys."
+            )
+        };
+        if self.warned.insert(said.clone()) {
+            self.notify(said);
+        }
     }
 
     /// Esc was pressed in the app's own window: a dictation into another program is forgotten, as it is
@@ -516,6 +545,7 @@ impl Shell {
                     actions.push(Action::Speech(Speak::Paste { text: last, paste: true }));
                 }
             }
+            Pressed::Written => self.another_wrote(),
             Pressed::Choosing(chord) => self.choosing_keys(chord),
             Pressed::Chosen(chord) => self.keys_chosen(chord, actions),
         }
@@ -631,6 +661,7 @@ impl Shell {
                 if self.speech.paces.is_empty() {
                     self.speech.paces = paces;
                 }
+                self.get_ready(actions);
             }
             SpeechEvent::Fetched(model, how) => self.fetched(model, how, actions),
             SpeechEvent::Problem(text) => {
@@ -758,13 +789,33 @@ impl Shell {
     }
 
     /// The engine found out how quick this computer is with the model, hearing silence as it loaded it or
-    /// what was just `spoken`: its card says so from now on.
-    fn paced(&mut self, took: u32, spoken: bool, actions: &mut Vec<Action>) {
+    /// what was just `spoken`: its card says so from now on. With `first`, this program has the model ready
+    /// for the first time, which is kept with it.
+    fn paced(&mut self, took: u32, spoken: bool, first: bool, actions: &mut Vec<Action>) {
         let Engine::Ready { device, .. } = &self.speech.engine else { return };
         let settings = &self.config.speech;
-        let pace = Pace { took, device: device.clone(), processor: settings.processor, spoken };
-        if self.speech.paces.measured(&settings.model, pace) {
+        let pace = Pace { took, device: device.clone(), processor: settings.processor, spoken, ..Pace::default() };
+        let measured = self.speech.paces.measured(&settings.model, pace);
+        let first = first && self.speech.paces.ready(&settings.model, &crate::speech::program());
+        if measured || first {
             actions.push(Action::Speech(Speak::Pace(self.speech.paces.clone())));
+        }
+    }
+
+    /// Loads the user's model once in a program that never had it ready, as soon as it is known what was
+    /// kept: a graphics driver does its work for a model once for every program, which takes it a third of
+    /// a minute, and that is better over before the user speaks than under their first words. Only for a
+    /// model they chose, once in a run, and never under a call, which hears with the model itself.
+    fn get_ready(&mut self, actions: &mut Vec<Action>) {
+        if self.speech.readied || self.call.is_some() || self.speech.now.is_some() || !self.can_speak() {
+            return;
+        }
+        self.speech.readied = true;
+        let model = &self.config.speech.model;
+        let unknown =
+            SpeechModel::by_id(model).is_some() && !self.speech.paces.was_ready(model, &crate::speech::program());
+        if unknown && !matches!(self.speech.engine, Engine::Loading | Engine::Ready { .. }) {
+            actions.push(Action::Speech(Speak::Wake));
         }
     }
 
@@ -774,9 +825,9 @@ impl Shell {
             DictationEvent::Loading => self.speech.engine = Engine::Loading,
             DictationEvent::Ready { device, graphics, pace } => {
                 self.speech.engine = Engine::Ready { device, graphics };
-                self.paced(pace, false, actions);
+                self.paced(pace, false, true, actions);
             }
-            DictationEvent::Pace(pace) => self.paced(pace, true, actions),
+            DictationEvent::Pace(pace) => self.paced(pace, true, false, actions),
             DictationEvent::Asleep => {
                 // That it did not work is worth more than that it sleeps.
                 if !matches!(self.speech.engine, Engine::Failed(_)) {
@@ -1234,6 +1285,110 @@ mod tests {
             _ => None,
         };
         actions.iter().filter_map(name).collect()
+    }
+
+    #[test]
+    fn a_program_that_never_had_the_model_ready_loads_it_once_as_it_starts() {
+        const MODEL: &str = "parakeet-unified-en";
+        let wakes =
+            |actions: &[Action]| actions.iter().filter(|action| matches!(action, Action::Speech(Speak::Wake))).count();
+        let found = |paces: &Paces| SpeechEvent::Found(Box::new(Found { paces: paces.clone(), ..Found::default() }));
+        let ready = || {
+            let ready = DictationEvent::Ready { device: "RTX 4060".to_owned(), graphics: true, pace: 0 };
+            SpeechEvent::Dictation(ready)
+        };
+        let kept = |actions: &[Action]| {
+            actions.iter().rev().find_map(|action| match action {
+                Action::Speech(Speak::Pace(paces)) => Some(paces.clone()),
+                _ => None,
+            })
+        };
+        let me = crate::speech::program();
+        assert!(me.starts_with(env!("CARGO_PKG_VERSION")) && me.len() > env!("CARGO_PKG_VERSION").len() + 1);
+
+        // What was kept says nothing of this program: the model is loaded, once, however often it is looked.
+        let (mut shell, _) = speaker();
+        MODEL.clone_into(&mut shell.config.speech.model);
+        let mut actions = Vec::new();
+        shell.speech_event(found(&Paces::default()), true, &mut actions);
+        assert_eq!(wakes(&actions), 1);
+        shell.speech_event(found(&Paces::default()), true, &mut actions);
+        assert_eq!(wakes(&actions), 1, "once in a run");
+        // It is ready: that is kept, though nothing was measured, and not kept again the next time.
+        actions.clear();
+        shell.speech_event(ready(), true, &mut actions);
+        let paces = kept(&actions).expect("kept");
+        assert!(paces.was_ready(MODEL, &me));
+        actions.clear();
+        shell.speech_event(ready(), true, &mut actions);
+        assert_eq!(kept(&actions), None, "nothing new");
+
+        // The next start knows, and loads nothing before somebody speaks.
+        let (mut next, _) = speaker();
+        MODEL.clone_into(&mut next.config.speech.model);
+        actions.clear();
+        next.speech_event(found(&paces), true, &mut actions);
+        assert_eq!(wakes(&actions), 0);
+
+        // Kept by another program (another place, another version), it is this one's turn.
+        let mut others = Paces::default();
+        assert!(others.ready(MODEL, "0.0.1 C:\\Elsewhere\\AtroxaBot.exe"));
+        let (mut moved, _) = speaker();
+        MODEL.clone_into(&mut moved.config.speech.model);
+        moved.speech_event(found(&others), true, &mut actions);
+        assert_eq!(wakes(&actions), 1);
+
+        // Nobody chose a model, or the one that was chosen is not on this computer: nothing is loaded,
+        // whatever is found.
+        let mut silent = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        actions.clear();
+        silent.speech_event(found(&Paces::default()), true, &mut actions);
+        assert_eq!(wakes(&actions), 0);
+        let mut absent = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        MODEL.clone_into(&mut absent.config.speech.model);
+        absent.config.speech.folder = std::env::temp_dir().join("atroxabot-no-models-here").display().to_string();
+        assert!(!absent.can_speak());
+        absent.speech_event(found(&Paces::default()), true, &mut actions);
+        assert_eq!(wakes(&actions), 0);
+
+        // While they dictate it is being loaded for them already: nothing more is asked.
+        let (mut busy, t) = speaker();
+        MODEL.clone_into(&mut busy.config.speech.model);
+        key(&mut busy, Pressed::Down, (t, 0), true);
+        actions.clear();
+        busy.speech_event(found(&Paces::default()), true, &mut actions);
+        assert_eq!(wakes(&actions), 0);
+    }
+
+    #[test]
+    fn another_program_that_wrote_while_they_dictated_is_said_once() {
+        let (mut shell, t) = speaker();
+        assert!(!shell.dictating());
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 0), true), ["start"]);
+        assert!(shell.dictating(), "whoever watches the keys is told so");
+        // Another program pastes into the message box meanwhile: it listens too.
+        assert_eq!(key(&mut shell, Pressed::Written, (t, 2_000), true), [] as [&str; 0]);
+        let notice = "Another program wrote while you dictated. If it listens to Ctrl + Space too, give one of the \
+                      two other keys.";
+        assert_eq!(shell.notices, [notice]);
+        // Nothing of the dictation changes: its words land as ever.
+        assert!(shell.speaking_here());
+        assert_eq!(key(&mut shell, Pressed::Up, (t, 2_500), true), ["stop"]);
+        said(&mut shell, "So do we always search ourselves?");
+        assert_eq!(shell.composer.editor.text(), "So do we always search ourselves?");
+        assert!(!shell.dictating());
+
+        // Said once in a run: put away, it does not come back with the next dictation.
+        shell.notices.clear();
+        key(&mut shell, Pressed::Down, (t, 9_000), false);
+        key(&mut shell, Pressed::Written, (t, 9_500), false);
+        assert!(shell.notices.is_empty());
+
+        // With no keys to name, it names none.
+        let (mut keyless, t) = speaker();
+        keyless.config.speech.shortcut.clear();
+        key(&mut keyless, Pressed::Written, (t, 0), true);
+        assert_eq!(keyless.notices, ["Another program wrote while you dictated."]);
     }
 
     #[test]

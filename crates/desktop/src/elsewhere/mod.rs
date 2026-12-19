@@ -3,7 +3,9 @@
 //!
 //! What a platform cannot do it says ([`Elsewhere::trouble`], [`Pasted::Copied`]) rather than doing nothing.
 //! Nothing here runs before the user chose keys, and nothing of what they press is kept, told or looked at
-//! beyond whether it is those keys.
+//! beyond whether it is those keys. Of what a program presses, only this is told, once for a dictation:
+//! that it pasted or typed while the user dictated ([`Pressed::Written`]), since then it listens to the
+//! same keys and both write what was said. Windows says which keys a program pressed; the others do not.
 
 mod chord;
 #[cfg(target_os = "linux")]
@@ -86,6 +88,17 @@ impl Elsewhere {
         if let Ok(desk) = &self.desk {
             desk.take_escape(on);
         }
+    }
+
+    /// The user dictates, or no more: where the platform says which keys a program pressed, one that writes
+    /// meanwhile is told of ([`Pressed::Written`]).
+    pub fn dictating(&self, on: bool) {
+        #[cfg(windows)]
+        if let Ok(desk) = &self.desk {
+            desk.dictating(on);
+        }
+        #[cfg(not(windows))]
+        let _ = (&self.desk, on);
     }
 
     /// Takes every key, for the user to choose some, where the platform can; elsewhere the app's own window
