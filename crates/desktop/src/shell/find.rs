@@ -96,6 +96,12 @@ pub(super) struct Find {
 }
 
 impl Find {
+    /// Forgets what was found in the entries from `entry` on: they went,
+    /// and others may take their place.
+    pub fn forget_from(&mut self, entry: usize) {
+        self.found.retain(|&(at, _), _| at < entry);
+    }
+
     /// A search for `words`, to be brought to its first match; with the
     /// keyboard when `focused`.
     pub fn new(words: &str, focused: bool) -> Self {

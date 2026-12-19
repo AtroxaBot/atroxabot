@@ -27,8 +27,20 @@ Deliberate, for now.
   with it; what `.worktreeinclude` names is copied in again when the worktree is made again, anything else
   is not. Nothing is installed in a new worktree by the app: the agent does that. A session that has started cannot move into or out of a worktree; start a new one.
 - **Agents**: no agent-to-agent handoff and no scheduled jobs.
+- **DeepSeek**: built from its documentation and not yet run against the real API. Its peak hours skip
+  Chinese public holidays, which the app does not know: in those hours of such a day a reply is counted
+  at twice its cost. Of its two web searches the agent has the one made for agents (its Search API, a
+  tool the app runs); the web tools that run on DeepSeek's side (`deepseek_web_search`,
+  `deepseek_read_url`) are for a chat without other tools and are not used, and neither are its Fetch API
+  (the app's own `fetch` reads a page) and searching by picture. A search the turn was stopped right
+  after is not counted in the session's cost. Its coding tool (`dsh`) is no account type here: DeepSeek
+  is an API provider, with a key. Other OpenAI-compatible providers (OpenAI, OpenRouter, Ollama) have no
+  web search here: their agents only `fetch`.
 - **API agents**: their subagents share their agent's model and cannot ask you anything, keep a task list
-  or start subagents of their own; what they use is in the statistics but not in their session's total.
+  or start subagents of their own; what they use is in the statistics but not in their session's total,
+  and neither is what a summary of the conversation used. A subagent's reply that broke off after it
+  showed something is not asked for again: its call fails, and the agent decides. What a subagent
+  thought before a reply that said nothing stays in its card when that reply is asked for again.
   Of an API agent's other calls in one reply, only those that look (`read`, `list`, `search`) run side by
   side. MCP servers behind OAuth are not supported for API agents: static headers only. Anthropic does not
   document clearing old tool results beside its compaction: should it refuse the two together, the app

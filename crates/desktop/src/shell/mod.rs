@@ -9,6 +9,7 @@
 //! loaded sessions, model lists, call events) is applied here.
 
 mod agent_form;
+mod balance;
 mod call;
 mod change;
 mod chart;
@@ -244,6 +245,12 @@ pub struct Shell {
     known_models: KnownModels,
     /// How asking each account where its plan limits stand goes, by connection id (`plan.rs`).
     checks: HashMap<String, plan::Check>,
+    /// What each API provider that tells said its account has left, by connection id (`balance.rs`).
+    balances: HashMap<String, balance::Standing>,
+    /// The time a test's scene is drawn at, where what it shows goes by the hour of the week (a
+    /// balance's peak price): `None` is the clock's.
+    #[cfg(test)]
+    clock: Option<u64>,
     /// The answers being given to the question the agent asks.
     question: Option<QuestionForm>,
     /// A session whose delete button was clicked once: again deletes it.
@@ -330,6 +337,9 @@ impl Shell {
             limits: HashMap::new(),
             known_models: KnownModels::new(),
             checks: HashMap::new(),
+            balances: HashMap::new(),
+            #[cfg(test)]
+            clock: None,
             question: None,
             confirm_delete: None,
             was_on_call: false,
@@ -1554,6 +1564,8 @@ impl Shell {
         let speaking = self.call.as_ref().is_some_and(|call| call.session == session && !call.hold);
         let suggesting = self.suggesting();
         let Some(thread) = self.threads.get_mut(session) else { return };
+        // A reply that is taken back was spoken as it came, on a call: what is left to say of it is not.
+        let unsay = speaking && matches!(event, AgentEvent::TakenBack) && thread.saying();
         thread.session.apply(&event);
         thread.heard(&event);
         // What a subagent's response used is logged too, apart: it is no reply of the session's.
@@ -1566,6 +1578,12 @@ impl Shell {
         // So is what a guess at the next message used: tokens of the account's, and no response to count.
         if let AgentEvent::Guessed { model, usage } = &event
             && let Some(record) = used_apart(&thread.session, model, *usage, 0.0)
+        {
+            actions.push(log_usage(Record { part: true, ..record }, thread, &self.agents, &self.config));
+        }
+        // And what a request that is no reply used (one that summarised the conversation): no response to count.
+        if let AgentEvent::Aside { model, usage, cost } = &event
+            && let Some(record) = used_apart(&thread.session, model, *usage, *cost)
         {
             actions.push(log_usage(Record { part: true, ..record }, thread, &self.agents, &self.config));
         }
@@ -1607,7 +1625,15 @@ impl Shell {
             // Its usage limit stops the turn: what happens next is decided when it has ended.
             AgentEvent::LimitReached => thread.limited = true,
             AgentEvent::Status(status) => thread.status = status,
+            // Entries moved: what was laid out of them is of others now.
             AgentEvent::Summarized(_) => thread.invalidate(),
+            // The reply being written went, to be asked for again: only what was kept of it goes.
+            AgentEvent::TakenBack => {
+                thread.took_back();
+                if unsay {
+                    actions.push(Action::StopSpeaking);
+                }
+            }
             AgentEvent::Remote(_) => {
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
                 // An Antigravity or Grok that opened a session said what the account offers now (its
@@ -1737,6 +1763,10 @@ impl Shell {
         // The turn may have changed files: the side panel reads the repository again.
         if ended && self.current.as_deref() == Some(session) {
             self.refresh_git(actions);
+        }
+        // It spent some of what its provider's account had left, where the provider tells that.
+        if ended && let Some(provider) = self.threads.get(session).map(|thread| ran_on(thread, &self.agents)) {
+            self.balance_spent(&provider);
         }
         if out_of_usage {
             self.limit_stopped(session, actions);

@@ -16,7 +16,16 @@
 //! a model's kept reasoning stays valid; tool outputs are bounded
 //! (`tools.rs`); a reply goes back as it arrived where its wire can take it;
 //! and a conversation that nears the model's context is summarised, by the
-//! server on Anthropic's own API and by a request of ours elsewhere.
+//! server on Anthropic's own API and by a request of ours elsewhere, asked
+//! the way the turn's own requests are so that the provider reads the
+//! conversation from its cache.
+//!
+//! A turn is not given up on lightly. A request that failed is sent again
+//! ([`RETRIES`]), and so is a reply that broke off after it began: what it
+//! showed is taken back ([`AgentEvent::TakenBack`]) rather than left in the
+//! conversation half-said. A reply cut off at the model's output limit is
+//! carried on from ([`CUT_OFF_NOTE`]), and one that says and does nothing
+//! is asked for once more.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -42,9 +51,42 @@ use crate::tools::{self, Risk, Workspace};
 const MAX_ROUNDS: usize = 200;
 /// Most tool calls of one reply that run at the same time.
 const SIDE_BY_SIDE: usize = 8;
-/// Waits before a failed request is sent again, one per failure.
-const RETRIES: [Duration; 4] =
-    [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
+/// Waits before a failed request is sent again, one per failure: about
+/// three minutes in all, which outlasts a rate limit counted by the minute.
+#[cfg(not(test))]
+const RETRIES: [Duration; 6] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_mins(1),
+    Duration::from_mins(1),
+];
+/// The same waits, at the pace of a test.
+#[cfg(test)]
+const RETRIES: [Duration; 6] = [Duration::from_millis(5); 6];
+/// How often a reply that broke off after it began is asked for again:
+/// each time costs what it had written.
+const BROKEN: usize = 2;
+/// Waits before a web search that was too busy to answer is asked again:
+/// its limit is counted by the second.
+#[cfg(not(test))]
+const SEARCH_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// The same waits, at the pace of a test.
+#[cfg(test)]
+const SEARCH_WAITS: [Duration; 2] = [Duration::from_millis(5); 2];
+/// How many replies in a row may be cut off at the model's output limit
+/// before the turn ends.
+const CUT_OFFS: usize = 3;
+/// What a reply that was cut off at the model's output limit ends with.
+const CUT_OFF: &str = "The reply was cut off at the model's output limit.";
+/// What the model reads after such a reply, in the next request and in
+/// every one after it.
+const CUT_OFF_NOTE: &str = "(Your reply was cut off there, at the output limit. What it was still writing is \
+    lost, and a tool call it had begun did not run. Go on from where it stops without repeating it, in smaller \
+    steps: write a long file in parts.)";
+/// What a reply that said and did nothing ends with, once asking again did not help.
+const NOTHING: &str = "The model answered nothing. Say \"continue\" to ask it again.";
 /// How full the context may get before the conversation is summarised.
 const COMPACT_AT: f64 = 0.75;
 /// What an unanswered tool call is answered with when history is replayed.
@@ -65,6 +107,8 @@ const SUBAGENT_NOTE: &str = "(You are a subagent: another agent started you with
     with paths and names. You cannot ask the user anything, keep a task list or start subagents.)";
 /// How the ids of Anthropic's server tool calls start (never one of ours to answer).
 const SERVER_CALL: &str = "server-";
+/// What a message that came with pictures says to a model that takes none.
+const NAMED_ONLY: &str = "\n(You cannot look at pictures: those attached are only named here. Tell the user.)";
 /// What a result that showed a picture says once the model turned out to take none.
 const UNSEEN: &str = "\n(This model cannot look at pictures: it was not shown.)";
 /// What follows a summary made while the agent was at work.
@@ -75,7 +119,7 @@ const CARRY_ON: &str = "\n\n(The conversation was summarised to make room while 
 const SUMMARY_PROMPT: &str = "The conversation is getting long. Write a summary of it to continue from, for \
     yourself: what the user wants, what was decided, what you did (files, commands, results), what is still open, \
     and anything the user said about how they want things done. Be specific: names, paths and numbers. Write only \
-    the summary.";
+    the summary, and call no tools.";
 
 /// An update from a running turn, the same for every engine.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +133,9 @@ pub enum AgentEvent {
     Text(String),
     /// More of its reasoning.
     Thinking(String),
+    /// The response being written is taken back, with what it showed: it
+    /// failed before it was whole and is asked for again.
+    TakenBack,
     /// It called a tool; the result follows in [`AgentEvent::ToolResult`].
     ToolCall(ToolUse),
     /// A tool call's result shows the model a picture; its
@@ -250,6 +297,17 @@ pub enum AgentEvent {
         /// The tokens of its one request.
         usage: Usage,
     },
+    /// What a request that is no reply of the conversation used: one that
+    /// summarised it, or one whose reply was taken back after it was whole.
+    /// Only the statistics count it.
+    Aside {
+        /// The model that was asked.
+        model: String,
+        /// The tokens of its one request.
+        usage: Usage,
+        /// Its cost in USD, when known.
+        cost: f64,
+    },
     /// The turn is over; `problem` says why if it did not end well.
     TurnEnded {
         /// What went wrong, if anything.
@@ -273,8 +331,13 @@ pub enum AgentEvent {
     ForgetReplays,
     /// The provider refused a picture: the model cannot look at any. The
     /// pictures results showed are taken out, each result saying so, and
-    /// none is shown from now on ([`Session::blind`]).
+    /// none is shown from now on ([`Session::blind`]): those the user
+    /// attached go as their paths.
     Blind,
+    /// DeepSeek refused the reasoning that went back to it with the
+    /// conversation: it is asked not to think from now on, which takes none
+    /// back ([`Session::unthinking`]).
+    Unthinking,
 }
 
 /// A message the user sent while a turn was running, for the engine to
@@ -381,6 +444,11 @@ impl Session {
                 Some(Block::Thinking { text }) => text.push_str(more),
                 _ => reply.blocks.push(Block::Thinking { text: more.clone() }),
             }),
+            AgentEvent::TakenBack => {
+                if matches!(self.entries.last(), Some(Entry::Reply(_))) {
+                    self.entries.pop();
+                }
+            }
             AgentEvent::ToolCall(call) => self.with_reply(|reply| reply.blocks.push(Block::Tool(call.clone()))),
             AgentEvent::ToolPicture { id, picture } => {
                 if let Some(call) = self.find_tool(id) {
@@ -447,7 +515,10 @@ impl Session {
             }
             AgentEvent::Summarized(text) => {
                 self.entries.insert(self.summary_end(), Entry::Summary { text: text.clone() });
+                // What was refused of the conversation goes back no more: it may think again.
+                self.unthinking = false;
             }
+            AgentEvent::Unthinking => self.unthinking = true,
             AgentEvent::System(text) => self.system.clone_from(text),
             AgentEvent::Memory(text) => self.memory = Some(text.clone()),
             AgentEvent::ForgetReplays => {
@@ -517,6 +588,7 @@ impl Session {
             | AgentEvent::Subagents(_)
             | AgentEvent::Suggestion(_)
             | AgentEvent::Guessed { .. }
+            | AgentEvent::Aside { .. }
             | AgentEvent::Warning(_)
             | AgentEvent::Working
             | AgentEvent::Permission(_)
@@ -764,6 +836,37 @@ pub fn engine_tools() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
+/// The tools a session's requests offer, in the order they always come:
+/// the app's own, the skills', then those of the user's MCP servers.
+struct Offered {
+    /// The workspace's tools and the engine's own.
+    definitions: Vec<(&'static str, &'static str, Value)>,
+    /// The tool that reads a skill, when the session has skills.
+    skill: Option<(String, Value)>,
+    /// The tools of the user's MCP servers.
+    remote: Vec<McpTool>,
+}
+
+impl Offered {
+    /// The tools as a request names them.
+    fn specs(&self) -> Vec<ToolSpec<'_>> {
+        self.definitions
+            .iter()
+            .map(|(name, description, parameters)| ToolSpec { name, description, parameters })
+            .chain(self.skill.iter().map(|(description, parameters)| ToolSpec {
+                name: crate::skills::TOOL,
+                description,
+                parameters,
+            }))
+            .chain(self.remote.iter().map(|tool| ToolSpec {
+                name: &tool.name,
+                description: &tool.description,
+                parameters: &tool.schema,
+            }))
+            .collect()
+    }
+}
+
 impl ApiEngine {
     /// Runs one turn: answers the latest prompt in `session`, applying every
     /// event to it and passing it to `emit`. Blocks until the turn ends;
@@ -774,6 +877,13 @@ impl ApiEngine {
             emit(event);
         };
         let problem = self.turn(session, inbox, &mut emit).err();
+        // The app reads a turn's failure on its reply. One that no reply says (the context was
+        // full before a reply began, or the turn made its last step) gets a reply to say it.
+        let said = matches!(session.entries.last(), Some(Entry::Reply(reply)) if !reply.problem.is_empty());
+        if let Some(problem) = problem.as_deref().filter(|_| !said && !inbox.stopped()) {
+            emit(session, AgentEvent::ReplyStarted);
+            emit(session, ended(problem));
+        }
         emit(session, AgentEvent::Status(String::new()));
         emit(session, AgentEvent::TurnEnded { problem });
     }
@@ -791,35 +901,9 @@ impl ApiEngine {
         if session.system != self.system {
             emit(session, AgentEvent::System(self.system.clone()));
         }
-        // The app's own tools, then those of the user's MCP servers: always in that order.
-        let mut remote = Vec::new();
-        if let Some(hub) = &self.mcp {
-            // Only the first turn waits for the servers to start.
-            if hub.cold() {
-                emit(session, AgentEvent::Status("Starting the MCP servers…".to_owned()));
-            }
-            let (tools, problems) = hub.tools();
-            remote = tools;
-            // A server that is down costs the agent its tools, not the turn.
-            emit(session, AgentEvent::Status(problems.join(" ")));
-        }
-        let definitions: Vec<_> = tools::definitions().into_iter().chain(engine_tools()).collect();
-        // The skills are those of the session's start, so the tool list stays as it was.
-        let skill = crate::skills::tool(&self.workspace.skills);
-        let specs: Vec<ToolSpec<'_>> = definitions
-            .iter()
-            .map(|(name, description, parameters)| ToolSpec { name, description, parameters })
-            .chain(skill.iter().map(|(description, parameters)| ToolSpec {
-                name: crate::skills::TOOL,
-                description,
-                parameters,
-            }))
-            .chain(remote.iter().map(|tool| ToolSpec {
-                name: &tool.name,
-                description: &tool.description,
-                parameters: &tool.schema,
-            }))
-            .collect();
+        let offered = self.offered(session, emit);
+        let specs = offered.specs();
+        let Offered { definitions, skill, remote } = &offered;
         // How much of each kind the request holds, in characters: what tells its tokens apart.
         let memory = [crate::agent::PROJECT_HEADING]
             .iter()
@@ -837,7 +921,80 @@ impl ApiEngine {
             ("Skills", spec_size(skills)),
             ("Memory files", notes.chars().count()),
         ];
-        self.work(session, &specs, &remote, inbox, emit, Some(&fixed))
+        self.work(session, &specs, remote, inbox, emit, Some(&fixed))
+    }
+
+    /// The tools the session's requests offer, the same in every one of
+    /// them: the list is part of what a provider caches.
+    fn offered(&self, session: &mut Session, emit: &mut dyn FnMut(&mut Session, AgentEvent)) -> Offered {
+        // The app's own tools, then those of the user's MCP servers: always in that order.
+        let mut remote = Vec::new();
+        if let Some(hub) = &self.mcp {
+            // Only the first turn waits for the servers to start.
+            if hub.cold() {
+                emit(session, AgentEvent::Status("Starting the MCP servers…".to_owned()));
+            }
+            let (tools, problems) = hub.tools();
+            remote = tools;
+            // A server that is down costs the agent its tools, not the turn.
+            emit(session, AgentEvent::Status(problems.join(" ")));
+        }
+        let mut definitions: Vec<_> = tools::definitions().into_iter().chain(engine_tools()).collect();
+        // A provider's own web search comes last: what stands before it is every session's.
+        if self.client.searches() {
+            definitions.push(crate::deepseek::search_tool());
+        }
+        Offered {
+            definitions,
+            // The skills are those of the session's start, so the tool list stays as it was.
+            skill: crate::skills::tool(&self.workspace.skills),
+            remote,
+        }
+    }
+
+    /// A request for a reply, shaped as every request of the session is:
+    /// the same instructions, tools, effort and cache key around `input`.
+    fn request<'a>(&'a self, input: &'a [InputItem], specs: &'a [ToolSpec<'a>], key: &'a str) -> ResponseRequest<'a> {
+        ResponseRequest {
+            model: &self.model,
+            instructions: &self.system,
+            reasoning: self.effort.as_deref(),
+            input,
+            tools: specs,
+            web: self.web,
+            cache_key: Some(key),
+            // DeepSeek's own limit is too low to write a file of any size under.
+            max_output: self
+                .pricing
+                .as_ref()
+                .filter(|_| self.client.deepseek)
+                .and_then(|model| crate::deepseek::output_cap(model.max_output_tokens)),
+        }
+    }
+
+    /// What a request that used `usage` cost, in USD: the model's listed
+    /// price, as its provider charges it at this hour.
+    fn cost(&self, usage: Usage) -> f64 {
+        self.cost_at(usage, crate::session::unix_now())
+    }
+
+    /// What a request that used `usage` cost at the time `at` (Unix seconds).
+    fn cost_at(&self, usage: Usage, at: u64) -> f64 {
+        self.pricing.as_ref().map_or(0.0, |model| model.cost(usage)) * self.client.price_factor(at)
+    }
+
+    /// Whether the model takes no pictures: its provider lists it without
+    /// them, or refused one in this session.
+    fn blind(&self, session: &Session) -> bool {
+        self.workspace.blind || session.blind
+    }
+
+    /// What the user reads of a failure that ends the turn.
+    fn tell(&self, error: &Error) -> String {
+        if self.client.deepseek && matches!(error, Error::Api { status: 402, .. }) {
+            return crate::deepseek::OUT_OF_BALANCE.to_owned();
+        }
+        error.report()
     }
 
     /// The loop of one conversation: ask the model, run the tools it calls,
@@ -857,6 +1014,12 @@ impl ApiEngine {
         let mut window = self.window(session);
         // Summarising is tried once until a reply shows it helped.
         let mut may_compact = true;
+        // How many replies in a row were cut off, and whether an empty one may still be asked for again:
+        // both start over with a reply that is whole.
+        let (mut cut_offs, mut may_ask_again) = (0, true);
+        // What the calls just run cost beside tokens (a web search), in USD: the reply that reads
+        // their results carries it. A turn that ends before another reply leaves it uncounted.
+        let mut owed = 0.0;
         for _ in 0..if nested { SUB_ROUNDS } else { MAX_ROUNDS } {
             if inbox.stopped() {
                 return Ok(());
@@ -865,9 +1028,10 @@ impl ApiEngine {
             let full = window > 0 && session.context_tokens() as f64 > window as f64 * COMPACT_AT;
             if full && !self.client.first_party && may_compact {
                 may_compact = false;
-                self.compact(session, inbox, emit)?;
+                // It still fits: asked as the turn asks, the provider reads it from its cache.
+                self.compact(session, specs, inbox, emit, true)?;
             }
-            let completion = match self.respond(session, specs, inbox, emit) {
+            let completion = match self.respond(session, specs, inbox, emit, nested) {
                 Ok(Some(completion)) => completion,
                 Ok(None) => return Ok(()),
                 Err(e) if e.is_context_overflow() && may_compact => {
@@ -879,16 +1043,31 @@ impl ApiEngine {
                         }
                     }
                     may_compact = false;
-                    self.compact(session, inbox, emit)?;
+                    self.compact(session, specs, inbox, emit, false)?;
                     continue;
                 }
-                Err(e) => return Err(e.report()),
+                Err(e) => return Err(self.tell(&e)),
             };
             may_compact = true;
+            // A reply that says and does nothing is no answer: it is asked for once more.
+            let nothing = completion.incomplete.is_none()
+                && completion.tool_calls.is_empty()
+                && !completion.paused
+                && says_nothing(session);
+            if nothing && may_ask_again && !inbox.stopped() {
+                may_ask_again = false;
+                emit(session, AgentEvent::TakenBack);
+                if !completion.usage.is_empty() {
+                    let (model, usage) = (self.model.clone(), completion.usage);
+                    emit(session, AgentEvent::Aside { model, usage, cost: self.cost(usage) });
+                }
+                continue;
+            }
             let problem = match completion.incomplete.as_deref() {
+                None if nothing => NOTHING.to_owned(),
                 None => String::new(),
                 Some("refusal") => "The model declined to answer this.".to_owned(),
-                Some("max_output_tokens") => "The reply was cut off at the model's output limit.".to_owned(),
+                Some("max_output_tokens") => CUT_OFF.to_owned(),
                 Some(other) => format!("The reply stopped early ({other})."),
             };
             // A cut-off reply's calls may be half-written: they never run,
@@ -904,7 +1083,7 @@ impl ApiEngine {
                 };
                 emit(session, AgentEvent::ToolCall(call));
             }
-            let cost = self.pricing.as_ref().map_or(0.0, |model| model.cost(completion.usage));
+            let cost = self.cost(completion.usage) + std::mem::take(&mut owed);
             let raw = if finished { completion.content } else { Vec::new() };
             emit(
                 session,
@@ -928,8 +1107,15 @@ impl ApiEngine {
                 emit(session, AgentEvent::Context(context_parts(fixed, session.context_tokens())));
             }
             if !finished {
+                // What was cut off at the output limit is carried on from: the next request tells
+                // the model so (`history`), a few times in a row at most.
+                if problem == CUT_OFF && cut_offs < CUT_OFFS && !inbox.stopped() {
+                    cut_offs += 1;
+                    continue;
+                }
                 return Err(problem);
             }
+            (cut_offs, may_ask_again) = (0, true);
             if calls.is_empty() && !completion.paused {
                 // What the user sent meanwhile is answered in this turn.
                 if !nested && Self::take_follow_ups(session, inbox, emit) {
@@ -937,7 +1123,7 @@ impl ApiEngine {
                 }
                 return Ok(());
             }
-            self.run_calls(&calls, specs, remote, inbox, session, emit, nested);
+            self.run_calls(&calls, specs, remote, inbox, session, emit, (nested, &mut owed));
             // What the user sent while the tools ran goes after their results.
             if !nested {
                 Self::take_follow_ups(session, inbox, emit);
@@ -969,7 +1155,8 @@ impl ApiEngine {
     /// run side by side, as nothing they do can change what another sees,
     /// and so do subagents started one after another; any other call runs
     /// alone, after those before it. In a subagent (`nested`), the engine's
-    /// own tools are refused.
+    /// own tools are refused. What a call costs beside tokens is added to
+    /// `owed`.
     #[expect(clippy::too_many_arguments, reason = "the loop's state, passed on as it is")]
     fn run_calls(
         &self,
@@ -979,7 +1166,7 @@ impl ApiEngine {
         inbox: &Inbox,
         session: &mut Session,
         emit: &mut dyn FnMut(&mut Session, AgentEvent),
-        nested: bool,
+        (nested, owed): (bool, &mut f64),
     ) {
         let cancel: &AtomicBool = &inbox.cancel;
         let ours = |call: &ToolCall| !remote.iter().any(|tool| tool.name == call.name);
@@ -998,7 +1185,7 @@ impl ApiEngine {
                 .map_while(|call| self.looks(call, remote).map(|input| (call, input)))
                 .collect();
             if looking.len() < 2 || inbox.stopped() {
-                let result = self.execute(call, remote, inbox, session, emit, nested);
+                let result = self.execute(call, remote, inbox, session, emit, (nested, owed));
                 self.report(call, result, session, emit);
                 rest = after;
                 continue;
@@ -1132,6 +1319,7 @@ impl ApiEngine {
                 }
                 AgentEvent::ToolResult { .. }
                 | AgentEvent::ToolPicture { .. }
+                | AgentEvent::Aside { .. }
                 | AgentEvent::Permission(_)
                 | AgentEvent::PermissionGone(_) => Some(event),
                 AgentEvent::Status(text) if !text.is_empty() => Some(AgentEvent::Activity { id: parent.clone(), text }),
@@ -1191,7 +1379,9 @@ impl ApiEngine {
         !taken.is_empty()
     }
 
-    /// One streamed response, retried while the provider asks for patience.
+    /// One streamed response, asked for again while that may help: a request
+    /// that failed, as often as [`RETRIES`] has waits, and a reply that broke
+    /// off [`BROKEN`] times of those ([`may_retry`]; `nested`: a subagent's).
     /// `Ok(None)` when the turn was stopped.
     fn respond(
         &self,
@@ -1199,22 +1389,18 @@ impl ApiEngine {
         specs: &[ToolSpec<'_>],
         inbox: &Inbox,
         emit: &mut dyn FnMut(&mut Session, AgentEvent),
+        nested: bool,
     ) -> Result<Option<Completion>, Error> {
         let wire = self.client.wire(&self.model);
         let key = session.id.clone();
-        let mut failures = 0;
+        let (mut failures, mut broken) = (0, 0);
         let (mut forgot, mut blinded) = (false, false);
         loop {
-            let input = history(&session.entries, Some((wire, &self.model)));
-            let request = ResponseRequest {
-                model: &self.model,
-                instructions: &self.system,
-                reasoning: self.effort.as_deref(),
-                input: &input,
-                tools: specs,
-                web: self.web,
-                cache_key: Some(&key),
-            };
+            let input = history(&session.entries, Some((wire, &self.model)), self.blind(session));
+            let mut request = self.request(&input, specs, &key);
+            if session.unthinking {
+                request.reasoning = Some(crate::deepseek::OFF);
+            }
             emit(session, AgentEvent::ReplyStarted);
             let (mut completion, mut written, mut server_tools) = (None, false, 0u32);
             let result = self.client.stream_response(&request, &inbox.cancel, |event| match event {
@@ -1255,44 +1441,56 @@ impl ApiEngine {
                 },
                 (Err(e), _) => e,
             };
-            // The empty reply it started is taken back when it is asked for again.
-            let take_back = |session: &mut Session| {
-                if let Some(Entry::Reply(reply)) = session.entries.last()
-                    && reply.blocks.is_empty()
-                {
-                    session.entries.pop();
-                }
-            };
+            // The reply it started is taken back whenever it is asked for again: in the engine's
+            // conversation and in the app's, which is told.
+            //
             // Anthropic refuses reasoning kept under a conversation that
             // changed since (a reply saved before the prompt was kept): from
             // here on those replies go back as plain text and calls.
             if wire == Wire::Messages && !written && !forgot && refuses_replay(&error) && replays_kept(session) {
                 forgot = true;
-                take_back(session);
+                emit(session, AgentEvent::TakenBack);
                 emit(session, AgentEvent::ForgetReplays);
                 continue;
             }
             // A model that cannot look at pictures is shown none from now on.
-            if !written && !blinded && refuses_pictures(&error) && shows_pictures(session) {
+            let pictured = shows_pictures(session) || (!session.blind && attaches_pictures(session));
+            if !written && !blinded && refuses_pictures(&error) && pictured {
                 blinded = true;
-                take_back(session);
+                emit(session, AgentEvent::TakenBack);
                 emit(session, AgentEvent::Blind);
+                continue;
+            }
+            // DeepSeek wants the reasoning of every reply back while it thinks. Should it refuse what
+            // went back all the same, the conversation goes on without thinking, which asks for none.
+            let thinking = crate::deepseek::thinks(request.reasoning);
+            if self.client.deepseek && !written && thinking && crate::deepseek::refuses_reasoning(&error) {
+                emit(session, AgentEvent::TakenBack);
+                emit(session, AgentEvent::Unthinking);
+                if !nested {
+                    emit(session, AgentEvent::Note(crate::deepseek::UNTHINKING.to_owned()));
+                }
                 continue;
             }
             // A full context is the caller's to deal with, by summarising.
             if error.is_context_overflow() && !written {
-                take_back(session);
+                emit(session, AgentEvent::TakenBack);
                 return Err(error);
             }
-            // Only a reply that showed nothing yet is asked for again.
-            let wait = RETRIES.get(failures).copied().filter(|_| error.is_retryable() && !written);
+            // A reply that broke off (the connection closed on it, or its last line came in half)
+            // is asked for again like a request that failed, but not as often.
+            let half = matches!(error, Error::Decode(_));
+            let broke = written || half;
+            let may = may_retry((written, half), nested, broken);
+            let wait = RETRIES.get(failures).copied().filter(|_| may && (half || error.is_retryable()));
             let Some(wait) = wait else {
-                emit(session, ended(&error.report()));
+                emit(session, ended(&self.tell(&error)));
                 return Err(error);
             };
             failures += 1;
+            broken += usize::from(broke);
             let wait = error.retry_after().unwrap_or(wait);
-            take_back(session);
+            emit(session, AgentEvent::TakenBack);
             emit(session, AgentEvent::Status(format!("{error}. Trying again in {}s…", wait.as_secs().max(1))));
             if !inbox.pause(wait) {
                 return Ok(None);
@@ -1302,8 +1500,10 @@ impl ApiEngine {
     }
 
     /// Decides whether `call` may run, asks if it must, and runs it: one
-    /// of the app's own tools, one of the engine's, or one of an MCP
-    /// server's (`remote`). `Err` is the failure or refusal the model reads.
+    /// of the app's own tools, one of the engine's, the provider's web
+    /// search, or one of an MCP server's (`remote`). `Err` is the failure or
+    /// refusal the model reads. What it costs beside tokens is added to
+    /// `owed`.
     fn execute(
         &self,
         call: &ToolCall,
@@ -1311,7 +1511,7 @@ impl ApiEngine {
         inbox: &Inbox,
         session: &mut Session,
         emit: &mut dyn FnMut(&mut Session, AgentEvent),
-        nested: bool,
+        (nested, owed): (bool, &mut f64),
     ) -> Result<String, String> {
         if inbox.stopped() {
             return Err("Stopped by the user before it ran.".to_owned());
@@ -1347,7 +1547,35 @@ impl ApiEngine {
         }
         match (theirs, &self.mcp) {
             (Some(tool), Some(hub)) => hub.call(tool, &input, &inbox.cancel),
+            _ if call.name == crate::deepseek::SEARCH && self.client.searches() => self.search(&input, inbox, owed),
             _ => tools::run(&call.name, &input, &self.workspace, &inbox.cancel),
+        }
+    }
+
+    /// Searches the web for the model, with the search engine of the
+    /// session's own provider, and returns the pages found for it to read.
+    /// One that was too busy to answer is asked again after a moment
+    /// ([`SEARCH_WAITS`]); one that found something adds its price to
+    /// `owed`. `Err` is the failure the model reads.
+    fn search(&self, input: &Value, inbox: &Inbox, owed: &mut f64) -> Result<String, String> {
+        let body = crate::deepseek::search_body(input)?;
+        let mut waits = SEARCH_WAITS.iter();
+        loop {
+            let error = match self.client.search(&body) {
+                Ok((pages, found)) => {
+                    if found > 0 {
+                        *owed += crate::deepseek::SEARCH_PRICE;
+                    }
+                    return Ok(pages);
+                }
+                Err(error) => error,
+            };
+            let Some(wait) = waits.next().filter(|_| error.is_retryable()) else {
+                return Err(format!("The search failed: {}", self.tell(&error)));
+            };
+            if !inbox.pause(*wait) {
+                return Err("Stopped by the user before it ran.".to_owned());
+            }
         }
     }
 
@@ -1420,49 +1648,90 @@ impl ApiEngine {
     /// before the latest prompt when the turn has only just begun, and of
     /// everything, the turn's own work included, once it is under way
     /// (what fills a context mid-turn is that work).
+    ///
+    /// A conversation that still `fits` is asked about the way the turn's
+    /// own requests are (the same tools `specs`, its replies as they
+    /// arrived, the same effort and cache key), so that the provider reads
+    /// it from its cache and only the summary is paid in full. One that
+    /// outgrew the context, or whose model answered that with anything but
+    /// a summary, is asked about in plain words: its replies as text and
+    /// calls, no pictures, no tools, which is the least it can be.
     fn compact(
         &self,
         session: &mut Session,
+        specs: &[ToolSpec<'_>],
         inbox: &Inbox,
         emit: &mut dyn FnMut(&mut Session, AgentEvent),
+        fits: bool,
     ) -> Result<(), String> {
-        let Some(earlier) = session.entries.get(..session.summary_end()).filter(|earlier| !earlier.is_empty()) else {
+        let end = session.summary_end();
+        if end == 0 {
             return Err("This prompt alone does not fit the model's context.".to_owned());
-        };
-        let mut input = history(earlier, None);
-        // The words are what is summarised; pictures would only cost.
-        for item in &mut input {
-            if let InputItem::ToolOutput { picture, .. } = item {
-                *picture = None;
-            }
         }
-        input.push(InputItem::text(Role::User, SUMMARY_PROMPT));
         emit(session, AgentEvent::Status("Summarising the conversation to make room…".to_owned()));
-        let request = ResponseRequest {
-            model: &self.model,
-            instructions: &self.system,
-            reasoning: None,
-            input: &input,
-            tools: &[],
-            web: false,
-            cache_key: None,
-        };
-        let mut summary = String::new();
-        let result = self.client.stream_response(&request, &inbox.cancel, |event| {
-            if let StreamEvent::Text(text) = event {
-                summary.push_str(&text);
+        let (wire, key) = (self.client.wire(&self.model), session.id.clone());
+        let (mut summary, mut failure) = (String::new(), None);
+        for cached in [true, false] {
+            if (cached && !fits) || inbox.stopped() {
+                continue;
             }
-        });
-        emit(session, AgentEvent::Status(String::new()));
-        match result {
-            Ok(true) if !summary.trim().is_empty() => {
-                emit(session, AgentEvent::Summarized(summary.trim().to_owned()));
-                Ok(())
+            let earlier = session.entries.get(..end).unwrap_or_default();
+            let mut input = history(earlier, cached.then_some((wire, self.model.as_str())), self.blind(session));
+            if !cached {
+                // The words are what is summarised; pictures would only cost.
+                for item in &mut input {
+                    if let InputItem::ToolOutput { picture, .. } = item {
+                        *picture = None;
+                    }
+                }
             }
-            Ok(_) if inbox.stopped() => Err("Stopped.".to_owned()),
-            Ok(_) => Err("The conversation is too long for this model, and it could not be summarised.".to_owned()),
-            Err(e) => Err(format!("The conversation is too long for this model, and summarising it failed: {e}")),
+            input.push(InputItem::text(Role::User, SUMMARY_PROMPT));
+            let request = if cached {
+                // As the turn asks, also where it asks without thinking.
+                let reasoning = if session.unthinking { Some(crate::deepseek::OFF) } else { self.effort.as_deref() };
+                ResponseRequest { reasoning, ..self.request(&input, specs, &key) }
+            } else {
+                ResponseRequest {
+                    reasoning: None,
+                    tools: &[],
+                    web: false,
+                    cache_key: None,
+                    ..self.request(&input, &[], &key)
+                }
+            };
+            let (mut written, mut done) = (String::new(), None);
+            let result = self.client.stream_response(&request, &inbox.cancel, |event| match event {
+                StreamEvent::Text(text) => written.push_str(&text),
+                StreamEvent::Completed(completion) => done = Some(completion),
+                StreamEvent::Reasoning(_) | StreamEvent::ServerTool { .. } => {}
+            });
+            // It is no reply of the conversation: what it used is counted apart.
+            if let Some(usage) = done.as_ref().map(|done| done.usage).filter(|usage| !usage.is_empty()) {
+                emit(session, AgentEvent::Aside { model: self.model.clone(), usage, cost: self.cost(usage) });
+            }
+            // A model that reached for its tools was not summarising.
+            let called = done.is_some_and(|done| !done.tool_calls.is_empty());
+            match result {
+                Ok(true) if !called && !written.trim().is_empty() => {
+                    summary = written;
+                    break;
+                }
+                Ok(_) => failure = None,
+                Err(error) => failure = Some(error),
+            }
         }
+        emit(session, AgentEvent::Status(String::new()));
+        if !summary.is_empty() {
+            emit(session, AgentEvent::Summarized(summary.trim().to_owned()));
+            return Ok(());
+        }
+        if inbox.stopped() {
+            return Err("Stopped.".to_owned());
+        }
+        Err(match failure {
+            None => "The conversation is too long for this model, and it could not be summarised.".to_owned(),
+            Some(e) => format!("The conversation is too long for this model, and summarising it failed: {e}"),
+        })
     }
 
     /// `/compact`: summarises the conversation now, so the next turn starts
@@ -1474,7 +1743,8 @@ impl ApiEngine {
         };
         // The latest prompt is answered: everything so far is summarised.
         let problem = if session.working() {
-            self.compact(session, inbox, &mut emit).err()
+            let offered = self.offered(session, &mut emit);
+            self.compact(session, &offered.specs(), inbox, &mut emit, true).err()
         } else {
             Some("There is nothing to summarise yet.".to_owned())
         };
@@ -1596,9 +1866,43 @@ fn refuses_pictures(error: &Error) -> bool {
             .any(|words| message.contains(words))
 }
 
+/// Whether a reply that failed may be asked for again, `broken` ones before
+/// it in this request: always while it had not begun, and one that broke
+/// off (it had `written` something, or its last line came in `half`)
+/// [`BROKEN`] times at most. What a subagent (`nested`) wrote is part of
+/// its call by then and cannot be taken back: that one is not asked again.
+fn may_retry((written, half): (bool, bool), nested: bool, broken: usize) -> bool {
+    if !written && !half {
+        return true;
+    }
+    broken < BROKEN && !(nested && written)
+}
+
+/// Whether the reply `session` ends with says and does nothing: no words
+/// and no call, whatever it thought.
+fn says_nothing(session: &Session) -> bool {
+    let Some(Entry::Reply(reply)) = session.entries.last() else { return false };
+    reply.blocks.iter().all(|block| match block {
+        Block::Text { text } => text.trim().is_empty(),
+        Block::Thinking { .. } => true,
+        Block::Tool(_) => false,
+    })
+}
+
 /// Whether a picture a result showed goes with `session`'s next request.
 fn shows_pictures(session: &Session) -> bool {
     session.entries.iter().any(|entry| matches!(entry, Entry::Reply(reply) if shown(&reply.blocks)))
+}
+
+/// Whether the user sent `session` a picture, which goes with its requests
+/// to a model that takes them.
+fn attaches_pictures(session: &Session) -> bool {
+    session.entries.iter().any(|entry| matches!(entry, Entry::User { files, .. } if pictured(files)))
+}
+
+/// Whether one of `files` is a picture, by its name.
+fn pictured(files: &[String]) -> bool {
+    files.iter().any(|file| attach::media_type(file).is_some())
 }
 
 /// Whether a result among `blocks`, a subagent's included, showed a picture.
@@ -1663,10 +1967,16 @@ fn context_parts(fixed: &[(&str, usize)], total: u64) -> Vec<ContextPart> {
 
 /// The request input for `entries`, from the latest summary on. A reply
 /// goes back as it arrived when the wire and model it is `sent_to` can
-/// take it (see [`replays`]), else as text and calls; `None`
-/// sends every reply as text and calls. Every call is answered, as every
-/// API requires, and a call's picture goes with its result.
-fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>) -> Vec<InputItem> {
+/// take it (see [`replays`]), else as it was made: what it said, then its
+/// calls together, then their results (and before them, over Chat
+/// Completions, what it thought, for the provider that wants that back);
+/// `None` sends every reply as text and calls. Every call is answered, as
+/// every API requires, and a call's picture goes with its result. A reply
+/// that was cut off at the output limit is followed by a line that says so.
+/// A model that takes no pictures (`blind`) gets those the user attached
+/// as it gets any other file, by their paths, and is told why.
+fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>, blind: bool) -> Vec<InputItem> {
+    let thoughts = matches!(sent_to, Some((Wire::Chat, _)));
     let start = entries.iter().rposition(|e| matches!(e, Entry::Summary { .. })).unwrap_or(0);
     let entries = entries.get(start..).unwrap_or_default();
     let mut input = Vec::new();
@@ -1682,11 +1992,15 @@ fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>) -> Vec<InputItem> {
             }
             Entry::User { text, note, files } => {
                 // Pictures first, then the words (and the paths of whatever is no picture).
-                let (images, named) = attach::split(files);
+                let (images, named) =
+                    if blind { (Vec::new(), files.iter().map(String::as_str).collect()) } else { attach::split(files) };
                 input.extend(
                     images.into_iter().map(|image| InputItem::Image { media_type: image.media_type, data: image.data }),
                 );
-                let text = attach::with_paths(text, &named);
+                let mut text = attach::with_paths(text, &named);
+                if blind && pictured(files) {
+                    text.push_str(NAMED_ONLY);
+                }
                 input.push(InputItem::text(
                     Role::User,
                     if note.is_empty() { text } else { format!("{note}\n\n{text}") },
@@ -1698,12 +2012,16 @@ fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>) -> Vec<InputItem> {
                 if replayed {
                     input.push(InputItem::Replay(reply.raw.clone()));
                 }
-                let mut said = String::new();
-                let mut outputs = Vec::new();
+                let (mut said, mut thought) = (String::new(), String::new());
+                let (mut calls, mut outputs) = (Vec::new(), Vec::new());
                 for block in &reply.blocks {
                     match block {
                         Block::Text { text } => said.push_str(text),
-                        Block::Thinking { .. } => {}
+                        Block::Thinking { text } => {
+                            if thoughts && !replayed {
+                                thought.push_str(text);
+                            }
+                        }
                         Block::Tool(call) => {
                             // Among replayed blocks, only our own calls await an answer;
                             // Anthropic's server tools mean nothing anywhere else.
@@ -1719,7 +2037,7 @@ fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>) -> Vec<InputItem> {
                                     name: call.name.clone(),
                                     arguments: call.input.clone(),
                                 };
-                                outputs.push(InputItem::ToolCall(call));
+                                calls.push(InputItem::ToolCall(call));
                             }
                             outputs.push(InputItem::ToolOutput {
                                 call_id: call.id.clone(),
@@ -1730,10 +2048,17 @@ fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>) -> Vec<InputItem> {
                         }
                     }
                 }
-                if !replayed && !said.trim().is_empty() {
-                    input.push(InputItem::text(Role::Assistant, said));
+                let said = Some(said).filter(|said| !replayed && !said.trim().is_empty());
+                // A thought goes with the reply it led to: one that said and did nothing has none.
+                if !thought.trim().is_empty() && (said.is_some() || !calls.is_empty()) {
+                    input.push(InputItem::Thought(thought));
                 }
+                input.extend(said.map(|said| InputItem::text(Role::Assistant, said)));
+                input.extend(calls);
                 input.extend(outputs);
+                if reply.problem == CUT_OFF {
+                    input.push(InputItem::text(Role::User, CUT_OFF_NOTE));
+                }
             }
         }
     }
@@ -1827,7 +2152,7 @@ mod tests {
         assert!(matches!(&session.entries[2], Entry::Note { text } if text == "Summarised"));
         assert!(matches!(&session.entries[3], Entry::Reply(reply) if reply.blocks.len() == 1));
         assert!(
-            history(&session.entries, None)
+            history(&session.entries, None, false)
                 .iter()
                 .all(|item| !matches!(item, InputItem::Message { text, .. } if text.contains("Summarised")))
         );
@@ -1898,7 +2223,7 @@ mod tests {
                 ..Reply::default()
             }),
         ];
-        let claude = history(&entries, Some((Wire::Messages, "another-claude")));
+        let claude = history(&entries, Some((Wire::Messages, "another-claude")), false);
         assert_eq!(claude[0], InputItem::text(Role::User, "Summary of the conversation so far:\n\nEarlier."));
         assert_eq!(claude[1], InputItem::text(Role::User, "(on a call)\n\nhi"));
         assert_eq!(claude[2], InputItem::Replay(raw), "Claude's API leaves out what another model cannot read");
@@ -1908,7 +2233,7 @@ mod tests {
         );
         assert_eq!(claude.len(), 4, "the server's own tool is not answered");
 
-        for other in [history(&entries, None), history(&entries, Some((Wire::Chat, "m")))] {
+        for other in [history(&entries, None, false), history(&entries, Some((Wire::Chat, "m")), false)] {
             assert_eq!(other[2], InputItem::text(Role::Assistant, "Looking."));
             assert!(matches!(&other[3], InputItem::ToolCall(call) if call.call_id == "t1"), "no server call");
             assert!(matches!(&other[4], InputItem::ToolOutput { call_id, .. } if call_id == "t1"));
@@ -1932,7 +2257,7 @@ mod tests {
             Entry::User { text: "go".into(), note: String::new(), files: Vec::new() },
             reply(Wire::Chat, "deepseek-reasoner", chat.clone()),
         ];
-        let same = history(&entries, Some((Wire::Chat, "deepseek-reasoner")));
+        let same = history(&entries, Some((Wire::Chat, "deepseek-reasoner")), false);
         assert_eq!(same[1], InputItem::Replay(vec![chat]));
         assert!(matches!(&same[2], InputItem::ToolOutput { call_id, .. } if call_id == "c1"));
         // Another model, or another wire, gets text and calls.
@@ -1941,7 +2266,7 @@ mod tests {
             (Wire::Responses, "deepseek-reasoner"),
             (Wire::Messages, "deepseek-reasoner"),
         ] {
-            let other = history(&entries, Some((wire, model)));
+            let other = history(&entries, Some((wire, model)), false);
             assert!(matches!(&other[1], InputItem::ToolCall(call) if call.call_id == "c1"), "{wire:?} {model}");
         }
         let item = json!({ "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" });
@@ -1949,7 +2274,7 @@ mod tests {
             Entry::User { text: "go".into(), note: String::new(), files: Vec::new() },
             reply(Wire::Responses, "gpt-5.6", item),
         ];
-        let responses = history(&entries, Some((Wire::Responses, "gpt-5.6")));
+        let responses = history(&entries, Some((Wire::Responses, "gpt-5.6")), false);
         assert!(matches!(&responses[1], InputItem::Replay(_)) && responses.len() == 3);
 
         // A picture a result showed goes with it, every time.
@@ -1959,7 +2284,7 @@ mod tests {
         let picture = Picture { media_type: "image/png".into(), data: "AAAA".into() };
         session.apply(&AgentEvent::ToolPicture { id: "r1".into(), picture: picture.clone() });
         session.apply(&AgentEvent::ToolResult { id: "r1".into(), output: "A picture.".into(), is_error: false });
-        let input = history(&session.entries, None);
+        let input = history(&session.entries, None, false);
         assert!(matches!(&input[2], InputItem::ToolOutput { picture: Some(shown), .. } if *shown == picture));
 
         // Anthropic refused the kept reasoning: Claude's replies go back plain from then on.
@@ -2012,7 +2337,7 @@ mod tests {
         assert!(!refuses_pictures(&refused(429, "image generation rate limit; only 5 per minute")));
         session.apply(&AgentEvent::Blind);
         assert!(session.blind && !shows_pictures(&session));
-        let input = history(&session.entries, None);
+        let input = history(&session.entries, None, false);
         assert!(
             matches!(&input[2], InputItem::ToolOutput { picture: None, output, .. } if output.ends_with("it was not shown.)")),
             "{:?}",
@@ -2033,7 +2358,7 @@ mod tests {
         assert!(session.working());
         session.apply(&AgentEvent::Summarized("Read main; next the parser.".into()));
         assert!(matches!(session.entries.last(), Some(Entry::Summary { .. })), "after the turn's work");
-        let input = history(&session.entries, None);
+        let input = history(&session.entries, None, false);
         assert_eq!(input.len(), 1);
         let InputItem::Message { role: Role::User, text } = &input[0] else { panic!("the summary") };
         assert!(text.contains("Read main") && text.ends_with("leaves off.)"));
@@ -2130,7 +2455,7 @@ mod tests {
         assert!(matches!(&seen[..], [AgentEvent::FollowUp { id, note, .. }] if id == "f1" && note == FOLLOW_UP));
         // The model reads it after the result, with the note that says when it came; nothing before changed.
         for replay in [Some((Wire::Messages, "m")), None] {
-            let input = history(&session.entries, replay);
+            let input = history(&session.entries, replay, false);
             let n = input.len();
             assert!(matches!(&input[n - 2], InputItem::ToolOutput { call_id, .. } if call_id == "t1"));
             let InputItem::Message { role: Role::User, text } = &input[n - 1] else { panic!("the follow-up is last") };
@@ -2177,10 +2502,14 @@ mod tests {
                         let mut out = String::from(
                             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
                         );
-                        for chunk in chunks {
+                        // A chunk that says `cut` hangs up there: the reply never ends.
+                        let whole = chunks.iter().all(|chunk| chunk.get("cut").is_none());
+                        for chunk in chunks.iter().take_while(|chunk| chunk.get("cut").is_none()) {
                             let _ = write!(out, "data: {chunk}\n\n");
                         }
-                        out.push_str("data: [DONE]\n\n");
+                        if whole {
+                            out.push_str("data: [DONE]\n\n");
+                        }
                         out
                     };
                     let mut stream = stream;
@@ -2197,6 +2526,664 @@ mod tests {
             json!({ "choices": [{ "delta": { "content": words } }] }),
             json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 100, "completion_tokens": 5 } }),
         ]
+    }
+
+    /// The chunks of a reply that breaks off after `words`: the connection
+    /// closes on it without its end.
+    fn breaks_after(words: &str) -> Vec<Value> {
+        vec![json!({ "choices": [{ "delta": { "content": words } }] }), json!({ "cut": true })]
+    }
+
+    /// A refusal with `status` that says `message`.
+    fn refuses(status: u16, message: &str) -> Vec<Value> {
+        vec![json!({ "status": status, "body": { "error": { "message": message, "type": "invalid_request_error" } } })]
+    }
+
+    /// What a conversation holds, a line per entry: a reply with what it
+    /// said, `failed` where it ended badly.
+    fn shape(session: &Session) -> Vec<String> {
+        let line = |entry: &Entry| match entry {
+            Entry::User { text, .. } => format!("user: {text}"),
+            Entry::Reply(reply) => {
+                let said = reply.blocks.iter().filter_map(|block| match block {
+                    Block::Text { text } => Some(text.as_str()),
+                    _ => None,
+                });
+                format!("{}: {}", if reply.problem.is_empty() { "reply" } else { "failed" }, said.collect::<String>())
+            }
+            Entry::Summary { text } => format!("summary: {text}"),
+            Entry::Note { text } => format!("note: {text}"),
+        };
+        session.entries.iter().map(line).collect()
+    }
+
+    /// Runs one turn on "Hi" through `client`, with the engine as `change`
+    /// leaves it. Returns the engine's conversation, the app's (which only
+    /// hears the events, as the app does) and the events.
+    fn turn_through(client: Client, change: impl FnOnce(&mut ApiEngine)) -> (Session, Session, Vec<AgentEvent>) {
+        let mut engine = engine_in(&std::env::temp_dir(), client, Autonomy::Full);
+        change(&mut engine);
+        let (_control, inbox) = Control::new();
+        let mut session = Session::new("a");
+        session.prompt("Hi", "");
+        let (mut heard, mut events) = (session.clone(), Vec::new());
+        engine.run(&mut session, &inbox, &mut |event| {
+            heard.apply(&event);
+            events.push(event);
+        });
+        (session, heard, events)
+    }
+
+    /// How the turn that gave `events` ended: its problem, if it had one.
+    fn ending(events: &[AgentEvent]) -> Option<String> {
+        let Some(AgentEvent::TurnEnded { problem }) = events.last() else {
+            panic!("the turn ends: {:?}", events.last())
+        };
+        problem.clone()
+    }
+
+    /// A provider that answers as `answer` says, with every request it was
+    /// sent kept to look at.
+    fn recording_provider(
+        answer: impl Fn(&Value) -> Vec<Value> + Send + Sync + 'static,
+    ) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        let address = fake_provider(move |request| {
+            seen.lock().unwrap().push(request.clone());
+            answer(request)
+        });
+        (address, requests)
+    }
+
+    /// Whether the newest message of `request` is the user's and starts with `words`.
+    fn ends_with_user(request: &Value, words: &str) -> bool {
+        let last = request["messages"].as_array().and_then(|messages| messages.last());
+        last.is_some_and(|last| {
+            last["role"] == "user" && last["content"].as_str().is_some_and(|said| said.starts_with(words))
+        })
+    }
+
+    #[test]
+    fn a_reply_that_breaks_off_is_taken_back_and_asked_for_again() {
+        use std::sync::atomic::AtomicUsize;
+        // The first answer breaks off halfway; asked again, the provider gives it whole.
+        let answered = AtomicUsize::new(0);
+        let (address, requests) = recording_provider(move |_| {
+            if answered.fetch_add(1, Ordering::SeqCst) == 0 { breaks_after("Half a") } else { says("Whole.") }
+        });
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(ending(&events), None);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert!(events.contains(&AgentEvent::Text("Half a".into())), "it was shown as it came");
+        assert!(events.contains(&AgentEvent::TakenBack), "and taken back when it broke off");
+        assert_eq!(shape(&session), ["user: Hi", "reply: Whole."]);
+        assert_eq!(shape(&heard), shape(&session), "the app's conversation is the engine's");
+
+        // One that keeps breaking off is given up on, with what it last showed left to read.
+        let (address, requests) = recording_provider(|_| breaks_after("Half a"));
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(requests.lock().unwrap().len(), 1 + BROKEN);
+        assert!(ending(&events).is_some_and(|problem| problem.contains("closed before the reply was complete")));
+        assert_eq!(shape(&session), ["user: Hi", "failed: Half a"]);
+        assert_eq!(shape(&heard), shape(&session));
+
+        // A request that is refused before it says anything leaves nothing behind, in either.
+        let (address, requests) = recording_provider(|_| refuses(503, "Busy"));
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(requests.lock().unwrap().len(), 1 + RETRIES.len());
+        assert_eq!(ending(&events).as_deref(), Some("Busy (HTTP 503)"));
+        assert_eq!(shape(&session), ["user: Hi", "failed: "]);
+        assert_eq!(shape(&heard), shape(&session), "no empty reply for each time it was asked");
+    }
+
+    #[test]
+    fn a_picture_for_a_model_that_takes_none_goes_by_its_path() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-blind-{}", crate::session::new_id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let shot = dir.join("shot.png").display().to_string();
+        std::fs::write(&shot, [1, 2, 3]).expect("write");
+        let asks = |files: &[&str]| {
+            let mut session = Session::new("a");
+            let files = files.iter().map(|&file| file.to_owned()).collect();
+            session.entries.push(Entry::User { text: "What is this?".into(), note: String::new(), files });
+            session
+        };
+        // As the request is made: the picture itself, or for a model that takes none its path and why.
+        let session = asks(&[&shot, "notes.md"]);
+        let seen = history(&session.entries, None, false);
+        assert!(matches!(&seen[..], [InputItem::Image { .. }, InputItem::Message { .. }]), "{seen:?}");
+        let said = |input: &[InputItem]| match input {
+            [InputItem::Message { text, .. }] => text.clone(),
+            other => panic!("one message: {other:?}"),
+        };
+        let named = said(&history(&session.entries, None, true));
+        assert!(named.contains(&format!("- {shot}\n- notes.md")) && named.ends_with(NAMED_ONLY), "{named}");
+        assert!(!said(&history(&asks(&["notes.md"]).entries, None, true)).contains("pictures"));
+
+        // A provider that refuses the picture is asked again without it, and none goes from then on.
+        let (address, requests) = recording_provider(|request| {
+            if request["messages"].to_string().contains("image_url") {
+                refuses(400, "Failed to deserialize the JSON body: unknown variant `image_url`, expected `text`")
+            } else {
+                says("I cannot look at it.")
+            }
+        });
+        let turn = |engine: &ApiEngine, session: &mut Session| {
+            let (_control, inbox) = Control::new();
+            let mut events = Vec::new();
+            engine.run(session, &inbox, &mut |event| events.push(event));
+            ending(&events)
+        };
+        let mut engine = engine_in(&dir, Client::new(&address, None), Autonomy::Full);
+        let mut session = asks(&[&shot]);
+        assert_eq!(turn(&engine, &mut session), None);
+        assert!(session.blind);
+        assert_eq!(shape(&session), ["user: What is this?", "reply: I cannot look at it."]);
+        let last = |requests: &Mutex<Vec<Value>>| {
+            let requests = requests.lock().unwrap();
+            let messages = requests.last().and_then(|request| request["messages"].as_array()).cloned();
+            (requests.len(), messages.unwrap_or_default().last().map(|last| last["content"].to_string()))
+        };
+        let (asked, sent) = last(&requests);
+        assert_eq!(asked, 2, "refused once");
+        assert!(sent.is_some_and(|sent| sent.contains("shot.png") && sent.contains("cannot look at pictures")));
+
+        // A model its provider lists without pictures is never sent one.
+        requests.lock().unwrap().clear();
+        engine.workspace.blind = true;
+        let mut session = asks(&[&shot]);
+        assert_eq!(turn(&engine, &mut session), None);
+        assert_eq!(last(&requests).0, 1);
+        assert!(!session.blind, "nothing was refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reply_costs_what_its_hour_charges() {
+        let deepseek = Client::new("https://api.deepseek.com", None);
+        let mut engine = engine_in(&std::env::temp_dir(), deepseek, Autonomy::Ask);
+        engine.pricing = Some(Model { input_cost_per_million: 1.0, output_cost_per_million: 2.0, ..Model::default() });
+        let usage = Usage::new(1_000_000, 500_000);
+        // Friday 1 March 2024 (UTC): at noon, and at two that night.
+        let (noon, night) = (1_709_251_200 + 12 * 3600, 1_709_251_200 + 2 * 3600);
+        assert!((engine.cost_at(usage, noon) - 2.0).abs() < 1e-9);
+        assert!((engine.cost_at(usage, night) - 4.0).abs() < 1e-9, "DeepSeek's peak hours cost double");
+        engine.client = Client::new("https://openrouter.ai/api/v1", None);
+        assert!((engine.cost_at(usage, night) - 2.0).abs() < 1e-9, "and only DeepSeek's");
+    }
+
+    #[test]
+    fn a_broken_reply_is_asked_for_again_while_it_can_be_taken_back() {
+        let (unread, shown, whole) = ((false, true), (true, false), (false, false));
+        // A request that failed before its reply began: as often as there are waits.
+        assert!(may_retry(whole, false, BROKEN + 5) && may_retry(whole, true, BROKEN + 5));
+        // The turn's own reply that broke off: a few times.
+        assert!(may_retry(shown, false, 0) && may_retry(unread, false, BROKEN - 1));
+        assert!(!may_retry(shown, false, BROKEN) && !may_retry(unread, false, BROKEN));
+        // A subagent's: only while nothing of it was shown.
+        assert!(may_retry(unread, true, 0) && !may_retry(unread, true, BROKEN));
+        assert!(!may_retry(shown, true, 0) && !may_retry((true, true), true, 0));
+    }
+
+    #[test]
+    fn a_failure_no_reply_says_gets_a_reply_to_say_it() {
+        // The prompt alone is too much for the model: no reply began, and nothing can be summarised.
+        let full =
+            "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.";
+        let (address, requests) = recording_provider(move |_| refuses(400, full));
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let problem = ending(&events).expect("the turn failed");
+        assert!(problem.contains("does not fit"), "{problem}");
+        assert_eq!(shape(&session), ["user: Hi", "failed: "]);
+        assert_eq!(shape(&heard), shape(&session));
+        let Some(Entry::Reply(reply)) = heard.entries.last() else { panic!("a reply") };
+        assert_eq!(reply.problem, problem, "where the app reads it");
+
+        // A reply DeepSeek's servers gave up on is asked for again, as one that broke off is.
+        let answered = std::sync::atomic::AtomicUsize::new(0);
+        let (address, requests) = recording_provider(move |_| {
+            if answered.fetch_add(1, Ordering::SeqCst) > 0 {
+                return says("Whole.");
+            }
+            vec![
+                json!({ "choices": [{ "delta": { "content": "Half a" } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "insufficient_system_resource" }] }),
+            ]
+        });
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!((ending(&events), requests.lock().unwrap().len()), (None, 2));
+        assert_eq!(shape(&session), ["user: Hi", "reply: Whole."]);
+        assert_eq!(shape(&heard), shape(&session));
+    }
+
+    #[test]
+    fn a_reply_cut_off_at_the_output_limit_is_carried_on_from() {
+        // It was writing a file when the limit cut it off: half a call, which never runs.
+        let cut = |words: &str| {
+            let call = json!({ "index": 0, "id": "w1", "function": { "name": "write", "arguments": "{\"path\":\"a.txt\",\"content\":\"hal" } });
+            vec![
+                json!({ "choices": [{ "delta": { "content": words } }] }),
+                json!({ "choices": [{ "delta": { "tool_calls": [call] } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "length" }], "usage": { "prompt_tokens": 100, "completion_tokens": 9 } }),
+            ]
+        };
+        let (address, requests) = recording_provider(move |request| {
+            if ends_with_user(request, "(Your reply was cut off") { says("Part two.") } else { cut("Part one. ") }
+        });
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(ending(&events), None, "the turn goes on by itself");
+        assert_eq!(shape(&session), ["user: Hi", "failed: Part one. ", "reply: Part two."]);
+        assert_eq!(shape(&heard), shape(&session));
+        assert!(!events.iter().any(|event| matches!(event, AgentEvent::ToolCall(_))), "half a call is no call");
+        let requests = requests.lock().unwrap();
+        let messages = requests[1]["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages.iter().map(|message| message["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "user"]);
+        assert_eq!(messages[2]["content"], "Part one. ", "what it had said goes back, without the half call");
+        assert!(messages[2].get("tool_calls").is_none());
+        // The first request is the start of the second: the provider's cache holds.
+        assert_eq!(requests[0]["messages"].as_array().unwrap()[..], messages[..2]);
+
+        // A model that is cut off every time is not asked for ever.
+        let (address, requests) = recording_provider(move |_| cut("More. "));
+        let (session, _, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(requests.lock().unwrap().len(), 1 + CUT_OFFS);
+        assert_eq!(ending(&events).as_deref(), Some(CUT_OFF));
+        assert_eq!(session.entries.len(), 2 + CUT_OFFS);
+    }
+
+    #[test]
+    fn a_reply_that_says_nothing_is_asked_for_once_more() {
+        use std::sync::atomic::AtomicUsize;
+        let silent = || {
+            vec![
+                json!({ "choices": [{ "delta": { "reasoning_content": "Hm." } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 100, "completion_tokens": 7 } }),
+            ]
+        };
+        let lists = || {
+            let call = json!({ "index": 0, "id": "l1", "function": { "name": "list", "arguments": "{}" } });
+            vec![
+                json!({ "choices": [{ "delta": { "tool_calls": [call] } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }], "usage": { "prompt_tokens": 100, "completion_tokens": 5 } }),
+            ]
+        };
+        // It thinks and says nothing, before its work and again after it: each is asked for again.
+        let answered = AtomicUsize::new(0);
+        let (address, requests) = recording_provider(move |_| match answered.fetch_add(1, Ordering::SeqCst) {
+            0 | 2 => silent(),
+            1 => lists(),
+            _ => says("Here."),
+        });
+        let priced = |engine: &mut ApiEngine| {
+            engine.pricing =
+                Some(Model { input_cost_per_million: 1.0, output_cost_per_million: 2.0, ..Model::default() });
+        };
+        let (session, heard, events) = turn_through(Client::new(&address, None), priced);
+        assert_eq!(ending(&events), None);
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        assert_eq!(shape(&session), ["user: Hi", "reply: ", "reply: Here."]);
+        assert_eq!(shape(&heard), shape(&session));
+        // What the empty ones used is counted all the same.
+        let asides: Vec<(&str, Usage, f64)> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Aside { model, usage, cost } => Some((model.as_str(), *usage, *cost)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asides.len(), 2, "counted apart");
+        for (model, usage, cost) in asides {
+            assert_eq!((model, usage), ("fake", Usage::new(100, 7)));
+            assert!((cost - 114e-6).abs() < 1e-12, "{cost}");
+        }
+
+        // Nothing twice in a row is the answer: the turn says so instead of ending without a word.
+        let (address, requests) = recording_provider(move |_| silent());
+        let (session, heard, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_eq!(ending(&events).as_deref(), Some(NOTHING));
+        assert_eq!(shape(&session), ["user: Hi", "failed: "]);
+        assert_eq!(shape(&heard), shape(&session));
+    }
+
+    #[test]
+    fn summarising_asks_the_way_the_turn_does() {
+        // A model with a context so small that one tool call fills it.
+        let small = |engine: &mut ApiEngine| {
+            engine.pricing = Some(Model {
+                context_window: 60,
+                input_cost_per_million: 1.0,
+                output_cost_per_million: 1.0,
+                ..Model::default()
+            });
+        };
+        let reads = || {
+            let call = json!({ "index": 0, "id": "r1", "function": { "name": "list", "arguments": "{}" } });
+            vec![
+                json!({ "choices": [{ "delta": { "reasoning_content": "Let me look.", "tool_calls": [call] } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }], "usage": { "prompt_tokens": 50, "completion_tokens": 5 } }),
+            ]
+        };
+        let asks_summary = |request: &Value| ends_with_user(request, "The conversation is getting long.");
+        let after_summary =
+            |request: &Value| request["messages"].to_string().contains("Summary of the conversation so far");
+        let summaries = |requests: &Mutex<Vec<Value>>| -> Vec<Value> {
+            requests.lock().unwrap().iter().filter(|request| asks_summary(request)).cloned().collect()
+        };
+
+        let (address, requests) = recording_provider(move |request| {
+            if asks_summary(request) {
+                says("Listed the folder.")
+            } else if after_summary(request) {
+                says("Done.")
+            } else {
+                reads()
+            }
+        });
+        let (session, heard, events) = turn_through(Client::new(&address, None), small);
+        assert_eq!(ending(&events), None);
+        assert_eq!(shape(&session), ["user: Hi", "reply: ", "summary: Listed the folder.", "reply: Done."]);
+        assert_eq!(shape(&heard), shape(&session));
+        let asked = summaries(&requests);
+        assert_eq!(asked.len(), 1, "one request summarises");
+        let (first, summary) = (&requests.lock().unwrap()[0], &asked[0]);
+        assert_eq!(summary["tools"], first["tools"], "the turn's own tools");
+        let messages = summary["messages"].as_array().unwrap();
+        assert_eq!(messages[..2], first["messages"].as_array().unwrap()[..], "what the turn sent is its start");
+        assert_eq!(messages[2]["reasoning_content"], "Let me look.", "the reply as it arrived");
+        assert_eq!((&messages[3]["role"], messages.len()), (&json!("tool"), 5));
+        // What it used is counted, though it is no reply.
+        let asides: Vec<(Usage, f64)> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Aside { usage, cost, .. } => Some((*usage, *cost)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asides.len(), 1);
+        assert_eq!(asides[0].0, Usage::new(100, 5));
+        assert!((asides[0].1 - 105e-6).abs() < 1e-12);
+
+        // A model that answers that with a call was not summarising: it is asked in plain words.
+        let (address, requests) = recording_provider(move |request| {
+            if asks_summary(request) {
+                if request.get("tools").is_some() { reads() } else { says("Listed the folder.") }
+            } else if after_summary(request) {
+                says("Done.")
+            } else {
+                reads()
+            }
+        });
+        let (session, _, events) = turn_through(Client::new(&address, None), small);
+        assert_eq!(ending(&events), None);
+        assert_eq!(shape(&session), ["user: Hi", "reply: ", "summary: Listed the folder.", "reply: Done."]);
+        let asked = summaries(&requests);
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0].get("tools").is_some() && asked[1].get("tools").is_none());
+        let plain = asked[1]["messages"].as_array().unwrap();
+        assert!(plain[2].get("reasoning_content").is_none(), "as text and calls: {}", plain[2]);
+        assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::Aside { .. })).count(), 2);
+    }
+
+    #[test]
+    fn deepseek_is_asked_its_own_way() {
+        let deepseek = |address: &str| {
+            let mut client = Client::new(address, None);
+            client.deepseek = true;
+            client
+        };
+        // A balance that is used up is said in words that help.
+        let address = fake_provider(|_| refuses(402, "Insufficient Balance"));
+        let (session, heard, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(ending(&events).as_deref(), Some(crate::deepseek::OUT_OF_BALANCE));
+        assert_eq!(shape(&heard), shape(&session));
+        let Some(Entry::Reply(reply)) = session.entries.last() else { panic!("a reply") };
+        assert_eq!(reply.problem, crate::deepseek::OUT_OF_BALANCE);
+        // Anyone else's 402 is theirs to word.
+        let (_, _, events) = turn_through(Client::new(&address, None), |_| {});
+        assert_eq!(ending(&events).as_deref(), Some("Insufficient Balance (HTTP 402)"));
+
+        // Should it refuse the reasoning that went back, the turn goes on without thinking.
+        let refusal = "The `reasoning_content` in the thinking mode must be passed back to the API.";
+        let (address, requests) = recording_provider(move |request| {
+            if request["thinking"]["type"] == "disabled" { says("Hi.") } else { refuses(400, refusal) }
+        });
+        let (session, heard, events) = turn_through(deepseek(&address), |engine| {
+            engine.effort = Some("high".into());
+            engine.pricing = Some(Model { max_output_tokens: 393_216, ..Model::default() });
+        });
+        assert_eq!(ending(&events), None);
+        let note = format!("note: {}", crate::deepseek::UNTHINKING);
+        assert_eq!(shape(&session), ["user: Hi", note.as_str(), "reply: Hi."]);
+        assert_eq!(shape(&heard), shape(&session));
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0]["thinking"], json!({ "type": "enabled" }));
+            let asked = (&requests[0]["reasoning_effort"], &requests[0]["max_tokens"]);
+            assert_eq!(asked, (&json!("high"), &json!(131_072)));
+            assert!(requests[1].get("reasoning_effort").is_none());
+        }
+        // It stays that way: the next turn is not refused again, and says nothing more of it.
+        assert!(session.unthinking && heard.unthinking);
+        let mut engine = engine_in(&std::env::temp_dir(), deepseek(&address), Autonomy::Full);
+        engine.effort = Some("high".into());
+        let (_control, inbox) = Control::new();
+        let mut session = session;
+        session.prompt("And again", "");
+        engine.run(&mut session, &inbox, &mut |_| {});
+        assert_eq!(requests.lock().unwrap().len(), 3, "asked once, without thinking");
+        assert_eq!(shape(&session)[2..], ["reply: Hi.", "user: And again", "reply: Hi."]);
+        // Until the conversation is another, or its model is.
+        session.keep_choice(&crate::Agent { model: "deepseek-flash".into(), ..crate::Agent::new("a") });
+        assert!(!session.unthinking);
+        // A model that is not in the provider's list is asked for no length of its own.
+        let (address, requests) = recording_provider(|_| says("Hi."));
+        let (_, _, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(ending(&events), None);
+        assert!(requests.lock().unwrap()[0].get("max_tokens").is_none());
+
+        // A provider that is not DeepSeek is sent none of it.
+        let (address, requests) = recording_provider(|_| says("Hi."));
+        let (_, _, events) = turn_through(Client::new(&address, None), |engine| engine.effort = Some("high".into()));
+        assert_eq!(ending(&events), None);
+        let request = &requests.lock().unwrap()[0];
+        assert!(request.get("thinking").is_none() && request.get("max_tokens").is_none());
+        assert_eq!(request["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn deepseek_searches_the_web_for_its_agent() {
+        use std::sync::atomic::AtomicUsize;
+        let deepseek = |address: &str| {
+            let mut client = Client::new(address, None);
+            client.deepseek = true;
+            client
+        };
+        // A provider whose model searches once and then answers, and whose search answers as `search` says.
+        let provider = |search: fn(usize) -> Vec<Value>| {
+            let searched = AtomicUsize::new(0);
+            recording_provider(move |request| {
+                if request.get("query").is_some() {
+                    return search(searched.fetch_add(1, Ordering::SeqCst));
+                }
+                let answered =
+                    request["messages"].as_array().is_some_and(|all| all.iter().any(|m| m["role"] == "tool"));
+                if answered {
+                    return says("Rust 1.94 is the newest.");
+                }
+                let call = json!({ "index": 0, "id": "s1", "function": { "name": "web_search", "arguments": "{\"query\":\"newest rust\",\"count\":3}" } });
+                vec![
+                    json!({ "choices": [{ "delta": { "tool_calls": [call] } }] }),
+                    json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }], "usage": { "prompt_tokens": 50, "completion_tokens": 5 } }),
+                ]
+            })
+        };
+        let pages = |_| {
+            vec![json!({ "status": 200, "body": { "results": [
+            { "title": "Announcing Rust 1.94", "url": "https://blog.rust-lang.org/1.94", "summary": "Rust 1.94 is out.", "date": "2026-03-05T00:00:00+00:00" },
+        ] } })]
+        };
+        let results = |events: &[AgentEvent]| -> Vec<(String, bool)> {
+            let result = |event: &AgentEvent| match event {
+                AgentEvent::ToolResult { output, is_error, .. } => Some((output.clone(), *is_error)),
+                _ => None,
+            };
+            events.iter().filter_map(result).collect()
+        };
+        let costs = |events: &[AgentEvent]| -> Vec<f64> {
+            let cost = |event: &AgentEvent| match event {
+                AgentEvent::ReplyEnded { cost, .. } => Some(*cost),
+                _ => None,
+            };
+            events.iter().filter_map(cost).collect()
+        };
+        let searches = |requests: &Mutex<Vec<Value>>| -> Vec<Value> {
+            requests.lock().unwrap().iter().filter(|request| request.get("query").is_some()).cloned().collect()
+        };
+
+        // The tool is offered last, the search is asked as the model said, and its pages are what the model reads.
+        let (address, requests) = provider(pages);
+        let (session, heard, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(ending(&events), None);
+        assert_eq!(shape(&session), ["user: Hi", "reply: ", "reply: Rust 1.94 is the newest."]);
+        assert_eq!(shape(&heard), shape(&session));
+        {
+            let requests = requests.lock().unwrap();
+            let names: Vec<&str> = requests[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect();
+            assert_eq!(names.last(), Some(&"web_search"));
+            assert_eq!(names.iter().filter(|name| **name == "web_search").count(), 1);
+            assert_eq!(requests[0]["tools"], requests[2]["tools"], "the same list in every request");
+        }
+        assert_eq!(searches(&requests), [json!({ "query": "newest rust", "count": 3, "need_content": false })]);
+        let page = "1. Announcing Rust 1.94\n   https://blog.rust-lang.org/1.94\n   2026-03-05\n   Rust 1.94 is out.\n";
+        assert_eq!(results(&events), [(page.to_owned(), false)]);
+        // It costs what DeepSeek charges for one, on the reply that read it.
+        let spent = costs(&events);
+        assert!(spent[0].abs() < f64::EPSILON && (spent[1] - crate::deepseek::SEARCH_PRICE).abs() < 1e-12, "{spent:?}");
+
+        // One that finds nothing costs nothing.
+        let (address, _) = provider(|_| vec![json!({ "status": 200, "body": { "results": [] } })]);
+        let (_, _, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(results(&events), [("No pages found.".to_owned(), false)]);
+        assert!(costs(&events).iter().all(|cost| cost.abs() < f64::EPSILON));
+
+        // One that is too busy is asked again; the model never hears of it.
+        let (address, requests) = provider(|nth| {
+            if nth == 0 {
+                refuses(429, "Too many searches")
+            } else {
+                vec![json!({ "status": 200, "body": { "results": [{ "title": "t", "url": "https://example.com/" }] } })]
+            }
+        });
+        let (_, _, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(searches(&requests).len(), 2);
+        assert_eq!(results(&events), [("1. t\n   https://example.com/\n".to_owned(), false)]);
+        // One that stays busy is given up on after its waits, and nothing is paid for it.
+        let (address, requests) = provider(|_| refuses(503, "Busy"));
+        let (_, _, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(searches(&requests).len(), 1 + SEARCH_WAITS.len());
+        assert_eq!(results(&events), [("The search failed: Busy (HTTP 503)".to_owned(), true)]);
+        assert!(costs(&events).iter().all(|cost| cost.abs() < f64::EPSILON));
+        // A balance that is used up is not asked about twice, and is said in words that help.
+        let (address, requests) = provider(|_| refuses(402, "Insufficient Balance"));
+        let (_, _, events) = turn_through(deepseek(&address), |_| {});
+        assert_eq!(searches(&requests).len(), 1);
+        let said = format!("The search failed: {}", crate::deepseek::OUT_OF_BALANCE);
+        assert_eq!(results(&events), [(said, true)]);
+
+        // Going online is the user's to allow: declined, nothing is searched.
+        let (address, requests) = provider(pages);
+        let engine = engine_in(&std::env::temp_dir(), deepseek(&address), Autonomy::Ask);
+        let (control, inbox) = Control::new();
+        control.decide("s1", Verdict::Deny(String::new()));
+        let mut session = Session::new("a");
+        session.prompt("Hi", "");
+        let (mut events, mut asked) = (Vec::new(), Vec::new());
+        engine.run(&mut session, &inbox, &mut |event| {
+            if let AgentEvent::Permission(ask) = &event {
+                asked.push((ask.tool.clone(), ask.summary.clone(), ask.always));
+            }
+            events.push(event);
+        });
+        assert_eq!(asked, [("web_search".to_owned(), "newest rust".to_owned(), true)]);
+        assert!(searches(&requests).is_empty());
+        assert_eq!(results(&events), [("The user declined this.".to_owned(), true)]);
+
+        // A provider that is not DeepSeek is offered no search, and has none to run.
+        let (address, requests) = provider(pages);
+        let (_, _, events) = turn_through(Client::new(&address, None), |_| {});
+        let offered = requests.lock().unwrap()[0]["tools"].to_string();
+        assert!(!offered.contains("web_search"), "{offered}");
+        assert!(searches(&requests).is_empty());
+        assert_eq!(results(&events), [("there is no tool named `web_search`".to_owned(), true)]);
+    }
+
+    #[test]
+    fn a_reply_that_is_not_replayed_goes_back_as_it_was_made() {
+        let whole = Reply {
+            blocks: vec![
+                Block::Thinking { text: "Two files to read.".into() },
+                Block::Text { text: "Reading both.".into() },
+                tool("a", Some("one")),
+                tool("b", Some("two")),
+            ],
+            ..Reply::default()
+        };
+        let cut = Reply {
+            blocks: vec![
+                Block::Thinking { text: "Now the long one.".into() },
+                Block::Text { text: "fn main() {".into() },
+            ],
+            problem: CUT_OFF.into(),
+            ..Reply::default()
+        };
+        let silent = Reply { blocks: vec![Block::Thinking { text: "Hm.".into() }], ..Reply::default() };
+        let entries = [
+            Entry::User { text: "go".into(), note: String::new(), files: Vec::new() },
+            Entry::from(whole),
+            Entry::from(cut),
+            Entry::from(silent),
+        ];
+        let call = |id: &str| {
+            InputItem::ToolCall(ToolCall { call_id: id.into(), name: "read".into(), arguments: "{}".into() })
+        };
+        let output = |id: &str, said: &str| InputItem::ToolOutput {
+            call_id: id.into(),
+            output: said.into(),
+            is_error: false,
+            picture: None,
+        };
+        let made = vec![
+            InputItem::text(Role::User, "go"),
+            InputItem::Thought("Two files to read.".into()),
+            InputItem::text(Role::Assistant, "Reading both."),
+            call("a"),
+            call("b"),
+            output("a", "one"),
+            output("b", "two"),
+            InputItem::Thought("Now the long one.".into()),
+            InputItem::text(Role::Assistant, "fn main() {"),
+            InputItem::text(Role::User, CUT_OFF_NOTE),
+        ];
+        assert_eq!(
+            history(&entries, Some((Wire::Chat, "m")), false),
+            made,
+            "its calls together, a thought only with a reply"
+        );
+        // Only Chat Completions has a provider that wants the thoughts back.
+        let plain: Vec<InputItem> = made.into_iter().filter(|item| !matches!(item, InputItem::Thought(_))).collect();
+        for sent_to in [None, Some((Wire::Messages, "m")), Some((Wire::Responses, "m"))] {
+            assert_eq!(history(&entries, sent_to, false), plain, "{sent_to:?}");
+        }
     }
 
     /// An engine working in `dir` through `client`.
@@ -2367,7 +3354,7 @@ mod tests {
 
     #[test]
     fn a_context_that_fills_mid_turn_is_summarised_and_the_work_goes_on() {
-        let address = fake_provider(|request| {
+        let (address, requests) = recording_provider(|request| {
             let messages = request["messages"].as_array().cloned().unwrap_or_default();
             let all = serde_json::to_string(&messages).unwrap_or_default();
             if all.contains("Write a summary of it to continue from") {
@@ -2414,6 +3401,12 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["user", "reply", "summary", "reply"], "no failed reply is left behind");
         assert_eq!(session.window, 9_000);
+        // What outgrew the context is summarised in plain words: asked as the turn asks, it would not fit either.
+        let requests = requests.lock().unwrap();
+        let summaries: Vec<&Value> =
+            requests.iter().filter(|request| ends_with_user(request, "The conversation is getting long.")).collect();
+        assert_eq!(summaries.len(), 1);
+        assert!(summaries[0].get("tools").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2450,7 +3443,7 @@ mod tests {
                 &mut |_, event| {
                     asked += usize::from(matches!(event, AgentEvent::Permission(_)));
                 },
-                false,
+                (false, &mut 0.0),
             )
         };
         let write = call("write", r#"{"path":"a.txt","content":"x"}"#);
@@ -2491,7 +3484,7 @@ mod tests {
                 results.push((id, output, is_error));
             }
         };
-        engine(Autonomy::Edits).run_calls(&calls, &[], &[], &inbox, &mut session, &mut collect, false);
+        engine(Autonomy::Edits).run_calls(&calls, &[], &[], &inbox, &mut session, &mut collect, (false, &mut 0.0));
         let ids: Vec<&str> = results.iter().map(|(id, ..)| id.as_str()).collect();
         assert_eq!(ids, ["1", "2", "3", "4", "5"]);
         assert!(results[0].1.contains("1  x") && results[1].1.contains("1: x") && results[2].2);

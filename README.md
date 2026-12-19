@@ -97,7 +97,7 @@ One of these:
 | An **Antigravity** account (Google) | The [Antigravity CLI](https://antigravity.google) |
 | A **Grok Build** account | The [Grok Build CLI](https://docs.grok.com/build/overview) |
 | **Anthropic's API** | An API key |
-| An **OpenAI-compatible gateway** (OpenRouter, OpenAI, Ollama, …) | Its address, and a key if it needs one |
+| An **OpenAI-compatible gateway** (OpenAI, DeepSeek, OpenRouter, Ollama, …) | Its address, and a key if it needs one |
 
 You do not have to install a tool first. *Install* and *Sign in* are buttons in Settings, Providers: each
 opens the maker's own installer or sign-in in a terminal you can see.

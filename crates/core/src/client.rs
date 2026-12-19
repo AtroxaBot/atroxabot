@@ -2,7 +2,8 @@
 //! to with Messages (see `messages.rs`), OpenAI's own, spoken to with
 //! Responses (`openai.rs`), or any other OpenAI-compatible one, spoken to
 //! with Chat Completions (`completions.rs`). Which is which goes by the
-//! address's host; see [`Client::wire`].
+//! address's host; see [`Client::wire`]. DeepSeek's own API is Chat
+//! Completions with rules of its own (`deepseek.rs`).
 //!
 //! Every call blocks the calling thread; the desktop app runs them on worker
 //! threads so the render loop never waits on the network.
@@ -23,6 +24,20 @@ const MAX_RETRY_AFTER: Duration = Duration::from_mins(10);
 const ANTHROPIC: &str = "https://api.anthropic.com/v1";
 /// The `anthropic-version` requests are made against.
 const ANTHROPIC_VERSION: &str = "2026-10-21";
+/// Most models of a provider's list that are kept.
+const MAX_MODELS: usize = 5_000;
+/// Most words (kinds of input, efforts) read of one listed model, and the
+/// longest of them.
+const MAX_WORDS: usize = 16;
+/// See [`MAX_WORDS`].
+const MAX_WORD: usize = 32;
+/// Most bytes of a balance's answer that are read.
+const MAX_BALANCE: u64 = 64 * 1024;
+/// Largest answer to a web search that is read: twenty pages' summaries are
+/// a twentieth of it.
+const MAX_SEARCH: u64 = 1024 * 1024;
+/// How long a web search may take, all told: an agent waits for it.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A cheaply clonable handle to the API. Clones share one connection pool.
 #[derive(Clone)]
@@ -45,6 +60,8 @@ pub struct Client {
     /// Whether requests go to OpenRouter, which takes its own caching,
     /// reasoning and session fields.
     pub(crate) openrouter: bool,
+    /// Whether requests go to DeepSeek itself, whose rules are `deepseek.rs`.
+    pub(crate) deepseek: bool,
 }
 
 impl std::fmt::Debug for Client {
@@ -55,6 +72,7 @@ impl std::fmt::Debug for Client {
             .field("anthropic", &self.anthropic)
             .field("openai", &self.openai)
             .field("openrouter", &self.openrouter)
+            .field("deepseek", &self.deepseek)
             .field("authenticated", &self.token.is_some())
             .finish_non_exhaustive()
     }
@@ -91,6 +109,39 @@ pub struct Model {
     /// `medium`, `high`, `xhigh`, `max`); empty when it cannot reason.
     #[serde(default)]
     pub reasoning_levels: Vec<String>,
+    /// The effort it reasons at unless told otherwise; empty when the server
+    /// does not say. Read from the list by hand (`listed_model`): what
+    /// another server puts under that name must not cost it the model.
+    #[serde(skip)]
+    pub default_effort: String,
+    /// Most tokens one reply of it may be; `0` when the server omits it.
+    /// Read by hand too.
+    #[serde(skip)]
+    pub max_output_tokens: u64,
+}
+
+/// What an account has left to spend, where its provider tells
+/// ([`Client::balance`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Balance {
+    /// Whether the account can still be answered: `false` once it is used up.
+    pub available: bool,
+    /// What is left, in each currency the account holds.
+    pub amounts: Vec<Amount>,
+}
+
+/// What an account has left in one currency, as its provider wrote the
+/// figures (`"110.00"`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Amount {
+    /// The currency's code, in capitals: `USD`, `CNY`.
+    pub currency: String,
+    /// All that is left.
+    pub total: String,
+    /// The part the provider gave; empty when it does not say.
+    pub granted: String,
+    /// The part the user paid in; empty when it does not say.
+    pub topped_up: String,
 }
 
 impl Model {
@@ -150,6 +201,7 @@ impl Client {
             first_party: on("api.anthropic.com"),
             openai: on("api.openai.com"),
             openrouter: on("openrouter.ai"),
+            deepseek: crate::deepseek::serves(base_url),
         }
     }
 
@@ -177,7 +229,71 @@ impl Client {
             return Ok(crate::messages::models(&listing(response)?));
         }
         let response = self.authorize(self.agent.get(format!("{}/models", self.base))).call()?;
-        Ok(listing(response)?.iter().filter_map(listed_model).collect())
+        let mut models: Vec<Model> = listing(response)?.iter().filter_map(listed_model).take(MAX_MODELS).collect();
+        if self.deepseek {
+            models.iter_mut().for_each(crate::deepseek::tune);
+        }
+        Ok(models)
+    }
+
+    /// Whether this provider says what the account has left
+    /// ([`Client::balance`]): DeepSeek's own API does, where it is spoken
+    /// to in its own way.
+    #[must_use]
+    pub fn tells_balance(&self) -> bool {
+        self.deepseek && !self.anthropic
+    }
+
+    /// What the account has left to spend, or `None` where the provider
+    /// does not tell. It costs nothing to ask.
+    ///
+    /// # Errors
+    /// Network failure, a non-success response, or an answer that is no balance.
+    pub fn balance(&self) -> Result<Option<Balance>> {
+        if !self.tells_balance() {
+            return Ok(None);
+        }
+        let address = crate::deepseek::beside(&self.base, "/user/balance");
+        let mut response = check_status(self.authorize(self.agent.get(address)).call()?)?;
+        let text = response.body_mut().with_config().limit(MAX_BALANCE).read_to_string()?;
+        let read = crate::deepseek::balance(&serde_json::from_str(&text)?);
+        read.map(Some)
+            .ok_or_else(|| Error::Response { code: None, message: "The provider sent no balance.".to_owned() })
+    }
+
+    /// Whether this provider has a web search an agent's tool can ask
+    /// ([`Client::search`]): DeepSeek's own API has, where it is spoken to
+    /// in its own way.
+    #[must_use]
+    pub fn searches(&self) -> bool {
+        self.deepseek && !self.anthropic
+    }
+
+    /// Searches the web with the provider's own search engine, as `body`
+    /// asks (`deepseek::search_body`). Returns what the model reads of the
+    /// pages found, and how many they are. The query goes where the
+    /// conversation goes already, with the same key, and nowhere else.
+    ///
+    /// # Errors
+    /// A provider without a search, network failure, a non-success response,
+    /// or an answer that is no JSON.
+    pub(crate) fn search(&self, body: &Value) -> Result<(String, usize)> {
+        if !self.searches() {
+            return Err(Error::Response { code: None, message: "This provider has no web search.".to_owned() });
+        }
+        let address = crate::deepseek::beside(&self.base, "/v1/tools/search");
+        let request = self.agent.post(address).content_type("application/json");
+        let request = self.authorize(request).config().timeout_global(Some(SEARCH_TIMEOUT)).build();
+        let mut response = check_status(request.send(&serde_json::to_vec(body)?[..])?)?;
+        let text = response.body_mut().with_config().limit(MAX_SEARCH).read_to_string()?;
+        Ok(crate::deepseek::found(&serde_json::from_str(&text)?))
+    }
+
+    /// How many times its listed price a reply costs when it ends at `at`
+    /// (Unix seconds): twice in DeepSeek's peak hours, once everywhere else.
+    #[must_use]
+    pub fn price_factor(&self, at: u64) -> f64 {
+        if self.deepseek && crate::deepseek::peak(at) { 2.0 } else { 1.0 }
     }
 
     /// Whether replies from `model` use Messages: every model on Anthropic
@@ -239,15 +355,32 @@ impl Client {
 }
 
 /// A model as an OpenAI-compatible `/models` lists it; `None` for an entry
-/// that is no model. What it takes in is OpenRouter's
-/// `architecture.input_modalities` when it does not say so itself: a model
-/// that takes no pictures is never shown one.
+/// that is no model. What it takes in is DeepSeek's `input_modalities` or
+/// OpenRouter's `architecture.input_modalities` when it does not say so
+/// itself: a model that takes no pictures is never shown one. How hard it
+/// reasons is DeepSeek's `effort` likewise.
 fn listed_model(entry: &Value) -> Option<Model> {
     let mut model = Model::deserialize(entry).ok().filter(|model| !model.id.is_empty())?;
+    let words = |path: &str| {
+        let list = entry.pointer(path).and_then(Value::as_array)?;
+        Some(list.iter().filter_map(Value::as_str).filter(|word| word.len() <= MAX_WORD).take(MAX_WORDS))
+    };
     if model.input_types.is_empty()
-        && let Some(kinds) = entry.pointer("/architecture/input_modalities").and_then(Value::as_array)
+        && let Some(kinds) = words("/input_modalities").or_else(|| words("/architecture/input_modalities"))
     {
-        model.input_types = kinds.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        model.input_types = kinds.map(str::to_owned).collect();
+    }
+    if model.reasoning_levels.is_empty()
+        && let Some(levels) = words("/effort/supported_levels")
+    {
+        model.reasoning_levels = levels.map(str::to_owned).collect();
+    }
+    model.max_output_tokens = entry.get("max_output_tokens").and_then(Value::as_u64).unwrap_or(0);
+    if model.default_effort.is_empty()
+        && let Some(level) = entry.pointer("/effort/default_level").and_then(Value::as_str)
+        && model.reasoning_levels.iter().any(|known| known == level)
+    {
+        level.clone_into(&mut model.default_effort);
     }
     Some(model)
 }
@@ -417,6 +550,145 @@ mod tests {
         assert_eq!(super::listed_model(&own).unwrap().input_types, ["text", "image"]);
         assert!(super::listed_model(&serde_json::json!({ "object": "list" })).is_none());
         assert!(super::listed_model(&serde_json::json!("odd")).is_none());
+    }
+
+    #[test]
+    fn what_deepseek_lists_of_a_model_is_read() {
+        let entry = serde_json::json!({
+            "id": "deepseek-v4-pro", "object": "model", "owned_by": "deepseek", "name": "DeepSeek-V4-Pro",
+            "context_window": 1_048_576, "max_output_tokens": 393_216,
+            "input_modalities": ["text"], "output_modalities": ["text"],
+            "effort": { "supported_levels": ["low", "high", "max"], "default_level": "high" },
+            "api_capabilities": { "anthropic_messages": true },
+        });
+        let mut model = super::listed_model(&entry).unwrap();
+        assert_eq!((model.context_window, model.max_output_tokens), (1_048_576, 393_216));
+        assert_eq!(model.input_types, ["text"], "it is shown no pictures");
+        assert_eq!((model.reasoning_levels.join(" "), model.default_effort.as_str()), ("low high max".into(), "high"));
+        crate::deepseek::tune(&mut model);
+        assert_eq!(model.reasoning_levels, ["none", "low", "high", "max"]);
+        assert!(model.output_cost_per_million > 0.0);
+
+        // Nothing it says is trusted: a default that is no level, and a list with no end.
+        let odd = serde_json::json!({
+            "id": "m",
+            "input_modalities": (0..200).map(|at| format!("kind{at}")).collect::<Vec<_>>(),
+            "effort": { "supported_levels": ["low", 7, "x".repeat(400)], "default_level": "ultra" },
+        });
+        let model = super::listed_model(&odd).unwrap();
+        assert_eq!(model.input_types.len(), super::MAX_WORDS);
+        assert_eq!((model.reasoning_levels, model.default_effort.as_str()), (vec!["low".to_owned()], ""));
+        // Nor does what another server puts under these names cost it the model.
+        let wrong = serde_json::json!({
+            "id": "m", "effort": "high", "input_modalities": "text",
+            "max_output_tokens": null, "default_effort": 7,
+        });
+        assert_eq!(super::listed_model(&wrong).unwrap(), Model { id: "m".into(), ..Model::default() });
+    }
+
+    #[test]
+    fn the_balance_is_asked_beside_the_api_with_its_key() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        // Answers one request with a balance, and tells what it was asked.
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                head.push(line.trim().to_owned());
+            }
+            let body = r#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"12.34"}]}"#;
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+            );
+            head
+        });
+        let mut client = super::Client::new(&address, Some("sk-test".into()));
+        client.deepseek = true;
+        let balance = client.balance().unwrap().expect("a balance");
+        assert!(balance.available);
+        assert_eq!((balance.amounts[0].currency.as_str(), balance.amounts[0].total.as_str()), ("USD", "12.34"));
+        let head = asked.join().unwrap();
+        assert_eq!(head[0], "GET /user/balance HTTP/1.1", "beside the API's root, not under its version");
+        let key = head.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer sk-test"));
+        assert!(key, "{head:?}");
+    }
+
+    #[test]
+    fn a_search_is_asked_beside_the_api_with_its_key() {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/beta", listener.local_addr().unwrap());
+        // Answers one search with a page, and tells what it was asked and with which words.
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (Vec::new(), 0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push(line.trim().to_owned());
+            }
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
+            let body = r#"{"results":[{"title":"Rust","url":"https://www.rust-lang.org/","summary":"A language."}]}"#;
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+            );
+            (head, serde_json::from_slice::<serde_json::Value>(&sent).unwrap())
+        });
+        let mut client = super::Client::new(&address, Some("sk-test".into()));
+        client.deepseek = true;
+        assert!(client.searches());
+        let body = crate::deepseek::search_body(&serde_json::json!({ "query": "rust", "count": 3 })).unwrap();
+        let (pages, count) = client.search(&body).unwrap();
+        assert_eq!((pages.as_str(), count), ("1. Rust\n   https://www.rust-lang.org/\n   A language.\n", 1));
+        let (head, sent) = asked.join().unwrap();
+        assert_eq!(head[0], "POST /v1/tools/search HTTP/1.1", "beside the API's root, whichever version it names");
+        let key = head.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer sk-test"));
+        assert!(key, "{head:?}");
+        assert_eq!(sent, serde_json::json!({ "query": "rust", "count": 3, "need_content": false }));
+
+        // Nobody else is asked: not another provider, nor DeepSeek spoken to as Anthropic's API is.
+        let other = super::Client::new("http://127.0.0.1:1/v1", Some("sk-other".into()));
+        let refused = other.search(&body).unwrap_err();
+        let unasked =
+            matches!(&refused, crate::error::Error::Response { message, .. } if message.contains("no web search"));
+        assert!(!other.searches() && unasked, "refused before anything is sent: {refused}");
+        assert!(!super::Client::new("https://api.deepseek.com/anthropic", None).speaking_messages().searches());
+        assert!(super::Client::new("https://api.deepseek.com", None).searches());
+    }
+
+    #[test]
+    fn deepseek_is_known_by_its_host() {
+        let client = |url: &str| super::Client::new(url, None);
+        let deepseek = client("https://api.deepseek.com/v1/");
+        assert!(deepseek.deepseek && deepseek.tells_balance() && !deepseek.openai && !deepseek.anthropic);
+        assert_eq!(deepseek.wire("deepseek-flash"), crate::Wire::Chat);
+        // Friday 1 March 2024: 02:00 UTC is a peak hour, 12:00 is not.
+        assert!((deepseek.price_factor(1_709_251_200 + 2 * 3_600) - 2.0).abs() < f64::EPSILON);
+        assert!((deepseek.price_factor(1_709_251_200 + 12 * 3_600) - 1.0).abs() < f64::EPSILON);
+        let other = client("https://openrouter.ai/api/v1");
+        assert!(!other.deepseek && !other.tells_balance());
+        // Spoken to as Anthropic's API is, its key goes in another header: the balance is not asked.
+        assert!(!client("https://api.deepseek.com/anthropic").speaking_messages().tells_balance());
+        assert!((other.price_factor(1_709_251_200 + 2 * 3_600) - 1.0).abs() < f64::EPSILON);
+        assert_eq!(other.balance().unwrap(), None, "no request: only DeepSeek tells");
     }
 
     #[test]

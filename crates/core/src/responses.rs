@@ -164,6 +164,11 @@ pub enum InputItem {
     /// output items (encrypted reasoning). Only sent over the wire it came
     /// by (see [`Wire`]).
     Replay(Vec<Value>),
+    /// What the model thought before the reply that follows, as the session
+    /// kept it: of a reply that does not go back as it arrived (another
+    /// model wrote it, or it was stopped or cut off). Only DeepSeek is sent
+    /// it, which wants every reply's reasoning back (`deepseek.rs`).
+    Thought(String),
 }
 
 impl InputItem {
@@ -245,6 +250,10 @@ pub struct ResponseRequest<'a> {
     /// session's id): OpenRouter's `session_id`, OpenAI's
     /// `prompt_cache_key`. Anthropic needs none.
     pub cache_key: Option<&'a str>,
+    /// Most tokens the reply may be, where the provider's own limit is too
+    /// low to work with (DeepSeek's); `None` leaves it to the provider.
+    /// Only Chat Completions takes it.
+    pub max_output: Option<u64>,
 }
 
 impl Client {

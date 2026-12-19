@@ -897,6 +897,32 @@ impl Thread {
         self.open.insert((entry, block));
     }
 
+    /// Whether the reply being written has words in it: what a call has spoken of it.
+    pub fn saying(&self) -> bool {
+        let Some(Entry::Reply(reply)) = self.session.entries.last() else { return false };
+        reply.blocks.iter().any(|block| matches!(block, Block::Text { .. }))
+    }
+
+    /// The reply being written was taken back ([`AgentEvent::TakenBack`], which the session has
+    /// taken in): what was kept of it goes, and of nothing else, so that what the user opened,
+    /// marked and looks for stays as it is while a request is sent again.
+    pub fn took_back(&mut self) {
+        // The entry that went was the last one: another may take its place.
+        let gone = self.session.entries.len();
+        self.cache.retain(|&(entry, _), _| entry < gone);
+        self.rows.retain(|&(entry, _), _| entry < gone);
+        self.pulls.retain(|&(entry, _), _| entry < gone);
+        self.touched.retain(|&entry, _| entry < gone);
+        self.open.retain(|&(entry, _)| entry < gone);
+        self.seen.truncate(gone);
+        if self.selection.is_some_and(|marked| marked.from.1.0 >= gone || marked.to.1.0 >= gone) {
+            self.selection = None;
+        }
+        if let Some(find) = &mut self.find {
+            find.forget_from(gone);
+        }
+    }
+
     /// Entries moved (a summary was inserted): every layout is made again.
     pub fn invalidate(&mut self) {
         self.touch();
@@ -2304,6 +2330,41 @@ fn other_scheme(link: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_taken_back_takes_only_itself_along() {
+        let mut session = Session::new("a");
+        session.prompt("Hi", "");
+        session.apply(&AgentEvent::Thinking("Hm.".into()));
+        session.apply(&AgentEvent::Text("Hello.".into()));
+        let mut thread = Thread::new(session);
+        let hear = |thread: &mut Thread, event: AgentEvent| {
+            thread.session.apply(&event);
+            thread.heard(&event);
+        };
+        // The user opened the reasoning of the first reply and marked some of its words.
+        thread.open_block(1, 0);
+        let at = |entry: usize| (entry, (entry, 1), DocPos::default());
+        thread.selection = Some(Marked { from: at(1), to: at(1) });
+        thread.open_find("hello", true, false);
+        // The next reply begins, shows its reasoning, which the user opens, and breaks off.
+        hear(&mut thread, AgentEvent::ReplyStarted);
+        hear(&mut thread, AgentEvent::Thinking("Again.".into()));
+        assert!(!thread.saying(), "it thought, and said nothing yet");
+        thread.open_block(2, 0);
+        thread.seen.resize_with(3, Seen::default);
+        hear(&mut thread, AgentEvent::TakenBack);
+        thread.took_back();
+        assert_eq!(thread.session.entries.len(), 2);
+        assert!(thread.open.contains(&(1, 0)) && !thread.open.contains(&(2, 0)), "{:?}", thread.open);
+        assert!(thread.selection.is_some() && thread.find.is_some() && thread.seen.len() == 2);
+        // What was marked in the reply that went goes with it.
+        hear(&mut thread, AgentEvent::ReplyStarted);
+        thread.selection = Some(Marked { from: at(1), to: at(2) });
+        hear(&mut thread, AgentEvent::TakenBack);
+        thread.took_back();
+        assert!(thread.selection.is_none());
+    }
 
     #[test]
     fn a_note_stays_in_its_column_however_long_it_is() {

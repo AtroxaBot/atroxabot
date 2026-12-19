@@ -405,6 +405,8 @@ pub mod icon {
     pub const LOCK: char = '\u{e10b}';
     /// A book: words of one's own.
     pub const BOOK: char = '\u{e05e}';
+    /// A wallet: what an account has left to spend.
+    pub const WALLET: char = '\u{e204}';
 }
 
 /// A square ghost button showing `glyph`, faint until hovered. Returns
@@ -721,6 +723,7 @@ mod tests {
             icon::PAUSE,
             icon::LOCK,
             icon::BOOK,
+            icon::WALLET,
         ];
         for glyph in all {
             assert_eq!(fonts.resolve(FontId::ICON, glyph, None).0, FontId::ICON, "{:x}", u32::from(glyph));

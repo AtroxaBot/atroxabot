@@ -172,7 +172,8 @@ which platform a provider is. Never use one as the app's own branding.
 
 - The shell: the app draws its own title bar (`titlebar.rs`). The sidebar sits on the window
   (`Palette::panel`); the session floats beside it on a rounded canvas (`Palette::bg`), and the side
-  panel (`shell/panel.rs`: usage, tasks, subagents, plan limits and git, which it shows but does not
+  panel (`shell/panel.rs`: usage, tasks, subagents, plan limits, what an API provider's account has left
+  where it tells (`shell/balance.rs`), and git, which it shows but does not
   commit or push: that is the agent's) on another. The agent editor, the settings, the statistics and
   a diff are modals (`widgets::modal`), the spotlight and an opened picture (`shell/picture.rs`) ones of
   their own shape; menus, the approval card and

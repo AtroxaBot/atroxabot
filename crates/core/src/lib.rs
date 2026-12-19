@@ -27,6 +27,7 @@ mod client;
 mod codex;
 mod completions;
 mod config;
+mod deepseek;
 mod elicit;
 mod engine;
 mod error;
@@ -70,7 +71,7 @@ pub use claude::{
     CLAUDE_INSTALL, ClaudeAgent, PlanCheck, TerminalCommand, claude_connectors, claude_info, claude_install,
     claude_login, claude_update, claude_usage, find_claude,
 };
-pub use client::{Client, Model};
+pub use client::{Amount, Balance, Client, Model};
 pub use codex::{
     CODEX_INSTALL, CodexAgent, codex_info, codex_install, codex_limits, codex_login, codex_mcp_config, codex_update,
     find_codex,
