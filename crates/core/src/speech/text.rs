@@ -1,5 +1,6 @@
-//! What is done to the words that were heard, without asking anyone: hesitations are left out, and the
-//! user's own names and words are written the way the user writes them.
+//! What is done to the words that were heard, without asking anyone: hesitations are left out, and so is
+//! what the user wants left out, and the user's own names, words and signs are written the way the user
+//! writes them.
 
 use super::{OwnWord, Speech};
 
@@ -22,8 +23,17 @@ const SPAN: usize = 5;
 /// What is written for `heard`.
 #[must_use]
 pub fn finish(heard: &str, how: &Speech) -> String {
+    // What the user wants left out, as its letters.
+    let aside: Vec<String> = (how.words.iter().filter(|own| own.leaves_out()))
+        .flat_map(|own| own.heard.iter().map(|heard| bare(heard)))
+        .filter(|letters| !letters.is_empty())
+        .collect();
     let text = heard.trim();
-    let text = if how.fillers { without_fillers(text, &how.language) } else { text.to_owned() };
+    let text = if how.fillers || !aside.is_empty() {
+        left_out(text, &how.language, how.fillers, &aside)
+    } else {
+        text.to_owned()
+    };
     own_words(&text, &how.words)
 }
 
@@ -48,7 +58,46 @@ fn ends(word: &str) -> bool {
     word.trim_end_matches(['"', '”', '’', ')']).ends_with(['.', '?', '!', '…'])
 }
 
-fn without_fillers(text: &str, language: &str) -> String {
+/// Whether a sign stands against the word after it, as it does when it is typed: "@Jerry", "/help".
+fn leads(sign: char) -> bool {
+    matches!(sign, '(' | '[' | '{' | '“' | '‘' | '@' | '#' | '/' | '_')
+}
+
+/// Whether a sign stands against the word before it: "20%", `draw_main`.
+fn trails(sign: char) -> bool {
+    matches!(sign, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '”' | '’' | '%' | '…' | '_')
+}
+
+/// Which of `said`, the words of a line, are something the user wants left out: a run of whole words that
+/// has the letters of one of `aside`, the longest there is. Nothing but letters stands in it, and at most
+/// the end of a clause after it, so it is never found across two sentences or inside quotes.
+fn set_aside(said: &[&str], aside: &[String]) -> Vec<bool> {
+    let mut gone = vec![false; said.len()];
+    if aside.is_empty() {
+        return gone;
+    }
+    let whole =
+        |word: &str| !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-'));
+    let mut at = 0;
+    while at < said.len() {
+        let run = (1..=SPAN.min(said.len() - at)).rev().find(|count| {
+            let run = &said[at..at + count];
+            let Some((last, before)) = run.split_last() else { return false };
+            let last = last.trim_end_matches(['.', ',', ';', ':', '!', '?', '…']);
+            before.iter().all(|word| whole(word))
+                && whole(last)
+                && aside.contains(&run.iter().map(|word| bare(word)).collect::<String>())
+        });
+        let count = run.unwrap_or(1);
+        gone[at..at + count].fill(run.is_some());
+        at += count;
+    }
+    gone
+}
+
+/// `text` without what nobody meant to say: hesitations and words said twice by accident where `slips`,
+/// and whatever has the letters of one of `aside`. The sentence it stood in stays one.
+fn left_out(text: &str, language: &str, slips: bool, aside: &[String]) -> String {
     let english = language == "en"
         || language.is_empty()
             && text.split_whitespace().any(|word| matches!(bare(word).as_str(), "the" | "and" | "is"));
@@ -62,11 +111,13 @@ fn without_fillers(text: &str, language: &str) -> String {
     };
     let mut lines = Vec::new();
     for line in text.lines() {
+        let said: Vec<&str> = line.split_whitespace().collect();
+        let gone = set_aside(&said, aside);
         let mut words: Vec<String> = Vec::new();
         // The word left out began a sentence, so the next one does.
         let mut capital = false;
-        for word in line.split_whitespace() {
-            if filler(word) {
+        for (word, gone) in said.into_iter().zip(gone) {
+            if gone || slips && filler(word) {
                 let begins = words.last().is_none_or(|last| ends(last));
                 capital |= begins && word.chars().next().is_some_and(char::is_uppercase);
                 // "I think, uh." ends where the word that stays does.
@@ -80,11 +131,12 @@ fn without_fillers(text: &str, language: &str) -> String {
                 }
                 continue;
             }
-            let twice = words.last().is_some_and(|last| {
-                // "the the", not "the. The".
-                let plain = last.chars().all(|c| c.is_alphabetic() || c == ',');
-                plain && bare(last) == bare(word) && TWICE.contains(&bare(word).as_str())
-            });
+            let twice = slips
+                && words.last().is_some_and(|last| {
+                    // "the the", not "the. The".
+                    let plain = last.chars().all(|c| c.is_alphabetic() || c == ',');
+                    plain && bare(last) == bare(word) && TWICE.contains(&bare(word).as_str())
+                });
             if twice {
                 // The second one stays: what follows belongs to it.
                 if let Some(last) = words.last_mut() {
@@ -108,23 +160,28 @@ fn capitalised(word: &str) -> String {
 }
 
 /// Writes the user's own words as the user does: where the same letters were heard ("a troxa bot"), where
-/// something stands that the user said is heard instead, and where a long one is a letter off.
+/// something stands that the user said is heard instead, and where a long one is a letter off. A sign has
+/// no letters to be heard as: it is written only for what the user said stands for it ("at sign"), and
+/// against the word it belongs to ([`leads`], [`trails`]).
 fn own_words(text: &str, words: &[OwnWord]) -> String {
     // What to look for, what to write, and how many letters may be off.
     let mut wanted: Vec<(String, &str, usize)> = Vec::new();
     for own in words {
         let word = own.word.trim();
-        let letters = bare(word);
-        if letters.is_empty() {
+        // Nothing to write: that is left out before this (`left_out`).
+        if word.is_empty() {
             continue;
         }
+        let letters = bare(word);
         let off = match letters.chars().count() {
             count if count >= LONGER => 2,
             count if count >= LONG => 1,
             _ => 0,
         };
         wanted.extend(own.heard.iter().map(|heard| (bare(heard), word, 0)).filter(|(heard, ..)| !heard.is_empty()));
-        wanted.push((letters, word, off));
+        if !letters.is_empty() {
+            wanted.push((letters, word, off));
+        }
     }
     if wanted.is_empty() {
         return text.to_owned();
@@ -163,8 +220,17 @@ fn own_words(text: &str, words: &[OwnWord]) -> String {
             continue;
         };
         written.push_str(&text[upto..start]);
-        written.push_str(&word);
         upto = end;
+        if !word.chars().any(char::is_alphanumeric) {
+            // Within the line: a sign never joins two lines.
+            if word.starts_with(trails) {
+                written.truncate(written.trim_end_matches([' ', '\t']).len());
+            }
+            if word.ends_with(leads) {
+                upto = text.len() - text[end..].trim_start_matches([' ', '\t']).len();
+            }
+        }
+        written.push_str(&word);
         at += count;
     }
     written.push_str(&text[upto..]);
@@ -210,6 +276,54 @@ mod tests {
 
     fn own(word: &str, heard: &[&str]) -> OwnWord {
         OwnWord { word: word.into(), heard: heard.iter().map(|heard| (*heard).to_owned()).collect() }
+    }
+
+    fn without_fillers(text: &str, language: &str) -> String {
+        left_out(text, language, true, &[])
+    }
+
+    #[test]
+    fn what_the_user_wants_left_out_is_and_the_sentence_stays_one() {
+        let words = vec![own("", &["you know", "I mean"]), own(" ", &["basically"]), own("", &[])];
+        let how = Speech { fillers: false, words, ..Speech::default() };
+        let write = |text| finish(text, &how);
+        assert_eq!(write("It is, you know, the one from yesterday."), "It is, the one from yesterday.");
+        assert_eq!(write("You know, it works."), "It works.");
+        assert_eq!(write("It works, you know."), "It works.");
+        assert_eq!(write("Does it work, You Know?"), "Does it work?");
+        assert_eq!(write("Basically I mean it is done."), "It is done.");
+        assert_eq!(write("So you-know it runs"), "So it runs");
+        assert_eq!(write("You know."), "");
+        // Not across the end of a sentence, not in quotes, and nothing else: the slips are off.
+        for text in ["Do you. Know that?", "\"You know\" is said a lot.", "Um, the the basics."] {
+            assert_eq!(write(text), text);
+        }
+        // With the slips, in one go.
+        let how = Speech { fillers: true, ..how.clone() };
+        assert_eq!(finish("Uh, you know, it is the the last one.", &how), "It is the last one.");
+    }
+
+    #[test]
+    fn a_sign_is_written_for_what_stands_for_it_and_against_its_word() {
+        let words = [
+            own("@", &["at sign"]),
+            own("/", &["slash"]),
+            own("_", &["underscore"]),
+            own("%", &["percent"]),
+            own("→", &["arrow"]),
+            own("(", &["open bracket"]),
+            own(")", &["close bracket"]),
+            own("#", &[]),
+        ];
+        let write = |text| own_words(text, &words);
+        assert_eq!(write("Ask at sign Jerry about it."), "Ask @Jerry about it.");
+        assert_eq!(write("Type slash help, then draw underscore main."), "Type /help, then draw_main.");
+        assert_eq!(write("About 20 percent, A arrow B."), "About 20%, A → B.");
+        assert_eq!(write("It works open bracket mostly close bracket."), "It works (mostly).");
+        assert_eq!(write("One\nslash two"), "One\n/two", "never across lines");
+        assert_eq!(write("At-sign, Slash"), "@, /");
+        // A sign has no letters: it is never looked for by itself.
+        assert_eq!(write("Issue # 4 @ home"), "Issue # 4 @ home");
     }
 
     #[test]

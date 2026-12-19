@@ -26,15 +26,36 @@ use crate::{Config, Result};
 /// The folder the models are kept in unless the user chose another, in `~/.atroxabot/`.
 const FOLDER: &str = "speech";
 
-/// A name or word of the user's own, and what it is heard as instead.
+/// A name, word or sign of the user's own, and what it is heard as instead.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OwnWord {
-    /// How it is written.
+    /// How it is written. Empty: what is heard is left out.
     pub word: String,
     /// What else is written for it, which is replaced by it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<String>,
+}
+
+impl OwnWord {
+    /// Whether it is a name or word, which a model can be told to expect and which is heard as itself. A
+    /// sign ("@") is neither: it is only written for what [`Self::heard`] says.
+    #[must_use]
+    pub fn is_word(&self) -> bool {
+        self.word.chars().any(char::is_alphanumeric)
+    }
+
+    /// Whether there is nothing to write for it: what is heard is left out.
+    #[must_use]
+    pub fn leaves_out(&self) -> bool {
+        self.word.trim().is_empty()
+    }
+
+    /// Whether it does anything: a word does by itself, anything else for what is heard.
+    #[must_use]
+    pub fn does(&self) -> bool {
+        self.is_word() || self.heard.iter().any(|heard| heard.chars().any(char::is_alphanumeric))
+    }
 }
 
 /// How the user speaks to the app, and through it to other programs.
@@ -128,16 +149,31 @@ impl Speech {
         Some((model, store::installed(&self.models_folder().ok()?, model)?))
     }
 
-    /// The names and words to expect, as a model is told them.
+    /// The names and words to expect, as a model is told them: never a sign, nor what is left out.
     #[must_use]
     pub fn expected(&self) -> Vec<String> {
-        self.words.iter().map(|own| own.word.trim().to_owned()).filter(|word| !word.is_empty()).collect()
+        self.words.iter().filter(|own| own.is_word()).map(|own| own.word.trim().to_owned()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_told_the_words_and_not_the_signs_or_what_is_left_out() {
+        let own = |word: &str, heard: &[&str]| OwnWord {
+            word: word.into(),
+            heard: heard.iter().map(|heard| (*heard).to_owned()).collect(),
+        };
+        let words = vec![own(" AtroxaBot ", &[]), own("@", &["at sign"]), own("", &["you know"]), own("C++", &[])];
+        let speech = Speech { words, ..Speech::default() };
+        assert_eq!(speech.expected(), ["AtroxaBot", "C++"]);
+        let kinds: Vec<_> = speech.words.iter().map(|own| (own.is_word(), own.leaves_out(), own.does())).collect();
+        assert_eq!(kinds, [(true, false, true), (false, false, true), (false, true, true), (true, false, true)]);
+        // A sign nothing stands for, and nothing left out for nothing, do nothing.
+        assert!(!own("@", &[]).does() && !own("", &[" , "]).does());
+    }
 
     #[test]
     fn there_are_keys_to_dictate_with_until_the_user_chooses_none() {

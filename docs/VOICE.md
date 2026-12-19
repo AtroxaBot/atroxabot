@@ -7,7 +7,7 @@ on it next: how it is put together, what was decided, and what is left.
 
 | Part | Where | What |
 |---|---|---|
-| Settings, catalog, store | `crates/core/src/speech/` | `Speech` (the settings), `catalog.rs` (every model: repository, pinned revision, size, SHA-256, languages with their measured error, how much work it is), `store.rs` (checked downloads that go on where they stopped, removing, moving the folder), `text.rs` (hesitations out, the user's own words in), `tidy.rs` (a provider cleans the words), `history.rs` (what was dictated, for a while). |
+| Settings, catalog, store | `crates/core/src/speech/` | `Speech` (the settings), `catalog.rs` (every model: repository, pinned revision, size, SHA-256, languages with their measured error, how much work it is), `store.rs` (checked downloads that go on where they stopped, removing, moving the folder), `text.rs` (hesitations and what the user wants left out go, the user's own words and signs come in), `tidy.rs` (a provider cleans the words), `history.rs` (what was dictated, for a while). |
 | The engine | `crates/voice/src/hear/` | `transcribe-cpp` in a process of its own: the app started with `--hear` (`engine.rs` serves, `client.rs` is `Ears`, `wire.rs` what they say to each other, `clip.rs` the sound of one utterance, `vulkan.rs` finds Vulkan when a model is loaded rather than at link time). |
 | Microphone to words | `crates/voice/src/dictation.rs` | `Dictation`: opens the microphone only while somebody speaks, feeds the engine, tells `DictationEvent`s (levels, `Partial { sure, guess }`, the final text). |
 | A call's hearing | `crates/voice/src/call.rs` | `Hearing` in `CallOptions`: the call writes down what its own `Ears` hear rather than asking its provider. |
@@ -62,6 +62,23 @@ on it next: how it is put together, what was decided, and what is left.
   one that writes like a language model and so may add or repeat words, and only then the smaller one:
   for English that is Parakeet Unified before Cohere Transcribe 2 Nano (3.99% and 4.05% of 647 sentences,
   which is no difference), as Handy and Hex have it too.
+- **A listed word never costs what was said** (`leant` in `hear/engine.rs`). A Parakeet model leans
+  towards the user's words while it writes: the engine gives every piece of a listed word after its first
+  three logits, and takes them back from every other piece until the word is finished. So it is held to
+  what it began. Measured with Parakeet Unified: with `antigravity.json` listed, "Antigravity and Grok
+  are hands-on accounts" was written as "Antigravity." and nothing more, `thread.rs` made a full stop of
+  the comma after "thread", and with "Open a new tab" listed "open a new thread" was written as the tab.
+  What it finished it is not held to, so every word is listed with its leading parts ("Open", "Open a",
+  "Open a new"; `antigravity`): in 34 sentences by two voices nothing was cut off or rewritten any more,
+  and single names were put right as before. The price: the model no longer writes the rest of such a
+  name by itself (`speech-pace.json` for "speech paste"); `text.rs` does afterwards, where the letters
+  are close.
+- **A session's words are not told to the model.** Tried on 19 December with the names, files and
+  identifiers of this project as the list. The model only finishes a word it began itself, so it put
+  right what an agent reads without trouble ("DeepSeq", "silro") and never what loses the meaning ("when
+  it" for winit, "CERT" for serde); and looking for a session's identifiers in what was written rewrote
+  plain speech ("the pointer is rendered" as "the Painter is Renderer"). A name that matters goes into
+  the user's own words once, and stays.
 - **A person speaks, a person sends.** Dictated text lands in the message box or where the user types.
   Nothing sends it, which keeps the hands-on accounts inside their terms; the tidying is never offered
   for those accounts either.

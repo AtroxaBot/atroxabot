@@ -134,7 +134,11 @@ Deliberate, for now.
   until then the words are copied. A program that runs as administrator on Windows is not typed into (the
   words are copied). There is no echo cancellation: what the speakers play is heard too. Another
   program that listens to the same keys writes what was said as well: the app only says so, and only on
-  Windows. After a graphics driver was updated, the first dictation may wait for it once.
+  Windows. After a graphics driver was updated, the first dictation may wait for it once. A name of your
+  own in several parts (`speech-pace.json`, "Claude Code") is finished by a Parakeet model one part at a
+  time, so the model itself puts right less of it than of a single word; what it leaves is put right
+  afterwards where the letters are close. A sign of your own stands against its word by what it is ("/"
+  against what follows), which is not what every use of it wants.
 - **Releases** are not code-signed: Windows warns when the installer is first run (*More info*, *Run
   anyway*), and macOS when the app is first opened. Only Windows has an installer. The app's own update is
   tested on Windows up to the swap (the checks, the download, putting it in place); on macOS and Linux it

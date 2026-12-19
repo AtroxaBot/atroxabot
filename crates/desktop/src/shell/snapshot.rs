@@ -741,6 +741,8 @@ fn snapshots() {
             speech.words = vec![
                 OwnWord { word: "AtroxaBot".into(), heard: vec!["a troxa bot".into(), "atrox about".into()] },
                 OwnWord { word: "wgpu".into(), heard: Vec::new() },
+                OwnWord { word: "@".into(), heard: vec!["at sign".into()] },
+                OwnWord { word: String::new(), heard: vec!["you know".into(), "I mean".into()] },
             ];
             shell.speech.find(vec!["parakeet-unified-en"], vec!["Microphone (Yeti Nano)".into()]);
             shell.speech.engine = Engine::Ready { device: "NVIDIA GeForce RTX 4060".into(), graphics: true };
@@ -757,6 +759,17 @@ fn snapshots() {
                 if let Some(Modal::Settings(settings)) = &mut shell.modal {
                     settings.choose_model();
                 }
+            }
+            shell
+        };
+        // What is written: the user's words, a sign and what is left out; and the card that adds one.
+        let written = |adding: bool| {
+            let mut shell = speaks(false);
+            if let Some(Modal::Settings(settings)) = &mut shell.modal {
+                if adding {
+                    settings.add(Adding::Word);
+                }
+                settings.scroll.shift(if adding { 1040.0 } else { 640.0 });
             }
             shell
         };
@@ -1292,6 +1305,8 @@ fn snapshots() {
             ("settings-voice", settings(Tab::Voice)),
             ("settings-voice-speaking", speaks(false)),
             ("settings-voice-foot", foot(speaks(false))),
+            ("settings-voice-words", written(false)),
+            ("settings-voice-word", written(true)),
             ("settings-voice-models", speaks(true)),
             ("menu-speech-language", speech_language),
             ("speaking", speaking(("Take the parser apart and", " look at how it"), 0)),
