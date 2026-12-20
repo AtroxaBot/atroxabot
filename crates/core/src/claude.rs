@@ -624,6 +624,10 @@ fn tokens(usage: sdk::Usage) -> Usage {
     }
 }
 
+/// The model Claude Code names on a line of its own: what it says of a request that failed (the API
+/// refused it, the account's usage ran out), where the model's words would be.
+pub const SYNTHETIC: &str = "<synthetic>";
+
 /// A request the model is answering, or the latest it answered, as the binary's stream tells of it.
 #[derive(Debug)]
 struct Request {
@@ -720,6 +724,12 @@ struct Mapper {
     model: String,
     /// The latest message's prompt size: how full the context is.
     context: sdk::Usage,
+    /// What the turn's own requests before the latest wrote, in tokens: the binary counts at a turn's
+    /// end what all of them wrote, and the context holds the latest one's alone.
+    earlier: u64,
+    /// The model's own last words in the turn, whole: the turn's end says them again, and a turn
+    /// that ends by saying only them has not failed, whatever the binary marks it as.
+    answer: String,
     /// The requests the stream last told of, one for the agent and one for each subagent: the one
     /// each is answering, or answered last.
     requests: Vec<Request>,
@@ -835,6 +845,9 @@ impl Mapper {
             (Some(at), Some(id)) => {
                 let before = &self.requests[at];
                 count(&mut self.answered, &before.model, tokens(before.usage));
+                if by.is_none() {
+                    self.earlier = self.earlier.saturating_add(before.usage.output_tokens);
+                }
                 self.requests[at] =
                     Request { by: by.map(str::to_owned), id: id.to_owned(), model: model.to_owned(), usage };
                 at
@@ -874,6 +887,17 @@ impl Mapper {
         self.requests.clear();
         self.answered.clear();
         self.spending = Spending::default();
+        self.earlier = 0;
+    }
+
+    /// What the turn's latest request used, which is how full the context is: its prompt as its
+    /// messages said it, and what it wrote. The binary counts at a turn's end what all the turn's
+    /// own requests wrote together (`wrote`): the latest one's is that less the ones before it, which
+    /// is right also where its own last count never came, and never less than its messages said. A
+    /// turn of hundreds of requests wrote far more than its context holds.
+    fn latest(&self, wrote: u64) -> Usage {
+        let last = wrote.saturating_sub(self.earlier).max(self.context.output_tokens);
+        Usage { output_tokens: last, ..tokens(self.context) }
     }
 
     /// Remembers the call `id` if it starts a subagent.
@@ -1012,6 +1036,18 @@ impl Mapper {
             }
             sdk::Event::Assistant { id, uuid, blocks, model, parent_tool_use_id: None, usage, error } => {
                 self.begin(&mut out);
+                // What the model says last is what the turn's end says again. Claude Code's own line
+                // on a request that failed stands in a message too, and is not the model's.
+                let last = blocks.iter().rev().find_map(|block| match block {
+                    sdk::Block::Text(text) => Some(text),
+                    _ => None,
+                });
+                if error.is_none()
+                    && model != SYNTHETIC
+                    && let Some(text) = last
+                {
+                    text.clone_into(&mut self.answer);
+                }
                 self.context = usage;
                 self.meter(None, Some(&id), &model, usage, &mut out);
                 self.model = model;
@@ -1288,9 +1324,15 @@ impl Mapper {
                 {
                     out.push(AgentEvent::Text(text.clone()));
                 }
+                // Claude Code marks a turn for two things with words in it: a request that failed, whose
+                // line the turn's end repeats, and a turn that finished while auto mode left calls of it
+                // unchecked, which ends with the model's own last words. Those are in the reply, and
+                // each call that did not run says so itself (`AgentEvent::Denied`): nothing failed.
+                let repeats = |text: &str| !self.answer.is_empty() && text.trim() == self.answer.trim();
                 let problem = match (result.is_error, said) {
                     (false, _) => None,
-                    (true, Some(text)) if self.shown => Some(text),
+                    (true, Some(text)) if self.shown && !repeats(&text) => Some(text),
+                    (true, Some(_)) if self.shown && result.subtype == "success" => None,
                     (true, _) => Some(format!("The turn ended with an error ({}).", result.subtype)),
                 };
                 // The binary reports the session's running total.
@@ -1298,11 +1340,11 @@ impl Mapper {
                 let cost = (total - self.total).max(0.0);
                 self.total = total.max(self.total);
                 let (turn, counted, cost) = self.spent(&result.model_usage, result.usage, cost);
+                let usage = self.latest(result.usage.output_tokens);
                 self.metered();
                 if !turn.is_empty() || !counted.is_empty() {
                     out.push(AgentEvent::Spent { turn, total: counted });
                 }
-                let usage = Usage { output_tokens: result.usage.output_tokens, ..tokens(self.context) };
                 out.push(AgentEvent::ReplyEnded {
                     wire: crate::Wire::Messages,
                     raw: Vec::new(),
@@ -1320,6 +1362,7 @@ impl Mapper {
                 }
                 out.push(AgentEvent::TurnEnded { problem });
                 (self.replying, self.shown, self.streamed) = (false, false, false);
+                self.answer.clear();
                 // Not past the end: what this turn showed is not the next one's.
                 return out;
             }
@@ -1352,6 +1395,7 @@ impl Mapper {
                     self.replying = false;
                 }
                 self.metered();
+                self.answer.clear();
                 out.push(AgentEvent::Disconnected(why));
             }
             // Subagent chatter, hook and status frames.
@@ -2362,6 +2406,103 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_finished_has_not_failed_for_being_marked() {
+        let marked = |text: &str, subtype: &str| {
+            let sdk::Event::Result(mut result) = result(true, Some(text), 0.0) else { unreachable!() };
+            result.subtype = subtype.into();
+            sdk::Event::Result(result)
+        };
+        let problem = |events: &[AgentEvent]| match events.last() {
+            Some(AgentEvent::TurnEnded { problem }) => problem.clone(),
+            other => panic!("no end: {other:?}"),
+        };
+        let words = |text: &str| said(None, vec![sdk::Block::Text(text.into())]);
+        let mut mapper = Mapper::default();
+
+        // Auto mode left calls unchecked: Claude Code marks the turn, which ends with the model's own
+        // last words. They are in the reply, and are no problem to show under it once more.
+        let answer = "The CRM is built.\n\n- Quotes work";
+        let _ = mapper.map(said(None, vec![call("t", "Bash")]));
+        let _ = mapper.map(words(answer));
+        let ended = mapper.map(marked(answer, "success"));
+        assert_eq!(problem(&ended), None);
+        assert!(ended.iter().all(|event| !matches!(event, AgentEvent::Text(_))), "said once: {ended:?}");
+        assert!(
+            ended.iter().any(|event| matches!(event, AgentEvent::ReplyEnded { problem, .. } if problem.is_empty()))
+        );
+
+        // Claude Code's own line on a request that failed is the problem, whatever the model said
+        // before it, and whether or not the line says what kind of failure it is.
+        let line = "API Error: 529 Overloaded";
+        let failed = |error: Option<&str>| sdk::Event::Assistant {
+            id: String::new(),
+            uuid: String::new(),
+            blocks: vec![sdk::Block::Text(line.into())],
+            model: SYNTHETIC.into(),
+            parent_tool_use_id: None,
+            usage: sdk::Usage::default(),
+            error: error.map(str::to_owned),
+        };
+        for error in [Some("server_error"), None] {
+            let _ = mapper.map(words(answer));
+            let _ = mapper.map(failed(error));
+            assert_eq!(problem(&mapper.map(marked(line, "success"))), Some(line.to_owned()));
+        }
+        // So is one the stream never showed as a message.
+        let _ = mapper.map(words(answer));
+        assert_eq!(problem(&mapper.map(marked(line, "success"))), Some(line.to_owned()));
+
+        // A turn cut short says why, not its last words again.
+        let _ = mapper.map(words(answer));
+        let cut = problem(&mapper.map(marked(answer, "error_max_turns")));
+        assert!(cut.is_some_and(|why| why.contains("error_max_turns") && !why.contains("CRM")));
+        // And what one turn said is not the next one's.
+        let _ = mapper.map(said(None, vec![call("t2", "Bash")]));
+        assert_eq!(problem(&mapper.map(marked(answer, "success"))), Some(answer.to_owned()));
+    }
+
+    #[test]
+    fn the_context_after_a_turn_is_what_its_last_request_used() {
+        let counts = |input, output| sdk::Usage { input_tokens: input, output_tokens: output, ..sdk::Usage::default() };
+        let start = |id: &str, usage| sdk::Event::MessageStart {
+            id: id.into(),
+            model: "opus".into(),
+            usage,
+            parent_tool_use_id: None,
+        };
+        let end = |usage| sdk::Event::MessageDelta { usage, parent_tool_use_id: None };
+        let ended = |wrote: u64| {
+            let sdk::Event::Result(mut result) = result(false, Some("Done."), 0.0) else { unreachable!() };
+            result.usage.output_tokens = wrote;
+            sdk::Event::Result(result)
+        };
+        let context = |events: &[AgentEvent]| {
+            events.iter().find_map(|event| match event {
+                AgentEvent::ReplyEnded { usage, .. } => Some((usage.input_tokens, usage.output_tokens)),
+                _ => None,
+            })
+        };
+        let mut mapper = Mapper::default();
+
+        // Three requests that each wrote: the turn wrote 3030 tokens, and the context holds the last
+        // request's 30 beside its prompt. (A turn of hours wrote a million, and holds no more for it.)
+        for (id, prompt, wrote) in [("m1", 100, 1000), ("m2", 1200, 2000), ("m3", 3300, 30)] {
+            let _ = mapper.map(start(id, counts(prompt, 1)));
+            let _ = mapper.map(end(counts(0, wrote)));
+        }
+        assert_eq!(context(&mapper.map(ended(3030))), Some((3300, 30)));
+        // The last request's own count never came: it wrote what the turn did less the ones before it.
+        let _ = mapper.map(start("n1", counts(3400, 1)));
+        let _ = mapper.map(end(counts(0, 500)));
+        let _ = mapper.map(start("n2", counts(4000, 1)));
+        assert_eq!(context(&mapper.map(ended(540))), Some((4000, 40)));
+        // A binary that counts nothing at a turn's end: what the request's messages said.
+        let _ = mapper.map(start("o1", counts(4100, 1)));
+        let _ = mapper.map(end(counts(0, 25)));
+        assert_eq!(context(&mapper.map(ended(0))), Some((4100, 25)));
+    }
+
+    #[test]
     fn silent_and_failed_turns_still_say_something() {
         let mut mapper = Mapper::default();
         let quiet = mapper.map(result(false, Some("Compacted."), 0.0));
@@ -2378,7 +2519,7 @@ mod tests {
             id: String::new(),
             uuid: String::new(),
             blocks: vec![sdk::Block::Text("You've hit your limit · resets 7pm".into())],
-            model: "<synthetic>".into(),
+            model: SYNTHETIC.into(),
             parent_tool_use_id: None,
             usage: sdk::Usage::default(),
             error: Some(error.into()),

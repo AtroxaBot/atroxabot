@@ -86,6 +86,13 @@ const PICTURE_GAP: f32 = 8.0;
 const PICTURE_STEP: f32 = 8.0;
 /// How much of a picture file is read for the size its header gives.
 const PICTURE_HEAD: u64 = 256 << 10;
+/// Most names in one block's running text that are looked for on disk
+/// ([`written_out`]): what a block costs to lay out stays small whatever
+/// it says.
+const NAMES_LOOKED_FOR: usize = 32;
+/// Most words a path written out from its root may run on over after its
+/// first: a folder's name may have blanks in it (`C:\Program Files\App`).
+const WORDS_ON: usize = 6;
 
 /// A selectable run of text at a position inside the document.
 pub struct TextPiece {
@@ -428,6 +435,21 @@ impl Doc {
             diff: false,
             washes: Vec::new(),
         }
+    }
+
+    /// Lays out one run of words `src` in `style` at `width`, with its
+    /// inline Markdown (emphasis, code, links) and nothing of blocks: every
+    /// line break stays where it was written. It is what an agent working
+    /// in `folder` wrote where no reply is (a question it asks): the files
+    /// it names are found from there, as a reply's are.
+    #[must_use]
+    pub fn inline_in(fonts: &Fonts, src: &str, style: Style, (width, scale): (f32, f32), folder: &Path) -> Self {
+        let mut b = Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, folder };
+        let inline = markdown::parse_inline(src);
+        let inline = with_files(&inline, folder).unwrap_or(inline);
+        let layout = b.inline(&inline, style, width, INK_TEXT);
+        let height = b.text(0.0, 0.0, layout, &inline, "");
+        Self { texts: b.texts, height, key: (width.to_bits(), scale.to_bits()), ..Self::default() }
     }
 
     /// How far a piece is scrolled sideways (code only).
@@ -819,23 +841,9 @@ impl Builder<'_> {
         Some(h)
     }
 
-    /// `inline` with each code span that names a file or folder found from
-    /// [`Builder::folder`] made a link to it, or `None` when none does. It
-    /// is looked for once, as the block is laid out; a link's target is the
-    /// whole path, so a click needs no folder to find it.
+    /// [`with_files`], from the folder this document's files are found from.
     fn with_files(&self, inline: &Inline) -> Option<Inline> {
-        let mut linked: Option<Inline> = None;
-        for (i, (range, mark)) in inline.spans.iter().enumerate() {
-            if !mark.code || mark.link != 0 {
-                continue;
-            }
-            let Some(text) = inline.text.get(range.clone()).filter(|text| names_file(text)) else { continue };
-            let Some(path) = local_file(text, self.folder) else { continue };
-            let out = linked.get_or_insert_with(|| inline.clone());
-            out.links.push(path.to_string_lossy().into_owned());
-            out.spans[i].1.link = u16::try_from(out.links.len()).unwrap_or(u16::MAX);
-        }
-        linked
+        with_files(inline, self.folder)
     }
 
     fn inline(&self, inline: &Inline, style: Style, width: f32, base_ink: u8) -> TextLayout {
@@ -1346,6 +1354,167 @@ fn without_line(name: &str) -> &str {
         }
     }
     name
+}
+
+/// `inline` with each file or folder it names that is found from `folder`
+/// made a link to it, or `None` when it names none that is there: a code
+/// span that is a name, and in the running text a path as it was written
+/// out ([`written_out`]). Each is looked for once, as the block is laid
+/// out; a link's target is the whole path, so a click needs no folder to
+/// find it. What is a link already stays the link it is.
+fn with_files(inline: &Inline, folder: &Path) -> Option<Inline> {
+    // Every stretch of the text in turn: what has a mark, and the plain words between.
+    let mut parts: Vec<(Range<usize>, Mark)> = Vec::with_capacity(inline.spans.len() * 2 + 1);
+    let mut at = 0;
+    for (range, mark) in &inline.spans {
+        parts.push((at..range.start, Mark::default()));
+        parts.push((range.clone(), *mark));
+        at = range.end;
+    }
+    parts.push((at..inline.text.len(), Mark::default()));
+
+    let mut found: Vec<(Range<usize>, PathBuf)> = Vec::new();
+    let mut looked = 0;
+    for (range, mark) in &parts {
+        if mark.link != 0 || range.is_empty() {
+            continue;
+        }
+        if mark.code {
+            let named = inline.text.get(range.clone()).filter(|text| names_file(text));
+            if let Some(path) = named.and_then(|text| local_file(text, folder)) {
+                found.push((range.clone(), path));
+            }
+        } else {
+            written_out(&inline.text, range.clone(), folder, &mut looked, &mut found);
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    // The same text, with what was found cut out of the stretch it is in as a link.
+    let mut out = Inline {
+        text: inline.text.clone(),
+        spans: Vec::with_capacity(inline.spans.len() + 2 * found.len()),
+        links: inline.links.clone(),
+    };
+    let keep = |spans: &mut Vec<(Range<usize>, Mark)>, range: Range<usize>, mark: Mark| {
+        if !range.is_empty() && mark != Mark::default() {
+            spans.push((range, mark));
+        }
+    };
+    let mut found = found.into_iter().peekable();
+    for (range, mark) in parts {
+        let mut from = range.start;
+        while let Some((hit, path)) = found.next_if(|(hit, _)| hit.start < range.end) {
+            keep(&mut out.spans, from..hit.start, mark);
+            out.links.push(path.to_string_lossy().into_owned());
+            let link = u16::try_from(out.links.len()).unwrap_or(u16::MAX);
+            keep(&mut out.spans, hit.clone(), Mark { link, ..mark });
+            from = hit.end;
+        }
+        keep(&mut out.spans, from..range.end, mark);
+    }
+    Some(out)
+}
+
+/// What stands around a name in a sentence and is no part of it.
+const BEFORE_NAME: [char; 8] = ['(', '[', '{', '<', '"', '\'', '\u{201c}', '\u{2018}'];
+const AFTER_NAME: [char; 14] = ['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'', '\u{201d}', '\u{2019}'];
+
+/// The files and folders that the running text `text[within]` writes out
+/// and that are found from `folder`, added to `found` with where each
+/// stands: a word that could be a name ([`names_file`]: `docs/plan.md`,
+/// `Cargo.toml`), without the punctuation of the sentence around it. A
+/// path written from its root (`C:\Users\me\My Files\plan.md`, `~/notes`,
+/// `/usr/share/doc`) may run on over the blanks in its folders' names: the
+/// shortest that is there is it, and it is looked for only under a folder
+/// that is there. Only what is there is a name, so a word is looked for on
+/// disk: at most [`NAMES_LOOKED_FOR`] times in a block (`looked` counts
+/// them), and never for a word that cannot be one. A word that starts at
+/// the root without being such a path (`/users`, `\Windows`, `\n`) is none.
+fn written_out(
+    text: &str,
+    within: Range<usize>,
+    folder: &Path,
+    looked: &mut usize,
+    found: &mut Vec<(Range<usize>, PathBuf)>,
+) {
+    let Some(part) = text.get(within.clone()) else { return };
+    let mut at = 0;
+    while *looked < NAMES_LOOKED_FOR {
+        // The next word, without what opens a bracket or a quote before it.
+        let Some(start) = part[at..].find(|c: char| !c.is_whitespace()).map(|blank| at + blank) else { return };
+        let word_end = part[start..].find(char::is_whitespace).map_or(part.len(), |len| start + len);
+        at = word_end;
+        let word = part[start..word_end].trim_start_matches(BEFORE_NAME);
+        let start = word_end - word.len();
+        if !word.contains(['/', '\\', '.']) {
+            continue;
+        }
+        let rooted = from_root(word);
+        // Where the name may end: with its word, and from a root with each of the next few on its line.
+        let mut ends = [word_end; WORDS_ON + 1];
+        let mut count = 1;
+        while rooted && count <= WORDS_ON {
+            let Some(next) =
+                part[ends[count - 1]..].strip_prefix(' ').filter(|next| !next.starts_with(char::is_whitespace))
+            else {
+                break;
+            };
+            if next.is_empty() {
+                break;
+            }
+            ends[count] = ends[count - 1] + 1 + next.find(char::is_whitespace).unwrap_or(next.len());
+            count += 1;
+        }
+        for (longer, &end) in ends[..count].iter().enumerate() {
+            if *looked >= NAMES_LOOKED_FOR {
+                return;
+            }
+            let name = part[start..end].trim_end_matches(AFTER_NAME);
+            let could_be = if rooted { rooted_name(name) } else { names_file(name) && !name.starts_with(['/', '\\']) };
+            if could_be {
+                *looked += 1;
+                if let Some(path) = local_file(name, folder) {
+                    let from = within.start + start;
+                    found.push((from..from + name.len(), path));
+                    at = start + name.len();
+                    break;
+                }
+            }
+            // The word alone is not there. It is the start of a longer name only when the
+            // folder it would be in is there: what follows is then looked at, and else not.
+            if longer == 0 && count > 1 {
+                let under = word.rfind(['/', '\\']).map(|slash| &word[..=slash]);
+                *looked += 1;
+                if under.is_none_or(|under| local_file(under, folder).is_none()) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Whether `word` starts a path written from its root: a drive (`C:\`,
+/// `C:/`), the home folder (`~/`), or the root itself with a folder under
+/// it (`/usr/bin`, and `/c/project` as Git Bash names a drive). Not `/users`
+/// alone, which is a page of a site or a command far more often than a
+/// folder, and never another computer (`//host`).
+fn from_root(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let slash = |at: usize| matches!(bytes.get(at), Some(b'/' | b'\\'));
+    let drive = bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':') && slash(2);
+    let home = bytes.first() == Some(&b'~') && slash(1);
+    let root = bytes.first() == Some(&b'/')
+        && word[1..].split_once('/').is_some_and(|(first, below)| !first.is_empty() && !below.is_empty());
+    drive || home || root
+}
+
+/// Whether `name`, which starts at a root ([`from_root`]), could be a path
+/// in full: any folder's name, blanks and brackets too (`C:\Program Files
+/// (x86)\App`), but nothing no path holds.
+fn rooted_name(name: &str) -> bool {
+    name.len() <= 400 && !name.contains(['<', '>', '"', '|', '*', '`', '\n', '\t']) && from_root(name)
 }
 
 /// Whether a code span's text could be the name of a file or folder: a
@@ -1874,6 +2043,97 @@ mod tests {
         assert!(d.texts.iter().any(|t| t.links == [assets.join("icon/64.png").to_string_lossy()]), "in a table too");
         // Without a folder, a name finds nothing.
         assert!(markdown(&fonts, src, 600.0, None).texts.iter().all(|t| t.links.is_empty()));
+    }
+
+    #[test]
+    fn names_written_out_are_links() {
+        let assets = assets_dir();
+        let page = assets.join("Inter-LICENSE.txt");
+        let full = page.to_string_lossy().into_owned();
+        // What `text` makes a link, and to what; it is the running text of a block as it is.
+        let linked = |text: &str, folder: &Path| -> Vec<(String, String)> {
+            let plain = Inline { text: text.to_owned(), ..Inline::default() };
+            let Some(inline) = with_files(&plain, folder) else { return Vec::new() };
+            assert_eq!(inline.text, text, "the words stay as they were");
+            let links = inline.spans.iter().filter(|(_, mark)| mark.link != 0);
+            links
+                .map(|(range, mark)| {
+                    (inline.text[range.clone()].to_owned(), inline.links[usize::from(mark.link) - 1].clone())
+                })
+                .collect()
+        };
+        // In full and by its name from the folder, without the sentence's punctuation, with a line.
+        let said = format!("Open {full} to read it (or see Inter-LICENSE.txt:3). The icons are in \"icon/\".");
+        let icons = assets.join("icon/").to_string_lossy().into_owned();
+        assert_eq!(
+            linked(&said, &assets),
+            [
+                (full.clone(), full.clone()),
+                ("Inter-LICENSE.txt:3".to_owned(), full.clone()),
+                ("icon/".to_owned(), icons)
+            ]
+        );
+        // In full it needs no folder; by its name it does.
+        assert_eq!(linked(&said, Path::new("")), [(full.clone(), full.clone())]);
+        // What is not there is no link, nor what only looks like a name; none of these is.
+        let none =
+            "See missing.txt, e.g. this and/or that, v0.3.0, 1.5 times, example.com/page, a.b.c() and /icon or \\icon.";
+        assert!(linked(none, &assets).is_empty());
+        // A folder's name may have blanks: a path from its root runs on over them to what is there.
+        let folder = std::env::temp_dir().join(format!("atroxabot names {}", std::process::id()));
+        let plan = folder.join("My Files").join("the plan.md");
+        fs::create_dir_all(folder.join("My Files")).expect("a folder to make");
+        fs::write(&plan, "plan").expect("a file to write");
+        let (plan, folder) = (plan.to_string_lossy().into_owned(), folder.to_string_lossy().into_owned());
+        let found = linked(&format!("It is in {plan} now, and ({folder}) is its folder."), Path::new(""));
+        let gone = linked(&format!("Not {plan}.gone and more words after it"), Path::new(""));
+        fs::remove_dir_all(&folder).expect("the folder to remove");
+        assert_eq!(found, [(plan.clone(), plan), (folder.clone(), folder)]);
+        assert!(gone.is_empty());
+
+        // What a path from its root starts with.
+        for root in [r"C:\a", "C:/a", "~/a", r"~\a", "/usr/bin", "/c/project"] {
+            assert!(from_root(root), "{root}");
+        }
+        for other in
+            ["/users", "/c", "/c/", "//host/share", r"\\host\share", r"\Windows", "C:", "C:a", "docs/a.md", "~", ""]
+        {
+            assert!(!from_root(other), "{other}");
+        }
+        // However much a block says, only so much of it is looked for on disk.
+        let (mut looked, mut found) = (0, Vec::new());
+        let many = "no/thing ".repeat(10_000);
+        written_out(&many, 0..many.len(), &assets, &mut looked, &mut found);
+        assert_eq!((looked, found.len()), (NAMES_LOOKED_FOR, 0));
+        let roots = r"C:\no\thing and ".repeat(10_000);
+        written_out(&roots, 0..roots.len(), &assets, &mut 0, &mut found);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn a_reply_and_a_question_link_what_they_name() {
+        let fonts = Fonts::load();
+        let assets = assets_dir();
+        let page = assets.join("Inter-LICENSE.txt").to_string_lossy().into_owned();
+        let picture = assets.join("icon/64.png").to_string_lossy().into_owned();
+        // In a reply: written out, in a code span, and in what is emphasised; a link stays the link it is.
+        let src = "See Inter-LICENSE.txt, `Inter-LICENSE.txt` and **icon/64.png**, or [the page](https://a.io/Inter-LICENSE.txt).";
+        let d = Doc::markdown_in(&fonts, src, (600.0, 1.0), INK_TEXT, &assets, None);
+        assert_eq!(
+            d.texts[0].links,
+            ["https://a.io/Inter-LICENSE.txt", page.as_str(), page.as_str(), picture.as_str()]
+        );
+        // In a question, whose words are one run with their line breaks kept.
+        let asked = "Which licence?\n\n- `Inter-LICENSE.txt` as it is\n- one from https://a.io";
+        let d = Doc::inline_in(&fonts, asked, theme::BODY, (600.0, 1.0), &assets);
+        assert_eq!(d.texts.len(), 1);
+        assert_eq!(d.texts[0].text, "Which licence?\n\n- Inter-LICENSE.txt as it is\n- one from https://a.io");
+        assert_eq!(d.texts[0].links, ["https://a.io", page.as_str()]);
+        assert!(d.fits(600.0, 1.0) && d.height > 3.0 * d.texts[0].layout.line_height());
+        // Plain words are laid out as plain words are.
+        let plain = Doc::inline_in(&fonts, "Keep it?", theme::BODY, (600.0, 1.0), &assets);
+        let same = TextLayout::new(&fonts, "Keep it?", theme::BODY, Some(600.0), 1.0);
+        assert!((plain.height - same.height()).abs() < f32::EPSILON && plain.texts[0].links.is_empty());
     }
 
     #[test]

@@ -68,7 +68,7 @@ pub use atroxabot_codex::{
     Account as CodexAccount, Error as CodexError, Info as CodexInfo, Model as CodexModel, RateLimits as CodexLimits,
 };
 pub use claude::{
-    CLAUDE_INSTALL, ClaudeAgent, PlanCheck, TerminalCommand, claude_connectors, claude_info, claude_install,
+    CLAUDE_INSTALL, ClaudeAgent, PlanCheck, SYNTHETIC, TerminalCommand, claude_connectors, claude_info, claude_install,
     claude_login, claude_update, claude_usage, find_claude,
 };
 pub use client::{Amount, Balance, Client, Model};
