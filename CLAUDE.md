@@ -247,7 +247,9 @@ which platform a provider is. Never use one as the app's own branding.
 - Nothing of a session is changed or saved while its messages are still being read (`Shell::loading`):
   it would be saved over them. What is sent meanwhile waits for them.
 - What the agent needs from the user rides on a card over the message box: an approval (`draw_ask`) or a
-  question (`shell/question.rs`). What the user sends while the agent works waits in a tray just above the
+  question (`shell/question.rs`: its words are laid out as a reply's, `Doc::inline_in`, so a file it names
+  that is there is a link, and in the line for the user's own answer a digit is written, never a pick:
+  `QuestionForm::writes`). What the user sends while the agent works waits in a tray just above the
   message box until the agent reads it at its next step (`shell/queue.rs`); it is never a separate list or
   window. A session an account's usage limit stopped says in that tray when it goes on by itself
   (`shell/limits.rs`); it only does while the user leaves it be, and never writes in the user's name. A subagent is a card in the conversation and a row in the side

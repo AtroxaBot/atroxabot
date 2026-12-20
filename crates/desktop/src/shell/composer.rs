@@ -474,12 +474,18 @@ impl Shell {
                 } else {
                     (ask.from.as_str(), ask.reason.as_str())
                 };
-                let (top, verdict) = form.draw(p, ui, (x, waiting - 2.0, width), &ask.input, who);
-                match verdict {
+                let drawn = form.draw(p, ui, (x, waiting - 2.0, width), &ask.input, who);
+                // A link in the question's words goes where one in a reply does.
+                if let Some(link) = drawn.link
+                    && let Some(thread) = self.thread_mut()
+                {
+                    thread.open_link(link, actions);
+                }
+                match drawn.verdict {
                     Some(verdict) => self.decide(verdict, actions),
                     None => self.question = Some(form),
                 }
-                top
+                drawn.top
             }
             Some(ask) => self.draw_ask(p, ui, (x, waiting - 2.0, width), &ask, &agent.name, actions),
             None => top,
@@ -633,7 +639,9 @@ impl Shell {
             return false;
         }
         if self.question.as_ref().is_none_or(|form| form.ask != ask.id) {
-            self.question = QuestionForm::new(ask);
+            // The files a question names are found from the folder its session works in.
+            let folder = self.thread().map(|thread| thread.session.folder()).unwrap_or_default();
+            self.question = QuestionForm::new(ask, &folder);
         }
         self.question.is_some()
     }

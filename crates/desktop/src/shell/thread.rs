@@ -947,11 +947,12 @@ impl Thread {
         self.find_first = first;
     }
 
-    /// Follows a link that was clicked in a reply: one online (or an email
-    /// address) in the browser; one to a file or folder found from the
-    /// session's folder there (a picture the app shows, whole over the
-    /// screen); one to nothing that is there said by the shell.
-    fn open_link(&mut self, link: String, actions: &mut Vec<Action>) {
+    /// Follows a link that was clicked in a reply, or in a question the
+    /// agent asks: one online (or an email address) in the browser; one to
+    /// a file or folder found from the session's folder there (a picture
+    /// the app shows, whole over the screen); one to nothing that is there
+    /// said by the shell.
+    pub(super) fn open_link(&mut self, link: String, actions: &mut Vec<Action>) {
         if ["https://", "http://", "mailto:"].iter().any(|scheme| link.starts_with(scheme)) {
             actions.push(Action::OpenLink(link));
             return;
@@ -1778,8 +1779,9 @@ impl Thread {
         let t = p.theme;
         let at = (index, Some(before));
         let mut y = self.draw_blocks(p, ui, (at, &reply.blocks, live), (x, y, width), agent, actions);
-        if !reply.problem.is_empty() {
-            let problem = p.layout(&reply.problem, theme::SMALL, Some(width - 28.0));
+        let trouble = reply.trouble();
+        if !trouble.is_empty() {
+            let problem = p.layout(trouble, theme::SMALL, Some(width - 28.0));
             icon::draw(p, icon::ALERT, (x + 8.0, y + 9.0), 14.0, t.danger);
             p.text(&problem, x + 24.0, y, t.danger);
             y += problem.height() + 12.0;

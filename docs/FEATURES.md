@@ -22,7 +22,12 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
   fetched; one on another computer (`\\host\share`) is never looked up.
 - **Files in replies.** A link in a reply to a file or folder (`[page](theme-options.html)`, its path
   from the session's folder or in full, a `file:` URL, or with a line after it: `main.rs:12`, `#L12`) opens
-  it, and so does a code span that names one that is there (`` `src/main.rs` ``), which shows as a link.
+  it, and so does a code span that names one that is there (`` `src/main.rs` ``), which shows as a link,
+  and a path written out in the running text that is there (`docs/plan.md`, `Cargo.toml`, or in full:
+  `C:\Users\me\My Files\plan.md`, `~/notes`, with the blanks its folders' names have). Only what is on
+  disk is a link, a block looks for at most 32 names, and a word alone at the root (`/users`) is none. A
+  Windows path written with its drive shows as it was written: its backslashes are not Markdown's escapes
+  (`C:\Users\me\.config\_notes` keeps its `\.` and `\_`).
   A folder opens in the file manager, a picture the app shows over the screen, and a file of a kind
   that only shows (a page, a picture, a PDF, text, an office document without macros:
   `platform::opens_itself`) in the program you chose for it. Anything else (a program, a script, a
@@ -214,7 +219,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   the agent your words with the no, so it knows what to do instead, and the box is empty again. Codex takes
   no words with a no; there they follow it as a message. A call you denied says *Not run* in the
   conversation, not that it failed; so does one Claude Code turned down itself (a rule, *Read only*, or
-  auto mode's classifier).
+  auto mode's classifier). Claude Code marks a whole turn when auto mode could not check a call of it,
+  also one that then finished: such a turn has not failed, and its answer is not shown again as a problem.
 - **What an MCP server asks.** An MCP server of a Claude account's session can ask you something
   itself: its request comes on the same cards, under the server's name and in its own words. A form is
   asked as questions (a choice as its options, yes or no as two, text as a line to type in) and your
@@ -249,8 +255,13 @@ page lists every worktree on disk, with what it holds and how much room it takes
   The app's own data folder, which holds your API keys, is off limits to every agent's file tools.
 - **Questions.** When an agent asks you something (Claude's `AskUserQuestion`, or an API agent's `ask`:
   say "interview me"), a card over the message box shows one question at a time with its options. Click
-  or press an option's number to pick it, or type an answer of your own. Enter goes on, and sends once
-  every question is answered; Tab moves between questions; Esc dismisses. An answer Codex asks for as a
+  or press an option's number to pick it, or type an answer of your own. The line for your own answer has
+  the number after the last option: press it, or click the line, and the caret is there, where a digit is
+  written like any letter (an answer can start with one) and the options' numbers fade, since they are no
+  keys there; Backspace in the empty line goes back to picking. Enter goes on, and sends once
+  every question is answered; Tab moves between questions; Esc dismisses. A question's words show as a
+  reply's do: what they emphasise, their code, and as links the pages and the files they name (see *Files
+  in replies*), which open with a click. An answer Codex asks for as a
   secret shows as stars while you type it, is neither shown in the conversation nor saved with it, and,
   like an API key in the settings, cannot be copied or cut out of its field.
 - **Subagents.** An agent that delegates shows each subagent as a card in the conversation (what it is
@@ -347,7 +358,8 @@ Each session has its own provider, model and effort.
   - *Continue using different account*: it moves at once to another signed-in account of the same kind
     that has usage left, the least used first, keeping its model and effort, and that account is handed
     the conversation. The agent's next sessions start there too; its other sessions stay where they are.
-    With none left, it waits for the first to lift.
+    With none left, or with no other account at all, it waits like *Wait for limit refill* does: for the
+    first limit to lift, its own account's too, and goes on with that one by itself.
   - *Stop*.
 
   A model's own week (Fable's, say) stops only that model: an account whose Fable week is full still has
@@ -558,7 +570,8 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   than the window, it scrolls as one, its changed files with the rest.
   - What the session used and how full its context is. The tokens are those of every request made for
     it: each step of a turn reads the conversation again, and its subagents make requests of their own.
-    The context is what the next request reads. Both move while a turn works, however long it takes: a
+    The context is what the next request reads: what the last one held and wrote, not what a turn of
+    many requests wrote in all. Both move while a turn works, however long it takes: a
     Claude account's requests are counted as their messages come (each once, a subagent's under its own
     model), Codex's as it reports them, and for Antigravity and Grok Build, which count a turn only at
     its end, how full the context is shows meanwhile. The turn's end then says what it used for good, the
@@ -787,7 +800,7 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | `@` / `/` | List the folder's files / the commands and skills |
 | Ctrl+V | Paste a picture or copied files |
 | Enter / Esc on an approval | Allow / deny (with what is written in the message box as the reason) |
-| 1, 2, 3 … on a question | Pick that option |
+| 1, 2, 3 … on a question | Pick that option; the number after the last one writes an answer of your own |
 | Ctrl + / Ctrl - | Zoom |
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
 | Enter / Esc while you speak to the message box | Finish and send / forget what was said |

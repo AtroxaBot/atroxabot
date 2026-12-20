@@ -427,6 +427,17 @@ impl Reply {
         }
         self.spent.iter().fold(Usage::default(), |sum, spent| sum.plus(spent.usage))
     }
+
+    /// Why it ended badly, as the conversation says it: [`Reply::problem`], unless that only says
+    /// again what a model wrote as the reply's last words, which is no problem. Claude Code marks a
+    /// turn that finished when auto mode left calls of it unchecked, and a reply saved before the app
+    /// knew that mark carries its own answer as its problem. Claude Code's own line on a request
+    /// that failed stands where the model's words would, and is one.
+    #[must_use]
+    pub fn trouble(&self) -> &str {
+        let repeats = matches!(self.blocks.last(), Some(Block::Text { text }) if text.trim() == self.problem.trim());
+        if repeats && self.model != crate::claude::SYNTHETIC { "" } else { &self.problem }
+    }
 }
 
 /// What one model used: for a turn ([`Reply::spent`]), or for a session so far ([`Session::metered`]).
@@ -1652,6 +1663,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("atroxabot-{name}-{}", std::process::id())).join("sessions");
         let _ = fs::remove_dir_all(&dir);
         SessionStore::at(dir)
+    }
+
+    #[test]
+    fn a_problem_that_only_repeats_the_reply_is_none() {
+        let reply = |model: &str, last: &str, problem: &str| Reply {
+            blocks: vec![Block::Text { text: "First.".into() }, Block::Text { text: last.into() }],
+            model: model.into(),
+            problem: problem.into(),
+            ..Reply::default()
+        };
+        // A turn that finished, saved with its own answer as its problem: nothing to say twice.
+        assert_eq!(reply("claude-opus-5-5", "All done.\n", "All done.").trouble(), "");
+        // What went wrong is said, also where Claude Code's own line stands in the model's place.
+        assert_eq!(
+            reply("claude-opus-5-5", "All done.", "The connection dropped.").trouble(),
+            "The connection dropped."
+        );
+        assert_eq!(reply("claude-opus-5-5", "All done.", "First.").trouble(), "First.");
+        let limit = "You've hit your limit";
+        assert_eq!(reply(crate::claude::SYNTHETIC, limit, limit).trouble(), limit);
+        assert_eq!(Reply::default().trouble(), "");
     }
 
     #[test]

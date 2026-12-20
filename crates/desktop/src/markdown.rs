@@ -7,8 +7,10 @@
 //! emphasis markers stay literal instead of swallowing the rest.
 //!
 //! Deliberate differences from CommonMark: single newlines inside a paragraph
-//! are kept as line breaks (models use them for poems and addresses), and raw
-//! HTML, setext headings and indented code blocks are treated as text.
+//! are kept as line breaks (models use them for poems and addresses), raw
+//! HTML, setext headings and indented code blocks are treated as text, and a
+//! Windows path written out with its drive (`C:\Users\me\.config\_notes`)
+//! stands as it was written: its backslashes are the path's, not escapes.
 //!
 //! A paragraph's pictures (`![what](path)`, and code spans that name an image
 //! file) are taken out of its text and follow it as a block of their own
@@ -533,6 +535,23 @@ fn bare_url(src: &str, i: usize) -> Option<usize> {
     (len > "https://".len()).then_some(len)
 }
 
+/// Length of a Windows path that starts at `i` with its drive (`C:\Users\me\.config`), up to
+/// the next blank or a character no path holds. A model writes such a path out as it is, so
+/// its backslashes are no escapes (`\.` and `\_` would lose theirs) and its `_` and `*` no
+/// emphasis.
+fn drive_path(src: &str, i: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let rooted = bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(i + 1) == Some(&b':')
+        && bytes.get(i + 2) == Some(&b'\\');
+    // `abc:\x` is no drive.
+    if !rooted || (i > 0 && bytes[i - 1].is_ascii_alphanumeric()) {
+        return None;
+    }
+    let rest = &src[i..];
+    Some(rest.find(|c: char| c.is_whitespace() || matches!(c, '`' | '<' | '>' | '"' | '|')).unwrap_or(rest.len()))
+}
+
 fn with_link(out: &mut Inline, mark: Mark, url: &str) -> Mark {
     out.links.push(url.to_owned());
     Mark { link: u16::try_from(out.links.len()).unwrap_or(u16::MAX), ..mark }
@@ -550,6 +569,21 @@ fn inline_into(src: &str, mark: Mark, out: &mut Inline, depth: usize, mut pictur
     let mut plain = 0;
     while i < bytes.len() {
         let b = bytes[i];
+        if let Some(len) = drive_path(src, i) {
+            // It stays in the text as written; only a backslash written twice (as Markdown
+            // asks for one) is one.
+            let end = i + len;
+            while i < end {
+                if bytes[i] == b'\\' && i + 1 < end && bytes[i + 1] == b'\\' {
+                    push_text(out, &src[plain..=i], mark);
+                    plain = i + 2;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
         let consumed = match b {
             b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
                 push_text(out, &src[plain..i], mark);
@@ -695,6 +729,22 @@ mod tests {
         for text in ["**streaming", "a * b", "`open", "~~x", "[half](", "_x"] {
             assert_eq!(parse_inline(text).text, text);
         }
+    }
+
+    #[test]
+    fn a_windows_path_stands_as_written() {
+        // Its backslashes are no escapes, and what is in it no emphasis.
+        let i = parse_inline(r"in C:\Users\me\.config\_notes\*.md, not C:\gone\_x_ but \*lit\* and **C:\a\_b**");
+        assert_eq!(i.text, r"in C:\Users\me\.config\_notes\*.md, not C:\gone\_x_ but *lit* and C:\a\_b");
+        assert_eq!(marks(&i), [(r"C:\a\_b", Mark { strong: true, ..Mark::default() })]);
+        // Written as Markdown asks, with each backslash twice, it is the same path.
+        assert_eq!(parse_inline(r"C:\\Users\\me and C:\Users\me").text, r"C:\Users\me and C:\Users\me");
+        // It ends where a path does: at a blank, or at what no path holds.
+        let i = parse_inline(r"C:\a\_b`code` and abc:\_d_ and [C:\x\_y](C:\x\_y)");
+        assert_eq!(i.text, r"C:\a\_bcode and abc:_d_ and C:\x\_y");
+        assert_eq!(i.links, [r"C:\x\_y"]);
+        // Forward slashes never were escapes; a drive alone is no path.
+        assert_eq!(parse_inline("C:/a/*b* and C: \\_x").text, "C:/a/b and C: _x");
     }
 
     #[test]

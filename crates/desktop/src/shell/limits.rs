@@ -1,7 +1,8 @@
 //! What happens when an account's usage limit stops a turn (Settings,
 //! Providers, "When an account runs out"): the session waits for the limit
 //! to lift and goes on by itself, goes on at once with another account of
-//! the same kind that has usage left, or stops there.
+//! the same kind that has usage left (and, where there is none, waits as
+//! well: for the first limit to lift, its own account's too), or stops there.
 //!
 //! A session goes on only while the user leaves it be. Whatever they do with
 //! it first (send something, switch its provider, clear it, delete
@@ -70,7 +71,7 @@ impl OutOfLimits {
     pub fn detail(self) -> &'static str {
         match self {
             Self::Wait => "The session goes on by itself once the limit lifts.",
-            Self::Switch => "It goes on at once with an account that has usage left.",
+            Self::Switch => "It goes on with another account, or when the limit lifts.",
             Self::Stop => "It stops until you send something.",
         }
     }
@@ -81,7 +82,7 @@ impl OutOfLimits {
 pub(super) struct Resume {
     /// When it goes on, in Unix seconds.
     pub at: u64,
-    /// No account of its kind had usage left to go on with at once.
+    /// It could have gone on at once with another account of its kind, and none had usage left.
     pub all_out: bool,
 }
 
@@ -284,14 +285,16 @@ impl Shell {
         }
     }
 
-    /// The signed-in accounts of the same kind as `agent`'s.
+    /// The accounts `agent` can go on with: its own, and the others of the
+    /// same kind that are signed in. Its own always is one, also while who
+    /// is signed in to it is not known (it was not asked yet, or does not
+    /// say): the session ran on it, and waits for it where there is no other.
     fn kin_accounts(&self, agent: &Agent) -> Vec<Connection> {
-        let Some(kind) = self.config.connection(&agent.connection).map(|c| c.kind).filter(|kind| kind.is_account())
-        else {
+        let Some(own) = self.config.connection(&agent.connection).filter(|own| own.kind.is_account()) else {
             return Vec::new();
         };
         let all = self.config.all_connections().into_iter();
-        all.filter(|connection| connection.kind == kind && self.signed_in(connection)).collect()
+        all.filter(|account| account.kind == own.kind && (account.id == own.id || self.signed_in(account))).collect()
     }
 
     /// The account `agent` can go on with now: its own while it has usage
@@ -357,9 +360,11 @@ impl Shell {
                 self.go_on(session, actions);
                 return;
             }
-            // None has usage left: it goes on with the first one whose limit lifts.
+            // None has usage left: it goes on with the first one whose limit lifts, which is its
+            // own where it is the only one.
             let lifts = self.kin_lifts(&agent);
-            self.wait(session, lifts, true);
+            let others = self.kin_accounts(&agent).len() > 1;
+            self.wait(session, lifts, others);
             return;
         }
         // It waits for the account it goes on with: the one it ran on, or the one it was moved to.
@@ -1019,6 +1024,48 @@ mod tests {
         shell.tick(&mut actions);
         assert!(actions.iter().any(|a| matches!(a, Action::Send { session, .. } if session.account == "work")));
         assert_eq!(shell.agent_in_use().map(|agent| agent.connection).as_deref(), Some("work"));
+    }
+
+    /// One Claude account and a session at work on it, when the settings say to go on with another
+    /// account. `known` is whether the app was told who is signed in to it.
+    fn one_account(known: bool) -> (Shell, String, Vec<Action>) {
+        let config = Config { out_of_limits: Some(OutOfLimits::Switch.key().to_owned()), ..Config::default() };
+        let mut shell = Shell::new(config, vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        if known {
+            let mut info = ClaudeInfo::default();
+            info.account.email = "me@example.com".into();
+            shell.claude_info(Connection::CLAUDE_AGENT, Ok(info));
+        }
+        shell.send("Fix the bug", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().expect("a session");
+        shell.agent_event(&session, AgentEvent::Remote("r1".into()), &mut actions);
+        actions.clear();
+        (shell, session, actions)
+    }
+
+    #[test]
+    fn with_no_other_account_it_waits_for_its_own_and_goes_on() {
+        for known in [true, false] {
+            let (mut shell, session, mut actions) = one_account(known);
+            let resets = unix_now() + 3_600;
+            run_out(&mut shell, &session, resets, &mut actions);
+            assert!(sent(&actions).is_empty(), "known {known}: nothing goes while the account is out");
+            let resume = shell.threads[&session].resume.clone().expect("it waits");
+            assert_eq!(resume.at, resets + GRACE, "known {known}: until its own limit lifts");
+            assert!(!resume.all_out, "known {known}: there is no other account to say that of");
+            assert_eq!(shell.next_wake(), Some(resets + GRACE), "known {known}");
+            lift(&mut shell, &session, Connection::CLAUDE_AGENT);
+            shell.tick(&mut actions);
+            assert_eq!(sent(&actions), [GO_ON], "known {known}: it goes on where it was");
+            let thread = &shell.threads[&session];
+            assert!(thread.busy && thread.resume.is_none(), "known {known}");
+            assert_eq!(
+                shell.agent_of(&session).map(|agent| agent.connection).as_deref(),
+                Some(Connection::CLAUDE_AGENT)
+            );
+        }
     }
 
     #[test]

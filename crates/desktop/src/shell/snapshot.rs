@@ -450,6 +450,42 @@ fn snapshots() {
             .to_string(),
             ..Ask::default()
         });
+        // A question that names a file that is there, a page and a word of code: its words show
+        // as a reply's would, and the file and the page are links.
+        let licence = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("Inter-LICENSE.txt");
+        let names = server(Ask {
+            id: "q2".into(),
+            tool: "AskUserQuestion".into(),
+            input: serde_json::json!({ "questions": [
+                { "question": format!("Which licence should the About page show? Open {} to read the one that ships now, or see https://openfontlicense.org for where it is from. For another, name its file under `assets`.", licence.display()),
+                  "header": "Licence", "multiSelect": false,
+                  "options": [
+                    { "label": "The one that ships", "description": "The SIL Open Font License, as the font came with it." },
+                    { "label": "A link to it", "description": "One line, and the page it is on." } ] },
+            ]})
+            .to_string(),
+            ..Ask::default()
+        });
+        // The same question with an answer of the user's own being written: it starts with a
+        // digit, and the options' numbers, which are no keys in that line, are not shown.
+        let mut own = server(Ask {
+            id: "q3".into(),
+            tool: "AskUserQuestion".into(),
+            input: serde_json::json!({ "questions": [
+                { "question": "How many spaces should a tab in the source count as?", "header": "Tabs", "multiSelect": false,
+                  "options": [
+                    { "label": "Four", "description": "As the editor shows them." },
+                    { "label": "Eight", "description": "As a terminal does." } ] },
+            ]})
+            .to_string(),
+            ..Ask::default()
+        });
+        if let Some(ask) = own.thread().and_then(|thread| thread.asks.first()).cloned()
+            && own.asks_question(&ask)
+            && let Some(form) = &mut own.question
+        {
+            form.insert("2, as the style guide says");
+        }
         let server_page = server(Ask {
             id: "e2".into(),
             tool: "a page".into(),
@@ -688,12 +724,23 @@ fn snapshots() {
             AgentEvent::ReplyStarted,
             AgentEvent::Text("You've hit your limit · resets 7pm (Europe/Amsterdam)".into()),
             AgentEvent::LimitReached,
+            // The line is Claude Code's own, and its reply says so, as a real one does.
+            AgentEvent::ReplyEnded {
+                raw: Vec::new(),
+                wire: atroxabot_core::Wire::default(),
+                model: atroxabot_core::SYNTHETIC.into(),
+                usage: Usage::default(),
+                cost: 0.0,
+                problem: "You've hit your limit · resets 7pm (Europe/Amsterdam)".into(),
+            },
             AgentEvent::TurnEnded { problem: Some("You've hit your limit · resets 7pm (Europe/Amsterdam)".into()) },
         ] {
             spent.agent_event(&turn, event, &mut Vec::new());
         }
-        // What a session does when its account runs out, open under its dropdown.
+        // What a session does when its account runs out, open under its dropdown, with the
+        // choice whose line is the longest.
         let mut out_of_limits = shell();
+        out_of_limits.config.out_of_limits = Some("switch".to_owned());
         out_of_limits.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Providers))));
         out_of_limits.open_menu(Menu::OutOfLimits, Rect::new(865.0, 264.0, 280.0, 40.0));
         let mut diff = panel();
@@ -1268,6 +1315,8 @@ fn snapshots() {
             ("plan-changed", changed),
             ("subagent-open", inside),
             ("question", asked),
+            ("question-names", names),
+            ("question-own", own),
             ("server-form", server_form),
             ("server-page", server_page),
             ("slash", slash),

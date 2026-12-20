@@ -622,9 +622,11 @@ pub enum ElicitationAnswer {
 pub struct TurnResult {
     /// `success`, or an error kind such as `error_max_turns` or `error_during_execution`.
     pub subtype: String,
-    /// Whether the turn failed.
+    /// Whether the binary marks the turn. That is not always a failure: besides an error kind and a
+    /// request that failed, it marks a turn that finished (`success`, with the final reply text in
+    /// `result`) when auto mode left calls of it unchecked, so that they did not run.
     pub is_error: bool,
-    /// The final reply text (or the error text of a failed API call).
+    /// The final reply text, or the binary's own line on a request that failed.
     pub result: Option<String>,
     /// The session id.
     pub session_id: String,

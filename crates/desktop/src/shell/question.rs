@@ -2,6 +2,17 @@
 //! over the message box with one question at a time, its options to pick
 //! from, and a line for an answer of the user's own. Several questions are
 //! steps of one card; the answers go back together.
+//!
+//! A question's words are laid out as a reply's are ([`Doc::inline_in`]):
+//! what they emphasise shows so, and a link, or a file they name that is
+//! there, is one to click.
+//!
+//! A digit picks the option with that number, and the number after the last
+//! option puts the caret in the line for an answer of the user's own, as a
+//! click there does. In that line a digit is a digit: an answer can start
+//! with one.
+
+use std::path::{Path, PathBuf};
 
 use arboard::Clipboard;
 use atroxabot_core::{Ask, DISMISSED, Verdict};
@@ -11,6 +22,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use super::widgets::line_field;
+use crate::doc::Doc;
 use crate::editor::Editor;
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::theme;
@@ -72,6 +84,24 @@ pub(super) struct QuestionForm {
     picks: Vec<Vec<bool>>,
     /// Per question, an answer of the user's own.
     others: Vec<Editor>,
+    /// The caret stands in the line for an answer of the user's own: they
+    /// clicked it, pressed its number or wrote there. See [`Self::writes`].
+    writing: bool,
+    /// The folder the agent that asks works in: the files its questions
+    /// name are found from there.
+    folder: PathBuf,
+    /// The words of a question as they were laid out, and which question's.
+    asked: Option<(usize, Doc)>,
+}
+
+/// What a frame of the card came to.
+pub(super) struct Drawn {
+    /// The card's top edge.
+    pub top: f32,
+    /// What to tell the agent, once the user answered or dismissed the card.
+    pub verdict: Option<Verdict>,
+    /// A link in the question's words that was clicked.
+    pub link: Option<String>,
 }
 
 /// A radio button or a checkbox at `center`, `on` or not.
@@ -91,9 +121,9 @@ fn mark(p: &mut Painter, center: (f32, f32), multi: bool, on: bool) {
 }
 
 impl QuestionForm {
-    /// The form for the questions `ask` carries; `None` if it carries none
-    /// that can be shown.
-    pub fn new(ask: &Ask) -> Option<Self> {
+    /// The form for the questions `ask` carries, asked by an agent that
+    /// works in `folder`; `None` if it carries none that can be shown.
+    pub fn new(ask: &Ask, folder: &Path) -> Option<Self> {
         let questions = questions(&ask.input);
         if questions.is_empty() {
             return None;
@@ -104,7 +134,37 @@ impl QuestionForm {
             picks: questions.iter().map(|question| vec![false; question.options.len()]).collect(),
             others: questions.iter().map(|_| Editor::default()).collect(),
             questions,
+            writing: false,
+            folder: folder.to_owned(),
+            asked: None,
         })
+    }
+
+    /// Has the question's words laid out again: they show differently now
+    /// (streamer mode).
+    pub fn lay_out_again(&mut self) {
+        self.asked = None;
+    }
+
+    /// Whether the caret stands in the line for an answer of the user's
+    /// own, so that what is typed is written there, a digit too: the user
+    /// went there, something is written there, or there is nothing to pick.
+    fn writes(&self) -> bool {
+        self.writing || self.writes_only() || self.others.get(self.step).is_some_and(|other| !other.text().is_empty())
+    }
+
+    /// Whether the question shown has nothing to pick: its answer is only written.
+    fn writes_only(&self) -> bool {
+        self.questions.get(self.step).is_none_or(|question| question.options.is_empty())
+    }
+
+    /// Shows question `step`. The caret is in no line of a question the
+    /// user turns to.
+    fn turn_to(&mut self, step: usize) {
+        if step != self.step {
+            self.step = step;
+            self.writing = false;
+        }
     }
 
     /// The answer to question `index`: the labels picked and what was
@@ -131,7 +191,7 @@ impl QuestionForm {
     fn next_open(&mut self) {
         let count = self.questions.len();
         let open = (1..=count).map(|ahead| (self.step + ahead) % count).find(|index| self.answer(*index).is_none());
-        self.step = open.unwrap_or(self.step);
+        self.turn_to(open.unwrap_or(self.step));
     }
 
     /// Picks (or, where several may be, toggles) option `option` of the
@@ -140,6 +200,8 @@ impl QuestionForm {
         let multi = self.questions.get(self.step).is_some_and(|question| question.multi);
         let Some(picks) = self.picks.get_mut(self.step) else { return };
         let Some(on) = picks.get(option).copied() else { return };
+        // The user is at the options, not in the line of their own.
+        self.writing = false;
         if multi {
             picks[option] = !on;
         } else {
@@ -184,10 +246,43 @@ impl QuestionForm {
         self.typed();
     }
 
-    /// The user typed an answer of their own: where one option is picked, it gives way.
+    /// A digit that was pressed, when it is not one to write: an option's
+    /// number picks it, and the number after the last option puts the caret
+    /// in the line for an answer of the user's own. `false` for anything
+    /// else, and in that line, where a digit is a digit.
+    fn number(&mut self, typed: &str) -> bool {
+        let options = self.questions.get(self.step).map_or(0, |question| question.options.len());
+        if self.writes() || typed.len() != 1 {
+            return false;
+        }
+        match typed.parse::<usize>() {
+            Ok(digit) if (1..=options).contains(&digit) => self.pick(digit - 1),
+            Ok(digit) if digit == options + 1 => self.writing = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Backspace in the line for an answer of the user's own with nothing
+    /// in it, where there is something to pick: the caret leaves the line,
+    /// and a digit picks again. Returns whether it did.
+    fn leaves_line(&mut self) -> bool {
+        let empty = self.others.get(self.step).is_none_or(|other| other.text().is_empty());
+        let leaves = self.writing && empty && !self.writes_only();
+        if leaves {
+            self.writing = false;
+        }
+        leaves
+    }
+
+    /// The user typed an answer of their own: the caret is in its line, and
+    /// where one option is picked, it gives way.
     fn typed(&mut self) {
         let single = self.questions.get(self.step).is_some_and(|question| !question.multi);
         let own = self.others.get(self.step).is_some_and(|other| !other.text().trim().is_empty());
+        if self.others.get(self.step).is_some_and(|other| !other.text().is_empty()) {
+            self.writing = true;
+        }
         if single
             && own
             && let Some(picks) = self.picks.get_mut(self.step)
@@ -196,10 +291,11 @@ impl QuestionForm {
         }
     }
 
-    /// A key: a digit picks an option, Enter goes on (or sends), Tab moves
-    /// between the questions, Esc dismisses, and anything else writes an
-    /// answer of the user's own. Returns the answer to give the agent, once
-    /// there is one. `input` is the call's input.
+    /// A key: a digit picks an option (or, the one after the last, goes to
+    /// the line for an answer of the user's own), Enter goes on (or sends),
+    /// Tab moves between the questions, Esc dismisses, and anything else
+    /// writes an answer of the user's own. Returns the answer to give the
+    /// agent, once there is one. `input` is the call's input.
     pub fn key(
         &mut self,
         event: &KeyEvent,
@@ -208,21 +304,16 @@ impl QuestionForm {
         input: &str,
     ) -> Option<Verdict> {
         let count = self.questions.len();
-        let writing = self.others.get(self.step).is_some_and(|other| !other.text().is_empty());
-        let options = self.questions.get(self.step).map_or(0, |question| question.options.len());
+        // A digit held with a key that makes a shortcut of it is no pick.
+        let alone = !(mods.control_key() || mods.alt_key() || mods.super_key());
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => return Some(Verdict::Deny(DISMISSED.to_owned())),
             Key::Named(NamedKey::Enter) => return self.advance(input),
             Key::Named(NamedKey::Tab) => {
-                self.step = (self.step + if mods.shift_key() { count - 1 } else { 1 }) % count;
+                self.turn_to((self.step + if mods.shift_key() { count - 1 } else { 1 }) % count);
             }
-            Key::Character(c)
-                if !writing
-                    && c.len() == 1
-                    && matches!(c.parse::<usize>(), Ok(digit) if (1..=options).contains(&digit)) =>
-            {
-                self.pick(c.parse::<usize>().unwrap_or(1) - 1);
-            }
+            Key::Character(c) if alone && self.number(c) => {}
+            Key::Named(NamedKey::Backspace) if self.leaves_line() => {}
             _ => {
                 let secret = self.questions.get(self.step).is_some_and(|question| question.secret);
                 if let Some(other) = self.others.get_mut(self.step) {
@@ -236,10 +327,11 @@ impl QuestionForm {
     }
 
     /// Draws the card ending at `bottom`, `width` wide from `x`. Returns
-    /// its top edge and, once the user answered or dismissed it, what to
-    /// tell the agent. `input` is the call's input, `who` who asks, and
-    /// `said` a line of theirs before the questions (an MCP server's own
-    /// words; empty for the agent, whose questions say it all).
+    /// its top edge, once the user answered or dismissed it what to tell
+    /// the agent, and a link of the question that was clicked. `input` is
+    /// the call's input, `who` who asks, and `said` a line of theirs before
+    /// the questions (an MCP server's own words; empty for the agent, whose
+    /// questions say it all).
     pub fn draw(
         &mut self,
         p: &mut Painter,
@@ -247,18 +339,25 @@ impl QuestionForm {
         (x, bottom, width): (f32, f32, f32),
         input: &str,
         (who, said): (&str, &str),
-    ) -> (f32, Option<Verdict>) {
+    ) -> Drawn {
         let t = p.theme;
         self.step = self.step.min(self.questions.len().saturating_sub(1));
         let step = self.step;
-        let Some(question) = self.questions.get(step) else { return (bottom, None) };
-        let asked = p.layout(&question.text, theme::BODY, Some(width - 40.0));
+        let writes = self.writes();
+        let Some(question) = self.questions.get(step) else { return Drawn { top: bottom, verdict: None, link: None } };
+        // The question's words, laid out once: again for another question, width or scale.
+        let room = width - 40.0;
+        if self.asked.as_ref().is_none_or(|(of, words)| *of != step || !words.fits(room, p.scale)) {
+            let words = Doc::inline_in(p.fonts, &question.text, theme::BODY, (room, p.scale), &self.folder);
+            self.asked = Some((step, words));
+        }
+        let asked_h = self.asked.as_ref().map_or(0.0, |(_, words)| words.height);
         let row_h = |description: &str| if description.is_empty() { 38.0 } else { 50.0 };
         let options_h: f32 = question.options.iter().map(|(_, description)| row_h(description) + 5.0).sum();
         // Their line goes under the head, and the questions move down for it.
         let said = said.trim();
         let lead = if said.is_empty() || question.text.starts_with(said) { 0.0 } else { 18.0 };
-        let height = 50.0 + lead + asked.height() + 14.0 + options_h + 42.0 + 60.0;
+        let height = 50.0 + lead + asked_h + 14.0 + options_h + 42.0 + 60.0;
         let card = Rect::new(x, bottom - height, width, height);
         let appear = ui.appear(id(("question", &self.ask)));
         p.shadow(
@@ -304,9 +403,21 @@ impl QuestionForm {
             right -= 6.0;
         }
 
-        p.text(&asked, card.x + 20.0, card.y + 48.0 + lead, t.text);
-        let mut y = card.y + 48.0 + lead + asked.height() + 14.0;
+        let link = match &mut self.asked {
+            Some((_, words)) => words.draw(p, ui, (card.x + 20.0, card.y + 48.0 + lead), t.text, true, None).open_link,
+            None => None,
+        };
+        let mut y = card.y + 48.0 + lead + asked_h + 14.0;
         let mut picked = None;
+        // The numbers are keys while a digit picks: in the line for an answer of the user's own they are not.
+        let picking = 1.0 - ui.anim(id(("question-writes", &self.ask, step)), f32::from(u8::from(writes)));
+        let number = |p: &mut Painter, row: Rect, index: usize| {
+            if picking > 0.01 {
+                let number = p.layout(&(index + 1).to_string(), theme::TINY, None);
+                let at = (row.right() - 16.0 - number.width(), row.y + (row.h - number.height()) * 0.5);
+                p.text(&number, at.0, at.1, fade(t.text_faint, picking));
+            }
+        };
         for (index, (label, description)) in question.options.iter().enumerate() {
             let row = Rect::new(card.x + 12.0, y, width - 24.0, row_h(description));
             let on = self.picks.get(step).and_then(|picks| picks.get(index)).copied() == Some(true);
@@ -327,8 +438,7 @@ impl QuestionForm {
                 about.truncate(p.fonts, room);
                 p.text(&about, row.x + 44.0, row.y + 28.0, t.text_faint);
             }
-            let number = p.layout(&(index + 1).to_string(), theme::TINY, None);
-            p.text(&number, row.right() - 16.0 - number.width(), row.y + (row.h - number.height()) * 0.5, t.text_faint);
+            number(p, row, index);
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
@@ -337,30 +447,40 @@ impl QuestionForm {
             }
             y += row.h + 5.0;
         }
-        // An answer of the user's own: typing anything writes here.
+        // An answer of the user's own: typing anything writes here, and a click or the line's
+        // number puts the caret here, where a digit is written too.
         let other = Rect::new(card.x + 12.0, y, width - 24.0, 38.0);
         let own = self.others.get(step).is_some_and(|other| !other.text().trim().is_empty());
-        p.bordered(other, t.bg, theme::RADIUS, 1.0, if own { t.border_focus } else { t.border });
+        let caret = ui.anim(id(("question-line", &self.ask, step)), f32::from(u8::from(own || writes)));
+        p.bordered(other, t.bg, theme::RADIUS, 1.0, mix(t.border, t.border_focus, caret));
         mark(p, (other.x + 22.0, other.y + 19.0), question.multi, own);
+        if !question.options.is_empty() {
+            number(p, other, question.options.len());
+        }
+        let mut entered = false;
+        if ui.hovered(other) {
+            ui.cursor = CursorIcon::Text;
+            entered = ui.pressed;
+        }
         if let Some(editor) = self.others.get_mut(step) {
             let field = Rect::new(other.x + 44.0, other.y, other.w - 56.0, other.h);
-            // With nothing to pick, the answer is only typed.
-            let hint = if question.options.is_empty() { "Type your answer" } else { "Something else: just type" };
+            // With nothing to pick, or with the caret here, the answer is only typed.
+            let hint = if writes { "Type your answer" } else { "Something else: just type" };
             if question.secret {
                 // Stars, as an API key is in the settings: the text itself is only what is sent.
                 let mut shown = editor.masked();
-                line_field(p, ui, field, &mut shown, (hint, theme::SMALL), true);
+                line_field(p, ui, field, &mut shown, (hint, theme::SMALL), writes);
                 editor.follow(&shown);
             } else {
-                line_field(p, ui, field, editor, (hint, theme::SMALL), true);
+                line_field(p, ui, field, editor, (hint, theme::SMALL), writes);
             }
         }
 
         let foot = card.bottom() - 46.0;
-        let keys = if question.options.len() > 1 {
-            "1 to pick, ↵ to go on, esc to dismiss"
-        } else {
+        let keys = if writes || question.options.len() < 2 {
             "↵ to go on, esc to dismiss"
+        } else {
+            "1 to pick, ↵ to go on, esc to dismiss"
         };
         p.label(keys, theme::TINY, card.x + 20.0, foot + 9.0, t.text_faint);
         let answered = self.answer(step).is_some();
@@ -380,13 +500,17 @@ impl QuestionForm {
         if button(p, ui, Rect::new(go.x - 92.0, foot, 84.0, 32.0), "Dismiss", ButtonStyle::Ghost, true) {
             verdict = Some(Verdict::Deny(DISMISSED.to_owned()));
         }
+        if entered {
+            self.writing = true;
+            ui.last_edit = ui.time;
+        }
         if let Some(index) = jump {
-            self.step = index;
+            self.turn_to(index);
         }
         if let Some(option) = picked {
             self.pick(option);
         }
-        (card.y - 6.0, verdict)
+        Drawn { top: card.y - 6.0, verdict, link }
     }
 }
 
@@ -409,7 +533,7 @@ mod tests {
             { "question": "Which sections?", "header": "Sections", "multiSelect": true,
               "options": [{ "label": "Intro" }, { "label": "End" }, { "nolabel": 1 }] },
         ]});
-        let mut form = QuestionForm::new(&ask(&input)).expect("two questions");
+        let mut form = QuestionForm::new(&ask(&input), Path::new("")).expect("two questions");
         assert!(form.advance(&input.to_string()).is_none(), "nothing answered yet");
         form.pick(1);
         assert_eq!((form.answer(0).as_deref(), form.step), (Some("Detailed"), 1), "one pick, and on to the next");
@@ -437,19 +561,115 @@ mod tests {
         assert_eq!(form.answer(0).as_deref(), Some("Summary"));
     }
 
-    /// What the card of `input` draws once `typed` is its answer, and the answer it then sends.
-    fn drawn(input: &Value, typed: &str) -> (Vec<u8>, Option<Verdict>) {
+    /// A frame of `form`'s card, 600 wide from 100 and ending at 500, with the mouse as `ui` has
+    /// it: what it draws and what it came to.
+    fn frame(form: &mut QuestionForm, ui: &mut Ui, input: &Value) -> (Vec<u8>, Drawn) {
         let fonts = Fonts::load();
         let (mut atlas, mut images) = (GlyphAtlas::default(), ImageAtlas::default());
         let view = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let mut form = QuestionForm::new(&ask(input)).expect("a question");
-        form.insert(typed);
-        let mut ui = Ui::default();
         ui.begin(1.0, 10.0);
         let mut instances = Vec::new();
         let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
-        form.draw(&mut p, &mut ui, (100.0, 500.0, 600.0), &input.to_string(), ("Codex", ""));
-        (bytemuck::cast_slice(&instances).to_vec(), form.advance(&input.to_string()))
+        let drawn = form.draw(&mut p, ui, (100.0, 500.0, 600.0), &input.to_string(), ("Codex", ""));
+        ui.end();
+        (bytemuck::cast_slice(&instances).to_vec(), drawn)
+    }
+
+    /// What the card of `input` draws once `typed` is its answer, and the answer it then sends.
+    fn drawn(input: &Value, typed: &str) -> (Vec<u8>, Option<Verdict>) {
+        let mut form = QuestionForm::new(&ask(input), Path::new("")).expect("a question");
+        form.insert(typed);
+        let (instances, _) = frame(&mut form, &mut Ui::default(), input);
+        (instances, form.advance(&input.to_string()))
+    }
+
+    #[test]
+    fn an_answer_of_the_users_own_can_start_with_a_digit() {
+        let input = json!({ "questions": [
+            { "question": "How many columns?", "options": [{ "label": "Two" }, { "label": "Three" }] },
+            { "question": "And rows?", "options": [{ "label": "A few" }] },
+        ]});
+        let mut form = QuestionForm::new(&ask(&input), Path::new("")).expect("two questions");
+        // An option's number picks it.
+        assert!(form.number("2"));
+        assert_eq!((form.answer(0).as_deref(), form.step), (Some("Three"), 1));
+        // The number after the last option is the line's: the caret goes there, and nothing is picked or written.
+        form.turn_to(0);
+        assert!(form.number("3") && form.writes());
+        assert_eq!((form.answer(0).as_deref(), form.others[0].text()), (Some("Three"), ""));
+        // There a digit is a digit, and what is written takes the pick's place.
+        assert!(!form.number("1"), "written, not a pick");
+        form.insert("12 of them");
+        assert_eq!(form.answer(0).as_deref(), Some("12 of them"));
+        // Emptied, the line still has the caret; Backspace once more leaves it, and a digit picks again.
+        form.others[0] = Editor::default();
+        assert!(!form.number("1"));
+        assert!(form.leaves_line() && !form.writes() && !form.leaves_line());
+        assert!(form.number("1"));
+        assert_eq!(form.answer(0).as_deref(), Some("Two"));
+        // Another question starts at its options, whatever the last one was left as.
+        form.turn_to(0);
+        assert!(form.number("3") && form.writes());
+        form.turn_to(1);
+        assert!(!form.writes());
+        // A number that is nobody's is written, as a letter is; so is every one where there is nothing to pick.
+        assert!(!form.number("5") && !form.number("x") && !form.number("12"));
+        let bare = json!({ "questions": [{ "question": "How many?" }] });
+        let mut form = QuestionForm::new(&ask(&bare), Path::new("")).expect("a question");
+        assert!(form.writes() && !form.number("1") && !form.leaves_line());
+    }
+
+    #[test]
+    fn a_click_in_the_line_puts_the_caret_there() {
+        let input =
+            json!({ "questions": [{ "question": "Which?", "options": [{ "label": "This" }, { "label": "That" }] }] });
+        let mut form = QuestionForm::new(&ask(&input), Path::new("")).expect("a question");
+        let mut ui = Ui::default();
+        let (picking, _) = frame(&mut form, &mut ui, &input);
+        assert!(!form.writes());
+        // The line is the last row over the foot: its middle is 85 over the card's end.
+        ui.mouse = (400.0, 500.0 - 85.0);
+        ui.press(10.0);
+        frame(&mut form, &mut ui, &input);
+        assert!(form.writes(), "a press in the line is where the user writes");
+        // The numbers are no keys there, so they are not shown; a click on an option is back at them.
+        ui.mouse = (0.0, 0.0);
+        ui.down = false;
+        let (writing, _) = frame(&mut form, &mut ui, &input);
+        assert!(writing != picking);
+        form.pick(1);
+        let (picked, _) = frame(&mut form, &mut ui, &input);
+        assert!(!form.writes() && picked != writing);
+    }
+
+    #[test]
+    fn a_file_the_question_names_is_a_link() {
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("Inter-LICENSE.txt");
+        let named = page.to_string_lossy().into_owned();
+        // As an agent writes it into a question: in full, in a sentence.
+        let input = json!({ "questions": [{ "question": format!("{named} is the licence. Keep it?") }] });
+        let mut form = QuestionForm::new(&ask(&input), Path::new("")).expect("a question");
+        let mut ui = Ui::default();
+        let (_, drawn) = frame(&mut form, &mut ui, &input);
+        assert_eq!(drawn.link, None, "nothing was clicked");
+        // Its words start 20 in from the card's side and 48 under its top.
+        let card_top = drawn.top + 6.0;
+        ui.mouse = (100.0 + 20.0 + 30.0, card_top + 48.0 + 8.0);
+        ui.press(10.0);
+        let (_, drawn) = frame(&mut form, &mut ui, &input);
+        assert_eq!(drawn.link, None, "held, not clicked yet");
+        (ui.down, ui.released) = (false, true);
+        let (_, drawn) = frame(&mut form, &mut ui, &input);
+        assert_eq!(drawn.link, Some(named), "the file in full, whatever the folder");
+        // In the card's head there is nothing to click.
+        ui.mouse = (100.0 + 20.0 + 30.0, card_top + 20.0);
+        ui.press(11.0);
+        (ui.down, ui.released) = (false, true);
+        assert_eq!(frame(&mut form, &mut ui, &input).1.link, None);
+        // A question that names nothing is drawn as its plain words were.
+        let plain = json!({ "questions": [{ "question": "Keep it?" }] });
+        let mut form = QuestionForm::new(&ask(&plain), Path::new("")).expect("a question");
+        assert!(frame(&mut form, &mut Ui::default(), &plain).1.link.is_none());
     }
 
     #[test]
@@ -468,10 +688,10 @@ mod tests {
     #[test]
     fn what_is_not_a_question_is_not_shown() {
         for input in [json!(null), json!({ "questions": "many" }), json!({ "questions": [{ "question": "  " }, 7] })] {
-            assert!(QuestionForm::new(&ask(&input)).is_none(), "{input}");
+            assert!(QuestionForm::new(&ask(&input), Path::new("")).is_none(), "{input}");
         }
         let bare = json!({ "questions": [{ "question": "Name?" }] });
-        let mut form = QuestionForm::new(&ask(&bare)).expect("a question without options is still one");
+        let mut form = QuestionForm::new(&ask(&bare), Path::new("")).expect("a question without options is still one");
         form.insert("Ada");
         assert!(matches!(form.advance("not json"), Some(Verdict::Answer(sent)) if sent.contains("\"Name?\":\"Ada\"")));
     }

@@ -1980,6 +1980,9 @@ impl Shell {
             if let Some(Modal::Diagram(chart)) = &mut self.modal {
                 chart.lay_out_again();
             }
+            if let Some(form) = &mut self.question {
+                form.lay_out_again();
+            }
         }
         // The window itself is the panel's colour: the frame is cleared to it (`App::frame`).
         let body = Rect::new(view.x, view.y + theme::TITLE_HEIGHT, view.w, view.h - theme::TITLE_HEIGHT);
