@@ -1059,10 +1059,9 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let Some(account) = provider.filter(|provider| provider.kind.is_account()).map(|provider| provider.id.as_str())
-        else {
-            return y;
-        };
+        // Antigravity and Grok tell a client nothing of an account's limits: there is nothing to wait for.
+        let tells = |provider: &&Connection| provider.kind.is_account() && !provider.kind.is_acp();
+        let Some(account) = provider.filter(tells).map(|provider| provider.id.as_str()) else { return y };
         if ui.focused {
             self.check_limits(account, plan::RECHECK, false, actions);
         }
@@ -1687,6 +1686,26 @@ mod tests {
         let todo = Todo { subject: "Fix it".into(), detail: " In the parser ".into(), ..Todo::default() };
         assert_eq!(todo_tip(&todo).text, "Fix it\n\nIn the parser");
         assert_eq!(todo_tip(&Todo { subject: "Fix it".into(), ..Todo::default() }).text, "Fix it");
+    }
+
+    #[test]
+    fn only_an_account_that_tells_its_limits_has_a_place_for_them() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 400.0, 400.0);
+        let mut ui = Ui::default();
+        let mut tall = |kind: ConnectionKind| {
+            let account = Connection { id: "one".into(), kind, ..Connection::default() };
+            let mut instances = Vec::new();
+            let palette = theme::Scheme::Black.palette();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            shell.draw_limits(&mut p, &mut ui, (0.0, 0.0, 300.0), Some(&account), &mut Vec::new())
+        };
+        assert!(tall(ConnectionKind::ClaudeAgent) > 0.0 && tall(ConnectionKind::Codex) > 0.0);
+        for silent in [ConnectionKind::Antigravity, ConnectionKind::Grok, ConnectionKind::ClaudeApi] {
+            assert!(tall(silent).abs() < f32::EPSILON, "{silent:?} never tells any");
+        }
     }
 
     #[test]
