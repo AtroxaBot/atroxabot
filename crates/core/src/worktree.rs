@@ -144,15 +144,24 @@ impl Drop for Lease {
 
 /// The folder of every worktree something works in, once per hold on it.
 static LEASES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Held while a worktree is made or taken away, so the two never cross.
-static GATE: Mutex<()> = Mutex::new(());
-
 fn leases() -> MutexGuard<'static, Vec<String>> {
     lock(&LEASES)
 }
 
+/// Held while a worktree is made or taken away, so the two never cross.
+#[cfg(not(test))]
 fn gate() -> MutexGuard<'static, ()> {
+    static GATE: Mutex<()> = Mutex::new(());
     lock(&GATE)
+}
+
+/// The same for one test: each has repositories of its own, and would only wait for the others.
+#[cfg(test)]
+fn gate() -> MutexGuard<'static, ()> {
+    thread_local! {
+        static GATE: &'static Mutex<()> = Box::leak(Box::default());
+    }
+    GATE.with(|gate| lock(gate))
 }
 
 /// Whether something holds the worktree in `path`.
@@ -889,20 +898,18 @@ pub fn run(job: Job) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::{commit, test_repository};
 
     /// A repository with one commit on `main` in a temporary folder, and a
     /// folder for its worktrees; `None` without git on this machine.
     fn repository_with_a_commit(name: &str) -> Option<(PathBuf, PathBuf)> {
         let dir = std::env::temp_dir().join(format!("atroxabot-wt-{name}-{}", crate::new_id()));
         let (repo, root) = (dir.join("project"), dir.join("worktrees"));
-        fs::create_dir_all(repo.join("src")).expect("temp dir");
-        if git(&repo, &["init", "--initial-branch=main"]).is_err() {
+        if !test_repository(&repo) {
             let _ = fs::remove_dir_all(&dir);
             return None;
         }
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-            git(&repo, &["config", key, value]).expect("config");
-        }
+        fs::create_dir_all(repo.join("src")).expect("folder");
         fs::write(repo.join("a.txt"), "one\n").expect("write");
         fs::write(repo.join("src/lib.rs"), "fn main() {}\n").expect("write");
         fs::write(repo.join(".gitignore"), "target/\n").expect("write");
@@ -910,11 +917,6 @@ mod tests {
         // As git names it, links followed, so paths compare.
         let repo = repository(&repo).expect("a repository");
         Some((repo, root))
-    }
-
-    fn commit(folder: &Path, message: &str) {
-        git(folder, &["add", "--all"]).expect("add");
-        git(folder, &["commit", "--message", message]).expect("commit");
     }
 
     fn asking(repo: &Path, title: &str) -> Session {

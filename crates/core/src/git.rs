@@ -570,6 +570,28 @@ pub fn run(folder: &Path, job: Job) -> Report {
     Report::Status { status: status(folder), problem: result.err() }
 }
 
+/// Makes `folder` a repository on `main` for a test, with none of this computer's say in its commits; `false`
+/// where there is no git, and nothing to test.
+#[cfg(test)]
+pub(crate) fn test_repository(folder: &Path) -> bool {
+    std::fs::create_dir_all(folder).expect("temp dir");
+    let made = git(folder, &["init", "--initial-branch=main"]).is_ok();
+    if made {
+        let config = folder.join(".git/config");
+        let own = "[user]\n\tname = Test\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n";
+        let whole = std::fs::read_to_string(&config).expect("its configuration") + own;
+        std::fs::write(config, whole).expect("write");
+    }
+    made
+}
+
+/// Commits everything in `folder`, for a test.
+#[cfg(test)]
+pub(crate) fn commit(folder: &Path, message: &str) {
+    git(folder, &["add", "--all"]).expect("add");
+    git(folder, &["commit", "--message", message]).expect("commit");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,19 +720,14 @@ mod tests {
     fn the_commits_that_wait_to_be_pushed_are_listed() {
         let dir = std::env::temp_dir().join(format!("atroxabot-push-{}", crate::new_id()));
         let (origin, work) = (dir.join("origin.git"), dir.join("work"));
-        std::fs::create_dir_all(&work).expect("temp dir");
-        if git(&dir, &["init", "--bare", "--initial-branch=main", "origin.git"]).is_err() {
-            // No git on this machine: nothing to check.
+        if !test_repository(&work) {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        git(&work, &["init", "--initial-branch=main"]).expect("init");
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-            git(&work, &["config", key, value]).expect("config");
-        }
+        git(&dir, &["init", "--bare", "--initial-branch=main", "origin.git"]).expect("init");
         let commit = |file: &str, text: &str, message: &str| {
             std::fs::write(work.join(file), text).expect("write");
-            git(&work, &["add", "--all"]).and_then(|_| git(&work, &["commit", "--message", message])).expect("commit");
+            super::commit(&work, message);
         };
         commit("a.txt", "one\n", "first");
         // Nowhere to push to: nothing waits, however many commits there are.
@@ -788,20 +805,11 @@ mod tests {
     #[test]
     fn a_repository_is_read_and_switched() {
         let dir = std::env::temp_dir().join(format!("atroxabot-git-{}", crate::new_id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        if git(&dir, &["init", "--initial-branch=main"]).is_err() {
-            // No git on this machine: nothing to check.
+        if !test_repository(&dir) {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-            git(&dir, &["config", key, value]).expect("config");
-        }
         assert!(status(&std::env::temp_dir().join("atroxabot-no-such-folder")).is_none());
-        // Committing is the agent's to do; here it only makes the history the rest reads.
-        let commit = |message: &str| {
-            git(&dir, &["add", "--all"]).and_then(|_| git(&dir, &["commit", "--message", message])).map(drop)
-        };
 
         std::fs::write(dir.join("a.txt"), "one\ntwo\n").expect("write");
         std::fs::write(dir.join(".gitignore"), "built/\n").expect("write");
@@ -815,14 +823,14 @@ mod tests {
         assert_eq!(before.files, [GitFile { path: "a.txt".into(), change: Change::Added, added: 0, removed: 0 }]);
         assert!(diff(&dir, &before.files[0]).expect("diff").contains("+two"));
 
-        commit("first").expect("commit");
+        commit(&dir, "first");
         assert!(status(&dir).expect("status").files.is_empty());
 
         std::fs::write(dir.join("a.txt"), "one\nthree\nfour\n").expect("write");
         let changed = status(&dir).expect("status");
         assert_eq!(changed.files, [GitFile { path: "a.txt".into(), change: Change::Modified, added: 2, removed: 1 }]);
         assert!(diff(&dir, &changed.files[0]).expect("diff").contains("-two"));
-        commit("second").expect("commit");
+        commit(&dir, "second");
 
         git(&dir, &["branch", "side"]).expect("branch");
         switch(&dir, "side").expect("switch");
