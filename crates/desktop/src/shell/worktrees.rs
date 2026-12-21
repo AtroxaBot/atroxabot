@@ -370,7 +370,7 @@ pub(super) fn section(
             let at = (row.right() - PAD - 32.0 - size.width(), row.y + (row.h - size.height()) * 0.5);
             p.text(&size, at.0, at.1, t.text_muted);
         }
-        let (bin, clicked) = icon_at(p, ui, row, 0, icon::TRASH);
+        let (bin, clicked) = icon_at(p, ui, row, icon::TRASH);
         if clicked {
             remove = Some(orphan.path.clone());
         } else if confirming && ui.released && !bin.contains(ui.mouse) {

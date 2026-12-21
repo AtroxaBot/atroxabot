@@ -553,7 +553,7 @@ fn installed(p: &mut Painter, ui: &mut Ui, group: &mut Group, skill: &Skill, vie
         says(p, row, 0.0, "Working…");
         return None;
     }
-    let mut job = icon_at(p, ui, row, 0, icon::TRASH).1.then(|| Job::Remove(skill.name.clone()));
+    let mut job = icon_at(p, ui, row, icon::TRASH).1.then(|| Job::Remove(skill.name.clone()));
     match standing {
         Some((Standing::Newer(newer), source)) => {
             let at = at_right(row, button_width(p, "Update"), 30.0);

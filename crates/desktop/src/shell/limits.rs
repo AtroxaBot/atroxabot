@@ -12,9 +12,10 @@
 
 use atroxabot_core::{Agent, Connection, ConnectionKind, LimitWindow, Limits, unix_now};
 
+use super::widgets::{self, tray_button};
 use super::{Account, Shell, until};
 use crate::app::Action;
-use crate::paint::{Painter, Rect, fade, mix};
+use crate::paint::{Painter, Rect};
 use crate::theme;
 use crate::ui::{Ui, icon, icon_button, id};
 
@@ -502,30 +503,17 @@ impl Shell {
         let Some(session) = self.current.clone() else { return bottom };
         let Some(resume) = self.threads.get(&session).and_then(|thread| thread.resume.clone()) else { return bottom };
         let tray = Rect::new(x + 12.0, bottom - 42.0, width - 24.0, 42.0);
-        p.shadow(
-            Rect::new(tray.x + 6.0, tray.y + 6.0, tray.w - 12.0, tray.h),
-            fade(t.shadow, 0.45),
-            theme::RADIUS,
-            16.0,
-        );
-        p.bordered(tray, t.surface, theme::RADIUS, 1.0, t.border);
+        widgets::tray(p, tray);
         let mid = tray.y + tray.h * 0.5;
         icon::draw(p, icon::HISTORY, (tray.x + 18.0, mid), 13.0, t.text_faint);
         let close = Rect::new(tray.right() - 34.0, mid - 13.0, 26.0, 26.0);
         if icon_button(p, ui, close, icon::X, true) {
             self.cancel_resume(&session);
         }
-        let now_label = p.layout("Continue now", theme::TINY, None);
-        let button = Rect::new(close.x - now_label.width() - 16.0, mid - 12.0, now_label.width() + 12.0, 24.0);
-        let hovered = ui.hovered(button);
-        let hover = ui.anim(id(("resume-now", &session)), f32::from(u8::from(hovered)));
-        p.rect(button, fade(t.hover, hover), theme::RADIUS_SM);
-        p.text(&now_label, button.x + 6.0, mid - now_label.height() * 0.5, mix(t.text_faint, t.text, hover));
-        if hovered {
-            ui.cursor = winit::window::CursorIcon::Pointer;
-            if ui.clicked(button) {
-                self.go_on(&session, actions);
-            }
+        let key = id(("resume-now", &session));
+        let (now, clicked) = tray_button(p, ui, "Continue now", (close.x - 4.0, mid), t.text_faint, key);
+        if clicked {
+            self.go_on(&session, actions);
         }
         // When the limit lifts; it goes on a moment after.
         let when = until(unix_now(), resume.at.saturating_sub(GRACE));
@@ -535,7 +523,7 @@ impl Shell {
             format!("Goes on when the limit lifts · {when}")
         };
         let mut words = p.layout(&said, theme::SMALL, None);
-        words.truncate(p.fonts, button.x - tray.x - 44.0);
+        words.truncate(p.fonts, now - tray.x - 44.0);
         p.text(&words, tray.x + 34.0, mid - words.height() * 0.5, t.text_muted);
         tray.y - 8.0
     }

@@ -128,17 +128,16 @@ pub(super) fn link(p: &mut Painter, ui: &mut Ui, words: &str, (right, y): (f32, 
 }
 
 /// A line of what the session used: its name, and what it comes to at the right, in `ink`. It is washed
-/// under the mouse, as what opens into more is. Returns where it is, `height` tall, for its tooltip.
+/// under the mouse, as what opens into more is. Returns where it is, for its tooltip.
 pub(super) fn usage_row(
     p: &mut Painter,
     ui: &mut Ui,
     (x, y, w): (f32, f32, f32),
     (name, value): (&str, &str),
-    height: f32,
     ink: Color,
 ) -> Rect {
     let t = p.theme;
-    let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, height);
+    let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, 24.0);
     let hover = ui.anim(id(("usage", name)), f32::from(u8::from(ui.hovered(row))));
     p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
     p.label(name, theme::SMALL, x, y, mix(t.text_muted, t.text, hover));
@@ -760,7 +759,7 @@ impl Shell {
             y += 80.0;
             row
         } else {
-            let row = usage_row(p, ui, (x, y, w), ("Context", &filled), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), ("Context", &filled), t.text);
             y += 24.0;
             row
         };
@@ -776,11 +775,11 @@ impl Shell {
 
         let tokens = format!("{} in · {} out", compact(total.input), compact(total.output));
         for said in [("Tokens", tokens), ("From cache", format!("{:.0}%", total.cache_rate() * 100.0))] {
-            let row = usage_row(p, ui, (x, y, w), (said.0, &said.1), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), (said.0, &said.1), t.text);
             ui.tip(id(said.0), row, || tokens_tip(&total));
             y += 24.0;
         }
-        let row = usage_row(p, ui, (x, y, w), ("Tool calls", &total.tools.to_string()), 24.0, t.text);
+        let row = usage_row(p, ui, (x, y, w), ("Tool calls", &total.tools.to_string()), t.text);
         ui.tip(id("tool-calls"), row, || tools_tip(&thread.spread().calls));
         y += 24.0;
 
@@ -793,7 +792,7 @@ impl Shell {
             let fresh = (count - ui.drift(id(("skills-loaded", &thread.session.id)), count)).clamp(0.0, 1.0);
             let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, 24.0);
             p.rect(row, fade(t.active, fresh), theme::RADIUS_SM);
-            let row = usage_row(p, ui, (x, y, w), ("Skills", ""), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), ("Skills", ""), t.text);
             match skills.first() {
                 None => {
                     let empty = p.layout("None loaded", theme::SMALL, None);
@@ -813,7 +812,7 @@ impl Shell {
             y += 24.0;
         }
         if total.cost > 0.0 {
-            let row = usage_row(p, ui, (x, y, w), ("Cost", &money(total.cost)), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), ("Cost", &money(total.cost)), t.text);
             ui.tip(id("cost"), row, || cost_tip(&thread.spread().models, total.cost));
             y += 24.0;
         }

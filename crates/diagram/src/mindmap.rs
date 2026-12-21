@@ -579,30 +579,15 @@ impl Mindmap {
                     let align = (Align::Middle, Align::End);
                     scene.text_at(at, align, idea.text.clone(), size.font, size.ink, Some(size.wrap));
                 }
-                Look::Root(shape) => {
-                    let shape = if matches!(shape, Shape::Square | Shape::Rounded) { Shape::Plain } else { shape };
-                    shape.draw(scene, rect, Role::Solid.into(), Stroke::NONE);
-                    let at = rect.center();
-                    scene.text_at(
-                        at,
-                        (Align::Middle, Align::Middle),
-                        idea.text.clone(),
-                        size.font,
-                        size.ink,
-                        Some(size.wrap),
-                    );
-                }
-                Look::Shaped(shape) => {
-                    shape.draw(scene, rect, Role::Node.into(), look::outline());
-                    let at = rect.center();
-                    scene.text_at(
-                        at,
-                        (Align::Middle, Align::Middle),
-                        idea.text.clone(),
-                        size.font,
-                        size.ink,
-                        Some(size.wrap),
-                    );
+                Look::Root(shape) | Look::Shaped(shape) => {
+                    if matches!(size.look, Look::Shaped(_)) {
+                        shape.draw(scene, rect, Role::Node.into(), look::outline());
+                    } else {
+                        let shape = if matches!(shape, Shape::Square | Shape::Rounded) { Shape::Plain } else { shape };
+                        shape.draw(scene, rect, Role::Solid.into(), Stroke::NONE);
+                    }
+                    let align = (Align::Middle, Align::Middle);
+                    scene.text_at(rect.center(), align, idea.text.clone(), size.font, size.ink, Some(size.wrap));
                 }
             }
         }

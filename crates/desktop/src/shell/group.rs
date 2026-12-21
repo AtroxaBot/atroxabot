@@ -274,10 +274,9 @@ pub(super) fn at_right(row: Rect, width: f32, before: f32) -> Rect {
     Rect::new(row.right() - PAD - before - width, row.y + (row.h - BUTTON) * 0.5, width, BUTTON)
 }
 
-/// An icon to press at the end of the row `row`, the `nth` from the right.
-pub(super) fn icon_at(p: &mut Painter, ui: &mut Ui, row: Rect, nth: u8, glyph: char) -> (Rect, bool) {
-    let x = row.right() - PAD - 28.0 + 7.0 - f32::from(nth) * 32.0;
-    let rect = Rect::new(x, row.y + (row.h - 28.0) * 0.5, 28.0, 28.0);
+/// An icon to press at the end of the row `row`.
+pub(super) fn icon_at(p: &mut Painter, ui: &mut Ui, row: Rect, glyph: char) -> (Rect, bool) {
+    let rect = Rect::new(row.right() - PAD - 28.0 + 7.0, row.y + (row.h - 28.0) * 0.5, 28.0, 28.0);
     let clicked = seen(p, row) && icon_button(p, ui, rect, glyph, true);
     (rect, clicked)
 }

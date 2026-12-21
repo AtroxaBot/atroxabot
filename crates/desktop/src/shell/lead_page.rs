@@ -19,7 +19,7 @@ use winit::window::CursorIcon;
 use super::Shell;
 use super::lead::{Card, Stand, Worker};
 use super::thread::{Around, Thread, card_ground, is_agent, spinner};
-use super::widgets::{asking, come_up, veiled};
+use super::widgets::{self, asking, come_up, tray_button, veiled};
 use crate::app::Action;
 use crate::orb::{self, Mood};
 use crate::paint::{Color, Painter, Rect, fade, mix};
@@ -303,28 +303,19 @@ impl Shell {
         };
         let t = p.theme;
         let tray = Rect::new(x + 12.0, bottom - 42.0, width - 24.0, 42.0);
-        let shadow = Rect::new(tray.x + 6.0, tray.y + 6.0, tray.w - 12.0, tray.h);
-        p.shadow(shadow, fade(t.shadow, 0.45), theme::RADIUS, 16.0);
-        p.bordered(tray, t.surface, theme::RADIUS, 1.0, t.border);
+        widgets::tray(p, tray);
         let mid = tray.y + tray.h * 0.5;
         icon::draw(p, glyph, (tray.x + 18.0, mid), 13.0, t.text_faint);
-        let label = p.layout(label, theme::TINY, None);
-        let at = Rect::new(tray.right() - label.width() - 20.0, mid - 12.0, label.width() + 12.0, 24.0);
-        let hovered = ui.hovered(at);
-        let hover = ui.anim(id(("lead-tray", &session)), f32::from(u8::from(hovered)));
-        p.rect(at, fade(t.hover, hover), theme::RADIUS_SM);
-        p.text(&label, at.x + 6.0, mid - label.height() * 0.5, mix(t.text_muted, t.text, hover));
+        let key = id(("lead-tray", &session));
+        let (from, clicked) = tray_button(p, ui, label, (tray.right() - 8.0, mid), t.text_muted, key);
         let mut words = p.layout(&words, theme::SMALL, None);
-        words.truncate(p.fonts, at.x - tray.x - 44.0);
+        words.truncate(p.fonts, from - tray.x - 44.0);
         p.text(&words, tray.x + 34.0, mid - words.height() * 0.5, t.text_muted);
-        if hovered {
-            ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(at) {
-                match glyph {
-                    icon::LEAD => self.take_back(&session, actions),
-                    icon::HOURGLASS => self.start_now(&session, actions),
-                    _ => self.go_on_with_news(&session, actions),
-                }
+        if clicked {
+            match glyph {
+                icon::LEAD => self.take_back(&session, actions),
+                icon::HOURGLASS => self.start_now(&session, actions),
+                _ => self.go_on_with_news(&session, actions),
             }
         }
         tray.y - 8.0

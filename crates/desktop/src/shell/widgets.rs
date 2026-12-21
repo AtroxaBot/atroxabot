@@ -337,6 +337,38 @@ pub(super) fn asking(p: &mut Painter, card: Rect) {
     p.raised(card, t.surface, theme::RADIUS_LG, (mix(t.border_strong, t.border_focus, 0.6), t.border_strong));
 }
 
+/// The ground of a tray just above the message box, which stands lower than a card that asks.
+pub(super) fn tray(p: &mut Painter, rect: Rect) {
+    let t = p.theme;
+    let under = Rect::new(rect.x + 6.0, rect.y + 6.0, rect.w - 12.0, rect.h);
+    p.shadow(under, fade(t.shadow, 0.45), theme::RADIUS, 16.0);
+    p.bordered(rect, t.surface, theme::RADIUS, 1.0, t.border);
+}
+
+/// `label` as small words to press on a tray, in `ink` until the mouse is on them: they end at `right` with
+/// their middle at `mid`. Returns where they begin, and whether they were clicked.
+pub(super) fn tray_button(
+    p: &mut Painter,
+    ui: &mut Ui,
+    label: &str,
+    (right, mid): (f32, f32),
+    ink: Color,
+    key: u64,
+) -> (f32, bool) {
+    let t = p.theme;
+    let label = p.layout(label, theme::TINY, None);
+    let width = label.width() + 12.0;
+    let rect = Rect::new(right - width, mid - 12.0, width, 24.0);
+    let hovered = ui.hovered(rect);
+    let hover = ui.anim(key, f32::from(u8::from(hovered)));
+    p.rect(rect, fade(t.hover, hover), theme::RADIUS_SM);
+    p.text(&label, rect.x + 6.0, mid - label.height() * 0.5, mix(ink, t.text, hover));
+    if hovered {
+        ui.cursor = CursorIcon::Pointer;
+    }
+    (rect.x, hovered && ui.clicked(rect))
+}
+
 /// Has what was drawn since `since` ([`Painter::here`]) come up into its place, the first time `key` is drawn.
 pub(super) fn come_up(p: &mut Painter, ui: &mut Ui, since: usize, key: u64) {
     let there = ui.arrive(key);

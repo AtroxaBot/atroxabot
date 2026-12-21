@@ -775,7 +775,7 @@ impl Settings {
             }
             let used = index == in_use || only;
             let row = group.row(p, (name, if used { "Used for calls" } else { about }), 180.0);
-            if icon_at(p, ui, row, 0, icon::TRASH).1 {
+            if icon_at(p, ui, row, icon::TRASH).1 {
                 remove_voice(&mut shell.config.voice, index);
                 changed = true;
             }
@@ -864,7 +864,7 @@ impl Settings {
                 server.enabled = !server.enabled;
                 changed = true;
             }
-            if icon_at(p, ui, row, 0, icon::TRASH).1 {
+            if icon_at(p, ui, row, icon::TRASH).1 {
                 remove = Some(index);
             }
         }

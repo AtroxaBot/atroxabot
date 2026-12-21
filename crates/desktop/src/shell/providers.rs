@@ -304,7 +304,7 @@ impl Settings {
         shell: &mut Shell,
     ) -> bool {
         let menu = Menu::Provided(index);
-        let (at, clicked) = icon_at(p, ui, row, 0, icon::MORE);
+        let (at, clicked) = icon_at(p, ui, row, icon::MORE);
         if clicked {
             shell.toggle_menu(menu, at);
         }

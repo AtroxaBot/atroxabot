@@ -1828,6 +1828,14 @@ impl Thread {
         self.turned = Some(Turned { key, line, top: y, bottom: y, frames: 0 });
     }
 
+    /// Opens the block at `key`, drawn with its top at `y`, or folds it.
+    fn toggle(&mut self, key: (usize, usize), y: f32) {
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+        self.turn(key, false, y);
+    }
+
     /// What is at `key` was drawn from `top` to `bottom`: known of what was just opened.
     fn drew(&mut self, key: (usize, usize), line: bool, top: Option<f32>, bottom: f32) {
         if let Some(turned) = self.turned.as_mut().filter(|turned| turned.key == key && turned.line == line) {
@@ -2574,10 +2582,7 @@ impl Thread {
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
-                    if !self.open.remove(&key) {
-                        self.open.insert(key);
-                    }
-                    self.turn(key, false, y);
+                    self.toggle(key, y);
                 }
             }
         }
@@ -2662,10 +2667,7 @@ impl Thread {
         if hovered {
             ui.cursor = CursorIcon::Pointer;
             if ui.clicked(row) {
-                if !self.open.remove(&key) {
-                    self.open.insert(key);
-                }
-                self.turn(key, false, y);
+                self.toggle(key, y);
             }
         }
         let top = y;

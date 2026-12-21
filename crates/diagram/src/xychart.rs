@@ -767,18 +767,8 @@ impl XyChart {
         scene.line(vec![Point::new(plot.x, zero), Point::new(plot.right(), zero)], look::outline());
 
         let radius = frame.dot_radius();
-        let mut lines = Vec::new();
-        for (index, series) in self.series.iter().enumerate().filter(|(_, series)| series.mark == Mark::Line) {
-            let places: Vec<Option<Point>> = series
-                .values
-                .iter()
-                .take(count)
-                .enumerate()
-                .map(|(place, value)| value.map(|value| Point::new(plot.x + (place as f32 + 0.5) * band, y_of(value))))
-                .collect();
-            draw_line(scene, &places, paints[index], radius);
-            lines.push((places, series.labels.as_slice()));
-        }
+        let place_of = |place: usize, value| Point::new(plot.x + (place as f32 + 0.5) * band, y_of(value));
+        let lines = self.draw_lines(scene, count, paints, radius, place_of);
         let reach = radius + 6.0;
         // Over the point, under it, then over and under to either side of it.
         let sides = [
@@ -812,6 +802,26 @@ impl XyChart {
             let at = Point::new(plot.center().x.round(), (under + shown.tall + CAPTION_GAP).round());
             scene.text_at(at, (Align::Middle, Align::Start), self.x_name.clone(), Font::CAPTION, Role::Faint, None);
         }
+    }
+
+    /// Draws the line series through the first `count` categories, each value where `place_of` puts it.
+    /// Returns the places of each series and the names they were given.
+    fn draw_lines(
+        &self,
+        scene: &mut Scene,
+        count: usize,
+        paints: &[Paint],
+        radius: f32,
+        place_of: impl Fn(usize, f64) -> Point,
+    ) -> Vec<Line<'_>> {
+        let series = self.series.iter().zip(paints).filter(|(series, _)| series.mark == Mark::Line);
+        let drawn = series.map(|(series, paint)| {
+            let values = series.values.iter().take(count).enumerate();
+            let places: Vec<_> = values.map(|(place, value)| value.map(|value| place_of(place, value))).collect();
+            draw_line(scene, &places, *paint, radius);
+            (places, series.labels.as_slice())
+        });
+        drawn.collect()
     }
 
     /// Lays out a level chart: categories down the left, numbers along the bottom.
@@ -860,18 +870,8 @@ impl XyChart {
         scene.line(vec![Point::new(zero, plot.y), Point::new(zero, plot.bottom())], look::outline());
 
         let radius = frame.dot_radius();
-        let mut lines = Vec::new();
-        for (index, series) in self.series.iter().enumerate().filter(|(_, series)| series.mark == Mark::Line) {
-            let places: Vec<Option<Point>> = series
-                .values
-                .iter()
-                .take(count)
-                .enumerate()
-                .map(|(place, value)| value.map(|value| Point::new(x_of(value), plot.y + (place as f32 + 0.5) * band)))
-                .collect();
-            draw_line(scene, &places, paints[index], radius);
-            lines.push((places, series.labels.as_slice()));
-        }
+        let place_of = |place: usize, value| Point::new(x_of(value), plot.y + (place as f32 + 0.5) * band);
+        let lines = self.draw_lines(scene, count, paints, radius, place_of);
         let reach = radius + 6.0;
         // After the point, before it, then after and before it a little higher or lower.
         let beside = [

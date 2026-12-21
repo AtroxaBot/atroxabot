@@ -439,7 +439,7 @@ impl Settings {
             p.text(label, cap.x + 8.0, cap.y + (CAP - label.height()) * 0.5, t.text);
             at = cap.right() + 5.0;
         }
-        if clearing && icon_at(p, ui, row, 0, icon::X).1 {
+        if clearing && icon_at(p, ui, row, icon::X).1 {
             self.speech.cleared = Some(which);
             self.speech.refused = None;
         } else if hovered {
@@ -479,7 +479,7 @@ impl Settings {
                 (own.word.as_str(), format!("Written for: {heard}"))
             };
             let row = group.row(p, (name, &does), 40.0);
-            if icon_at(p, ui, row, 0, icon::TRASH).1 {
+            if icon_at(p, ui, row, icon::TRASH).1 {
                 remove = Some(index);
             }
         }
