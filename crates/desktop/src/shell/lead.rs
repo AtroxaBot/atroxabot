@@ -549,9 +549,9 @@ impl Shell {
         let facts =
             format!("\nid: {id}\nfolder: {place}\n{}{}", self.runs_on_told(&thinks), self.company(lead, &session));
         // Free to start sessions is that where the user works, on what they pay for anyway: another folder, and
-        // a provider paid by use, they always see first.
+        // a provider paid by use, they always see first, however much the agent may do by itself.
         let free = thread.session.lead.is_some_and(|lead| lead.free);
-        if known && !paid && free || agent.autonomy == Autonomy::Full {
+        if known && !paid && (free || agent.autonomy == Autonomy::Full) {
             self.create(session, actions);
             self.pump(lead, actions);
             let how =
@@ -878,7 +878,7 @@ impl Shell {
             thread.session.lead.is_some()
                 && thread.loaded
                 && !thread.busy
-                && thread.queued.is_none()
+                && thread.queued.is_empty()
                 && thread.follow_ups.is_empty()
                 && !thread.desk.news.is_empty()
         };
@@ -1986,7 +1986,9 @@ pub(super) mod tests {
         let used = std::env::temp_dir();
         let elsewhere = used.parent().expect("a folder over it").display().to_string();
         let ask = |folder: &str| json!({ "title": "Parser", "brief": "Do it.", "folder": folder });
-        // It may start sessions unasked, where the user works. Another folder they see first.
+        // It may start sessions unasked, where the user works. Another folder they see first, also of an agent
+        // that may do all else by itself.
+        shell.agents[0].autonomy = Autonomy::Full;
         let (said, _) = calls(&mut shell, &lead, lead::START, &ask(&used.display().to_string()));
         assert!(said.is_ok_and(|said| said.starts_with("It is at work")) && shell.facing().is_none());
         let (said, _) = calls(&mut shell, &lead, lead::START, &ask(&elsewhere));
