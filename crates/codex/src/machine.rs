@@ -541,7 +541,7 @@ impl Machine {
                         && self.ended.as_deref() == field(&result, "sourceTurnId").as_str();
                     let words = opt_text(&result, "text").filter(|_| current);
                     let mut usage = parse::token_usage(&result);
-                    usage.total = usage.input + usage.output;
+                    usage.total = usage.input.saturating_add(usage.output);
                     out.events.push(Event::Sampled { text: words, usage });
                 }
             }
