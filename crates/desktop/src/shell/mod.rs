@@ -773,7 +773,13 @@ impl Shell {
             return "haiku".to_owned();
         }
         let Some(Models::Ready(models)) = self.models.get(&connection.id) else { return String::new() };
-        let named = |word: &&str| models.iter().find(|model| model.id.to_lowercase().contains(*word));
+        // Whole parts of a name: there is a "mini" in every "gemini".
+        let is_called = |id: &str, word: &str| {
+            let parts =
+                |name: &str| name.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect::<Vec<_>>();
+            parts(id).windows(parts(word).len()).any(|run| run == parts(word))
+        };
+        let named = |word: &&str| models.iter().find(|model| is_called(&model.id, word));
         QUICK.iter().find_map(named).or(models.first()).map(|model| model.id.clone()).unwrap_or_default()
     }
 
@@ -5502,6 +5508,22 @@ mod tests {
         let [codex, claude] = &added;
         assert!(actions.iter().any(|a| matches!(a, Action::ProbeCodex(asked) if asked.id == codex.id)));
         assert!(actions.iter().any(|a| matches!(a, Action::ProbeClaude(asked) if asked.id == claude.id)));
+    }
+
+    #[test]
+    fn a_quick_model_is_one_that_is_called_so() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let router = Connection { id: "router".into(), kind: ConnectionKind::OpenAi, ..Connection::default() };
+        for (offered, quick) in [
+            (&["google/gemini-3-pro", "openai/gpt-6-mini"][..], "openai/gpt-6-mini"),
+            (&["google/gemini-3-pro", "google/gemini-3-flash"], "google/gemini-3-flash"),
+            (&["google/gemini-3-flash", "google/Gemini-3-Flash-Lite"], "google/Gemini-3-Flash-Lite"),
+            (&["google/gemini-3-pro", "glm-6"], "google/gemini-3-pro"),
+        ] {
+            let models = offered.iter().map(|id| Model { id: (*id).into(), ..Model::default() }).collect();
+            shell.models.insert("router".into(), Models::Ready(models));
+            assert_eq!(shell.quick_model(&router), quick);
+        }
     }
 
     #[test]
