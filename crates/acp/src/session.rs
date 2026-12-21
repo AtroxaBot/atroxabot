@@ -368,10 +368,12 @@ impl Shared {
                         // It waits for a sign-in in a browser: one it was asked for, or the session cannot
                         // open, as for the same line on its output. The link is not passed on: it is the
                         // start of a sign-in.
-                        let mut machine = lock(&self.machine);
-                        let mut output = Output::default();
-                        machine.sign_in_link(&mut output);
-                        let _ = self.carry(output);
+                        {
+                            let mut machine = lock(&self.machine);
+                            let mut output = Output::default();
+                            machine.sign_in_link(&mut output);
+                            let _ = self.carry(output);
+                        }
                         self.deliver();
                     } else {
                         keep_said(&mut lock(&self.said), &line);
@@ -722,8 +724,14 @@ mod tests {
         // What a session hears of the link on standard error, asked to sign in (`true`) or not.
         let heard = |asked: bool| {
             let seen = Arc::new(Mutex::new(Vec::new()));
-            let log = Arc::clone(&seen);
-            let shared = shared(Box::new(move |event| lock(&log).push(event)))?;
+            let slot: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
+            let (log, inner) = (Arc::clone(&seen), Arc::clone(&slot));
+            let shared = shared(Box::new(move |event| {
+                let free = lock(&inner).as_ref().is_some_and(|shared| shared.machine.try_lock().is_ok());
+                assert!(free, "the callback may ask something of the session");
+                lock(&log).push(event);
+            }))?;
+            *lock(&slot) = Some(Arc::clone(&shared));
             let options = Options { authenticate: Some("oauth-personal".into()), ..Options::default() };
             let mut machine = Machine::new(&options, "/work".to_owned());
             machine.hello();
@@ -735,6 +743,7 @@ mod tests {
             }
             *lock(&shared.machine) = machine;
             shared.read_stderr(link.as_bytes());
+            *lock(&slot) = None;
             let events = std::mem::take(&mut *lock(&seen));
             Some((events, lock(&shared.failure).is_some()))
         };
