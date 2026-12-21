@@ -1,7 +1,7 @@
 //! The app's one screen: agents and their sessions in the sidebar, the open
 //! session on the canvas beside it, the side panel (usage and git) right of
 //! that, and the agent editor, the settings, the statistics, the spotlight,
-//! a file's diff and a picture opened whole as modals over all of it.
+//! a file's diff, a picture and a diagram opened whole as modals over all of it.
 //!
 //! The shell owns what the user sees and edits (the config, the agents, the
 //! open sessions) and asks the app for everything that needs a thread, a
@@ -231,7 +231,7 @@ pub struct Shell {
     /// Every saved session, in the order the sidebar lists them: the
     /// user's own, a new one on top.
     sessions: Vec<SessionSummary>,
-    /// Sessions opened since the app started, by id.
+    /// The sessions the app works with, by id: opened, or at work. Long left alone, one goes (`warm.rs`).
     threads: HashMap<String, Thread>,
     /// The selected agent.
     agent: Option<String>,
@@ -330,8 +330,7 @@ pub struct Shell {
     /// The worktrees are being looked at, and when that was last asked for.
     sweeping: bool,
     swept: Option<Instant>,
-    /// The session the mouse holds in the sidebar, and whether it has been
-    /// moved far enough to be a drag and not a click.
+    /// The agent or session the mouse holds in the sidebar.
     drag: Option<sidebar::Drag>,
     /// The row that was let go, until it lies in its place.
     landing: Option<sidebar::Held>,
@@ -696,7 +695,7 @@ impl Shell {
         self.current.as_deref() == Some(session)
     }
 
-    /// Whether something is moving and the next frame should follow at once.
+    /// Whether an agent works in any session, or a call is on.
     pub fn is_busy(&self) -> bool {
         self.call.is_some() || self.threads.values().any(|thread| thread.busy)
     }
@@ -3073,7 +3072,7 @@ impl Shell {
                     self.composer.key(event, mods, clipboard);
                 }
             }
-            // Copy takes what is selected in the conversation, unless the draft has a selection.
+            // Copy takes what is selected in the conversation, unless something is marked in the draft.
             Key::Character(c) if primary && c.eq_ignore_ascii_case("c") && nothing_marked => {
                 if let Some(text) = self.thread().and_then(Thread::selected_text) {
                     actions.push(Action::Copy(text));

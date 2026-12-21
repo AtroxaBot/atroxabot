@@ -790,8 +790,8 @@ impl App {
     /// Has Esc and the pill follow what is dictated: Esc is the app's for as long as a dictation into
     /// another program goes on, and the pill shows there. Looked at before every wait of the event loop,
     /// whatever changed it (a key, a click in the window, the engine): one that is over never keeps Esc
-    /// from the other programs, and none is left without its way out. It costs two comparisons while
-    /// nobody speaks.
+    /// from the other programs, and none is left without its way out. It costs next to nothing
+    /// while nobody speaks.
     fn follow_speech(&mut self) {
         let taken = self.shell.dictating_elsewhere();
         if std::mem::replace(&mut self.escape_taken, taken) != taken {

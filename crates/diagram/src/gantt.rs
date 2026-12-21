@@ -556,8 +556,6 @@ fn in_years(at: Moment) -> bool {
     (YEARS.0..=YEARS.1).contains(&year)
 }
 
-// ---- The calendar.
-
 /// Days from 1970-01-01 to the date `year`-`month`-`day` (on the Gregorian calendar, also
 /// before it was used).
 fn days(year: i64, month: u32, day: u32) -> i64 {
@@ -647,8 +645,6 @@ const MONTHS: [&str; 12] = [
 ];
 /// The days' names, Monday first.
 const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
-// ---- Dates as written.
 
 /// A piece of a date format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -896,8 +892,6 @@ fn step(text: &str) -> Option<Step> {
     };
     Some(Step { unit, count })
 }
-
-// ---- The axis.
 
 impl Step {
     /// About how long the step is, in seconds: a month at its shortest.

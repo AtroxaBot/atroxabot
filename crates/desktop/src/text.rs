@@ -661,7 +661,7 @@ pub struct PlacedGlyph {
 
 impl TextLayout {
     /// Resolves glyphs inside the `visible` rectangle `[x0, y0, x1, y1]` to
-    /// atlas quads at logical origin `(x, y)`, aligned within `box_width`.
+    /// atlas quads at the logical `origin`.
     ///
     /// Returns `false` if the atlas overflowed; the frame must be redrawn
     /// after [`GlyphAtlas::clear`].

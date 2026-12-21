@@ -19,7 +19,7 @@
 //!   ([`only_the_users`]): what an MCP server asks, and anything that opens a page.
 //! * It **never polls**. The app wakes it when a session finishes, fails or asks ([`News`]), and what
 //!   comes while it works waits for its turn's end.
-//! * What it writes is **never passed off as the user's**: a message says who sent it ([`Sender`]), to
+//! * What it writes is **never passed off as the user's**: a message says who sent it ([`Sender`](crate::Sender)), to
 //!   the session that reads it and to the engine that carries it.
 //! * It is never run on, and never sends to, a provider whose terms want a person behind every message
 //!   ([`ConnectionKind::is_hands_on`](crate::ConnectionKind::is_hands_on)).

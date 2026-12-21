@@ -224,7 +224,8 @@ pub enum AgentEvent {
         /// where the engine counts them only when the turn ends.
         turn: Vec<Spent>,
     },
-    /// Everything before the latest prompt was summarised to this.
+    /// What came before was summarised to this: up to the latest prompt, or with the turn's own work once
+    /// that is under way.
     Summarized(String),
     /// The agent's lead calls one of the app's own tools ([`crate::lead`]): the app does it, and
     /// answers under the call's `id` with [`Verdict::Answer`], or [`Verdict::Refuse`] for a call that failed.
@@ -271,7 +272,7 @@ pub enum AgentEvent {
         /// Claude Code's version.
         version: String,
     },
-    /// The Claude Agent's own session id, to resume it later.
+    /// The account engine's own id of the conversation, to resume it later.
     Remote(String),
     /// The engine's own id of the message it just wrote, in its record of the conversation
     /// ([`crate::session::Reply::mark`]): where a fork made after the reply cuts that record.
@@ -327,7 +328,7 @@ pub enum AgentEvent {
         /// What went wrong, if anything.
         problem: Option<String>,
     },
-    /// The Claude Agent's process ended; the next message starts it again.
+    /// The account engine's process ended, and why when nobody asked it to; the next message starts it again.
     Disconnected(Option<String>),
     /// The system prompt the session's API engine was started with, kept
     /// with the session from its first turn ([`Session::system`]).
@@ -973,7 +974,6 @@ impl ApiEngine {
     /// The tools the session's requests offer, the same in every one of
     /// them: the list is part of what a provider caches.
     fn offered(&self, session: &mut Session, emit: &mut dyn FnMut(&mut Session, AgentEvent)) -> Offered {
-        // The app's own tools, then those of the user's MCP servers: always in that order.
         let mut remote = Vec::new();
         if let Some(hub) = &self.mcp {
             // Only the first turn waits for the servers to start.

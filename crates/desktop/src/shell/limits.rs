@@ -437,8 +437,8 @@ impl Shell {
         }
     }
 
-    /// Does what is due: sessions whose limit lifted go on, and processes
-    /// left long enough are closed (`warm.rs`). Call it on every frame and timer.
+    /// Does what is due: sessions whose limit lifted go on, and processes left long enough are closed
+    /// and conversations let go of (`warm.rs`). Call it on every frame and timer.
     pub fn tick(&mut self, actions: &mut Vec<Action>) {
         let now = unix_now();
         self.rest(now, actions);
@@ -482,7 +482,7 @@ impl Shell {
     }
 
     /// When something is due next, in Unix seconds: a session going on,
-    /// a process left long enough, or the open session's cache running
+    /// a process or a conversation left long enough, or the open session's cache running
     /// out. The app wakes for it.
     pub fn next_wake(&self) -> Option<u64> {
         let resumes = self.threads.values().filter_map(|thread| thread.resume.as_ref().map(|resume| resume.at));

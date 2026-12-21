@@ -1381,8 +1381,7 @@ impl Thread {
     }
 
     /// Draws the conversation in `area` and handles scrolling and clicks:
-    /// the whole of it, or the subagent that is open in its place. `agent`
-    /// is the agent's name and colour.
+    /// the whole of it, or the subagent that is open in its place.
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, area: Rect, agent: Around, actions: &mut Vec<Action>) {
         let t = p.theme;
         if !self.loaded {
@@ -2761,7 +2760,7 @@ fn tool_icon(name: &str) -> char {
 }
 
 /// Whether `link` is an address of a scheme the app does not open
-/// (`tel:`, `vscode://`): not a path, a drive (`C:\x`) or a line in a
+/// (`vscode://`, `sms:`): not a path, a drive (`C:\x`) or a line in a
 /// file (`main.rs:12`).
 fn other_scheme(link: &str) -> bool {
     let Some((scheme, rest)) = link.split_once(':') else { return false };

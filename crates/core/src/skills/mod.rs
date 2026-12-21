@@ -10,7 +10,7 @@
 //! the [`TOOL`] tool, which reads one. Skills come from repositories laid
 //! out as Claude Code's plugin marketplaces are, or from any folder of
 //! skills ([`Source`], [`Catalog`]). Which of them a conversation pulled
-//! in is read from its messages ([`loaded`]).
+//! in is read from its messages (`loaded.rs`).
 
 mod archive;
 mod fetch;

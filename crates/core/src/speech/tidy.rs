@@ -25,7 +25,7 @@ use crate::{Connection, ConnectionKind};
 
 /// How long what was said may wait to be tidied, from when it was heard.
 pub const PATIENCE: Duration = Duration::from_secs(6);
-/// Fewer words than this are left as they are: there is no context to judge them by.
+/// Fewer words than this, unless they are long, are left as they are: there is no context to judge them by.
 const LEAST: usize = 4;
 
 /// What the model is told.

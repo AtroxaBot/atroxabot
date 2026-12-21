@@ -1,7 +1,8 @@
 //! Operating-system integration through the tools each platform ships with:
 //! opening URLs and folders and the native file pickers.
-//! No shell is involved: every argument is passed to the program directly,
-//! and text that is not ours never becomes part of a script.
+//! Every argument is passed to the program directly, and text that is not
+//! ours never becomes part of a script. Only a terminal the user sees runs a
+//! line through a shell ([`run_in_terminal`]), each part of it quoted.
 //!
 //! The pickers block until the user answers, so call them on a worker thread.
 //!

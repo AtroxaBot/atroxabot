@@ -210,7 +210,7 @@ impl Agent {
     /// it is told about a worktree it works in), the engine's tools, and
     /// the project's instruction files, which Claude Code and Codex read by
     /// themselves; the agent's notes last, with those on `project`, the
-    /// folder the user chose ([`crate::Session::origin`]).
+    /// folder the user chose ([`crate::Session::project`]).
     #[must_use]
     pub fn api_system_prompt(&self, folder: &Path, project: &str, worktree: &str) -> String {
         let extra = format!("{worktree}{API_TOOLS}{}", project_instructions(folder));

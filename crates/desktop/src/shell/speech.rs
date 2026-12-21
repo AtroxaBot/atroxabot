@@ -273,8 +273,7 @@ impl SpeechView {
     }
 }
 
-/// What is said right now, as it stands in the message box: the text that comes before it to fit what is
-/// there, what will not change any more, and what still may.
+/// What is said right now, as it stands in the text box: what will not change any more, and what still may.
 pub(super) struct Live {
     /// The words that will not change, with the space that sets them apart.
     pub sure: String,
@@ -309,7 +308,7 @@ impl Shell {
         self.speech.now.as_ref().is_some_and(|now| !now.to.is_here())
     }
 
-    /// Whether the user dictates, into the message box or another program: from when they begin until
+    /// Whether the user dictates, into a text box of the app or another program: from when they begin until
     /// their words are there.
     pub fn dictating(&self) -> bool {
         self.speech.now.is_some()

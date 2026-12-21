@@ -1285,7 +1285,7 @@ impl Shell {
         }
     }
 
-    /// The sessions `new` the lead wants to start, as its page shows them: each with what it is told.
+    /// The session `new` the lead wants to start, as its page shows it: with what it is told.
     pub(super) fn to_start(&self, new: &Session) -> Worker {
         let (provider, model) = self.runs_on(&new.summary());
         let brief = new.led.as_ref().map(|led| led.waiting.as_str()).unwrap_or_default();

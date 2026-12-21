@@ -1,11 +1,11 @@
-//! Voice calls for AtroxaBot.
+//! What AtroxaBot hears and says: calls ([`Call`]), speaking a text ([`Dictation`]) and the speech engine that
+//! hears on this computer ([`hear`]).
 //!
-//! Microphone → voice-activity detection → speech-to-text → (the app's agent answers with streamed text) →
+//! A call: microphone → voice-activity detection → speech-to-text → (the app's agent answers with streamed text) →
 //! sentence segmentation → streaming text-to-speech → speakers, with barge-in. Fish Audio and ElevenLabs are
 //! both supported for speech-to-text and text-to-speech.
 //!
-//! Everything is blocking I/O on std threads. [`Call`] runs a whole call; [`transcribe`] and [`synthesize`]
-//! are the provider calls it is built from.
+//! Everything is blocking I/O on std threads.
 //!
 //! There is no echo cancellation: with loudspeakers the agent's own voice can reach the microphone and count
 //! as a barge-in. Use a headset, raise [`CallOptions::barge_in_rms`] or turn [`CallOptions::barge_in`] off.

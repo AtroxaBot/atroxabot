@@ -72,7 +72,7 @@ pub struct GitFile {
     pub path: String,
     /// What happened to it.
     pub change: Change,
-    /// Lines added (0 for a new or binary file).
+    /// Lines added (0 for a binary file, and for one git does not track yet).
     pub added: u32,
     /// Lines removed.
     pub removed: u32,
@@ -555,7 +555,7 @@ pub enum Report {
     },
 }
 
-/// Does `job` in `folder` and reads the status again.
+/// Does `job` in `folder`: what it asked for, or the status as it is after it.
 #[must_use]
 pub fn run(folder: &Path, job: Job) -> Report {
     let result = match job {

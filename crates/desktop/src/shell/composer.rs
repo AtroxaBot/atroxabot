@@ -1082,7 +1082,7 @@ impl Shell {
     }
 
     /// The approval card ending at `bottom`: what the agent (or the session a
-    /// lead brings it from, with what the lead `said`) wants to do and the
+    /// lead brings it from, with what the lead said) wants to do and the
     /// three answers. Returns its top edge.
     fn draw_ask(
         &mut self,

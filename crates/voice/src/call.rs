@@ -361,7 +361,6 @@ fn meter(rms: f32) -> f32 {
     (rms / 10_000.0).sqrt().min(1.0)
 }
 
-/// The call thread's state: turn detection, transcription bookkeeping and the events.
 /// Which utterance the call's own ears write down, and which wait for them: they hear one at a time, and
 /// forget whoever they were listening to when another begins.
 #[derive(Debug, Default)]
@@ -410,6 +409,7 @@ impl Local {
     }
 }
 
+/// The call thread's state: turn detection, transcription bookkeeping and the events.
 struct Engine {
     shared: Arc<Shared>,
     config: Arc<VoiceConfig>,
@@ -1028,7 +1028,6 @@ mod tests {
         assert_eq!(meter(40_000.0), 1.0);
     }
 
-    /// Opens the real default devices; no request is made because nothing counts as speech.
     #[test]
     fn the_ears_are_handed_one_utterance_at_a_time() {
         let mut line = Line::default();
@@ -1071,6 +1070,7 @@ mod tests {
         assert_eq!(handed(&call), None);
     }
 
+    /// Opens the real default devices; no request is made because nothing counts as speech.
     #[test]
     #[ignore = "needs a microphone and speakers"]
     fn live_devices_open_play_and_close() {

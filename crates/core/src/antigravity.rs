@@ -27,8 +27,9 @@
 //! `default`, where it asks first.
 //!
 //! The binary unpacks itself each time it starts, which takes a while. So
-//! what an account offers is asked once and kept (`antigravity.json`), and
-//! read anew only when the user asks for that.
+//! what an account offers is asked once and kept (`antigravity.json`): a
+//! session says it anew as it starts, and it is asked again only when the
+//! user wants that or updated it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

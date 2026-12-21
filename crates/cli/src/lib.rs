@@ -3,8 +3,8 @@
 //! never through `cmd.exe`, and asking it something on its command line ([`command`], [`run`]); writing to a
 //! running one, reading its lines and ending it ([`send`], [`read_line`], [`stop`], [`reap`]); and saying why
 //! it stopped, from the end of what it wrote to its standard error ([`keep_said`], [`exit_error`]). It also
-//! holds the name the client goes by ([`CLIENT_NAME`]), and reads fields of JSON that may not be there
-//! ([`json`]).
+//! holds the name the client goes by ([`CLIENT_NAME`]), and the few helpers every crate over it wants, such
+//! as reading fields of JSON that may not be there ([`json`]).
 //!
 //! Nothing here knows a protocol or a binary by name. Each transport has an `Error` of its own, which it makes
 //! from this crate's [`Error`].

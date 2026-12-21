@@ -95,7 +95,7 @@ pub struct Connection {
     pub kind: ConnectionKind,
     /// Name shown in menus.
     pub name: String,
-    /// API root, e.g. `https://openrouter.ai/api/v1`; unused by [`ConnectionKind::ClaudeAgent`].
+    /// API root, e.g. `https://openrouter.ai/api/v1`; unused by the account kinds ([`ConnectionKind::is_account`]).
     pub base_url: String,
     /// The API key; only ever sent to `base_url`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -367,8 +367,7 @@ pub struct Config {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub panel: bool,
     /// Streamer mode: whether what is private is kept off the screen, for
-    /// streaming or sharing it. It was once only about email addresses, and
-    /// a file from then still turns it on.
+    /// streaming or sharing it. Older files name it `hide_emails`.
     #[serde(alias = "hide_emails", skip_serializing_if = "std::ops::Not::not")]
     pub streamer: bool,
     /// Whether Claude accounts stop guessing, after a reply, what the user

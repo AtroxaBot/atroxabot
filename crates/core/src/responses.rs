@@ -232,7 +232,7 @@ pub struct ResponseRequest<'a> {
     pub model: &'a str,
     /// System/developer instructions.
     pub instructions: &'a str,
-    /// Reasoning effort (`none`, `low`, `medium`, `high`); `None` leaves it
+    /// Reasoning effort, by the provider's own word for it (`low`, `high`); `None` leaves it
     /// to the model.
     pub reasoning: Option<&'a str>,
     /// Conversation so far, oldest first.

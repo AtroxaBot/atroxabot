@@ -2,7 +2,7 @@
 //! the list of its sessions in the side panel, and, in a session it steers, who does. What it does is in
 //! `lead.rs`.
 //!
-//! A session looks the same wherever the lead's page shows one ([`session_row`]): the mark of what it runs
+//! A session looks the same wherever the lead's page shows one ([`session_row`] in a list): the mark of what it runs
 //! on, its title and what it is doing, its model and where it works, and how it stands. In the conversation
 //! the sessions the lead starts are rows of one board, once each; whatever else it does with one is a line
 //! ([`Line`]) that names the session and says what was done, and what it only looked at is one line for all

@@ -782,11 +782,11 @@ into any program.
 - **What is written.** "Uh" and words said twice are left out. With *Break the line when I say so* on,
   "new line" starts a new line and "new paragraph" leaves an empty one between, in English and in the
   language you speak (Dutch, German, French, Spanish, Italian, Portuguese); "add a new line" stays words.
-  In a terminal a line break would run what stands there, so it is written as a space. Your own names and words (*What is
-  written*, *Your names and words*) are told to the models that take them, and what a model keeps hearing
+  In a terminal a line break would run what stands there, so it is written as a space. Your own names and words (*Your names
+  and words*) are told to the models that take them, and what a model keeps hearing
   instead is replaced. A sign is written for what you say stands for it ("at sign" for @), against the word
   it belongs to ("@Jerry", "20%"). With nothing to write, what you name is left out ("you know"), and the
-  sentence around it stays one. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put
+  sentence around it stays one. A provider of yours can tidy what was said (*Have it tidied by*): what was misheard is put
   right and what you took back is left out. It is off by default, sends the words and never the sound, is
   offered for API providers and Claude accounts only, and is never in the way: after six seconds, or when
   what comes back cannot be a cleaned copy of what you said, your words stay as they were heard.
