@@ -70,6 +70,8 @@ const OUTPUTS: &str = "atroxabot-output-";
 const OUTPUTS_AGE: Duration = Duration::from_hours(24);
 /// How long a command may run unless it asks for longer, and the most it may ask for.
 const SHELL_TIMEOUT: (u64, u64) = (120, 900);
+/// Most read of each of a command's pipes, in bytes: one that prints forever cannot fill memory.
+const SHELL_READ: usize = 8 << 20;
 /// Most a background command's output file keeps, in bytes; what it prints
 /// past that is let go.
 const JOB_OUTPUT: u64 = 32 << 20;
@@ -1137,38 +1139,81 @@ fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// What a pipe of a command said so far, read on a thread of its own.
+struct Drain {
+    read: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Drain {
+    fn of(pipe: Option<impl std::io::Read + Send + 'static>) -> Self {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&read);
+        let thread = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let (mut left, mut chunk) = (SHELL_READ, [0; 16 << 10]);
+            // A closed pipe reads as nothing, and a broken one ends it all the same.
+            while let Ok(count @ 1..) = pipe.read(&mut chunk) {
+                let kept = count.min(left);
+                lock(&shared).extend_from_slice(&chunk[..kept]);
+                left -= kept;
+                if left == 0 {
+                    return;
+                }
+            }
+        });
+        Self { read, thread }
+    }
+
+    fn is_done(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.read)).into_owned()
+    }
+}
+
 fn shell(line: &str, timeout: Option<u64>, dir: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let timeout = Duration::from_secs(timeout.unwrap_or(SHELL_TIMEOUT.0).clamp(1, SHELL_TIMEOUT.1));
     let mut child = command(line, dir).spawn().map_err(|e| format!("cannot start the shell: {e}"))?;
     // Both pipes are drained on their own threads, so a chatty command never
     // blocks on a full pipe while this thread waits for it.
-    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(pipe) = pipe {
-                // Bounded: a command that prints forever cannot fill memory.
-                let _ = pipe.take(8 << 20).read_to_end(&mut text);
-            }
-            String::from_utf8_lossy(&text).into_owned()
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>));
+    let stdout = Drain::of(child.stdout.take());
+    let stderr = Drain::of(child.stderr.take());
     let started = Instant::now();
+    let mut status = None;
     let ended = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if cancel.load(Ordering::Relaxed) => break Err("stopped by the user"),
-            Ok(None) if started.elapsed() > timeout => break Err("timed out"),
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => break Err("could not be waited for"),
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(ended) => status = ended,
+                Err(_) => break Err("could not be waited for"),
+            }
+        }
+        // What the command left running (`server &`) may hold its pipes long after the shell is gone.
+        match status {
+            Some(status) if stdout.is_done() && stderr.is_done() => break Ok(status),
+            _ if cancel.load(Ordering::Relaxed) => break Err("stopped by the user"),
+            _ if started.elapsed() > timeout => {
+                break Err(if status.is_none() {
+                    "timed out"
+                } else {
+                    "ended, but something it started runs on (start that with `background`): timed out"
+                });
+            }
+            _ => std::thread::sleep(Duration::from_millis(if status.is_none() { 25 } else { 5 })),
         }
     };
     if ended.is_err() {
         kill_tree(&mut child);
+        // Killed, its pipes close at once, but for what outlived the shell that started it.
+        let killed = Instant::now();
+        while !(stdout.is_done() && stderr.is_done()) && killed.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
-    let mut out = stdout.join().unwrap_or_default();
-    let errors = stderr.join().unwrap_or_default();
+    let mut out = stdout.text();
+    let errors = stderr.text();
     if !errors.trim().is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
@@ -1786,6 +1831,13 @@ mod tests {
         assert!(slow.contains("timed out") && started.elapsed() < Duration::from_secs(15));
         let stopped = run("shell", &json!({ "command": sleep }), &ws, &AtomicBool::new(true)).unwrap_err();
         assert!(stopped.contains("stopped by the user"));
+        // What a command leaves running holds its pipes: the call ends when its time is up all the same.
+        if !matches!(shell_kind(), ShellKind::PowerShell(_)) {
+            let started = Instant::now();
+            let left = call("shell", &json!({ "command": "echo up; sleep 8 &", "timeout": 1 }), &ws).unwrap_err();
+            assert!(left.contains("up") && left.contains("`background`"), "{left}");
+            assert!(started.elapsed() < Duration::from_secs(7));
+        }
         fs::remove_dir_all(&ws.dir).unwrap();
     }
 
