@@ -456,9 +456,10 @@ fn picture(path: &Path) -> Option<(&'static str, String)> {
 /// [`Error::Spawn`], [`Error::Io`]), or ended first, refused or did not answer in time ([`Error::NoInfo`]). An
 /// account that is not signed in is no error: [`Info::signed_in`] says so.
 pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String>), Error> {
-    let (mut child, cwd, temp) = launch(options, Stdio::null())?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let (mut child, cwd, temp) = launch(options, Stdio::piped())?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (sender, heard) = mpsc::channel();
+    let links = sender.clone();
     let deadline = Instant::now().checked_add(timeout);
     // Ends the process when dropped, however this function returns.
     let mut probe =
@@ -482,12 +483,18 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
                     _ => continue,
                 },
                 Line::TooLong => continue,
-                Line::End => return,
+                Line::End => break,
             };
             if sender.send(heard).is_err() {
                 return;
             }
         }
+        let _ = sender.send(Heard::Ended);
+    });
+    spawned.map_err(Error::Io)?;
+    let spawned = thread::Builder::new().name("acp-info-errors".into()).spawn(move || {
+        let Some(stderr) = stderr else { return };
+        listen_for_links(stderr, &links);
     });
     spawned.map_err(Error::Io)?;
     let mut opened = None;
@@ -497,7 +504,17 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
     Ok((info, opened))
 }
 
-/// What the reader thread of [`info`] passes on.
+/// Tells `heard` of every sign-in link in what the binary writes to its standard error, until that ends.
+fn listen_for_links(stderr: impl Read, heard: &mpsc::Sender<Heard>) {
+    let mut reader = BufReader::new(stderr);
+    while let Ok(line @ (Line::Text(_) | Line::TooLong)) = read_line(&mut reader, MAX_LINE) {
+        if matches!(line, Line::Text(line) if parse::is_sign_in_link(&strip_ansi(&line))) {
+            let _ = heard.send(Heard::SignInLink);
+        }
+    }
+}
+
+/// What the reader threads of [`info`] pass on.
 enum Heard {
     /// The answer to a request, by its id.
     Answer(u64, Result<Value, Refusal>),
@@ -505,13 +522,15 @@ enum Heard {
     Commands(Vec<SlashCommand>),
     /// The binary waits for a sign-in in a browser.
     SignInLink,
+    /// The binary's output ended.
+    Ended,
 }
 
 /// An agent process that is only asked questions.
 struct Probe {
     child: Child,
     stdin: Option<ChildStdin>,
-    /// What the reader thread passes on.
+    /// What the reader threads pass on.
     heard: mpsc::Receiver<Heard>,
     next_id: u64,
     /// When to give up; `None` never.
@@ -612,7 +631,9 @@ impl Probe {
                     return Err(Refusal { code: AUTH_REQUIRED, message: not_signed_in(self.dialect) });
                 }
                 Err(RecvTimeoutError::Timeout) => return Err(silent("it did not answer in time")),
-                Err(RecvTimeoutError::Disconnected) => return Err(silent("it stopped before answering")),
+                Ok(Heard::Ended) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(silent("it stopped before answering"));
+                }
             }
         }
     }
@@ -752,6 +773,10 @@ mod tests {
         assert_eq!(asked, (vec![Event::SigningIn], false));
         // A link nobody asked for is a session that cannot open.
         assert_eq!(unasked, (vec![Event::SignInRequired], true));
+        // The question what an account offers hears of it too.
+        let (sender, heard) = mpsc::channel();
+        listen_for_links(format!("starting\n{link}").as_bytes(), &sender);
+        assert!(matches!(heard.try_recv(), Ok(Heard::SignInLink)) && heard.try_recv().is_err());
     }
 
     #[test]
