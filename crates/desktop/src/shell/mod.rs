@@ -24,6 +24,8 @@ mod lead_page;
 mod lead_scenes;
 mod limits;
 mod menu;
+#[cfg(test)]
+mod motion_scenes;
 mod panel;
 #[cfg(test)]
 mod perf;
@@ -42,6 +44,7 @@ pub(crate) mod snapshot;
 mod speech;
 mod spotlight;
 mod stats;
+mod steps;
 mod thread;
 mod tools;
 mod update;
@@ -79,7 +82,7 @@ use self::spotlight::{Spotlight, Target};
 use self::stats::StatsView;
 use self::thread::{Around, Cut, Thread};
 use self::update::Updater;
-use self::widgets::{Scroll, line_field};
+use self::widgets::{Scroll, line_field, veiled};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::notice::{Kind, Notice};
@@ -190,6 +193,11 @@ pub(super) enum Standing {
     Unknown,
 }
 
+/// How far up the page the message box of a session not begun yet stands, as a part of the page's height.
+const START_UP: f32 = 0.42;
+/// Most sessions to go on with under it, and how tall the row of one is.
+const RECENT: usize = 4;
+const RECENT_H: f32 = 42.0;
 /// How much of what a session will be told its page shows before it begins, in characters.
 const BRIEF_SHOWN: usize = 320;
 
@@ -322,7 +330,11 @@ pub struct Shell {
     swept: Option<Instant>,
     /// The session the mouse holds in the sidebar, and whether it has been
     /// moved far enough to be a drag and not a click.
-    drag: Option<(String, bool)>,
+    drag: Option<sidebar::Drag>,
+    /// The row that was let go, until it lies in its place.
+    landing: Option<sidebar::Held>,
+    /// How tall the message box was that a session begins with, with the room around it.
+    start_box: f32,
     /// The skill library, and the repositories looked in.
     skills: SkillsView,
     /// How far updating the app has come: only ever as far as the user clicked.
@@ -341,6 +353,9 @@ impl Shell {
     /// (newest first, as the store lists them).
     pub fn new(config: Config, mut agents: Vec<Agent>, mut sessions: Vec<SessionSummary>) -> Self {
         agents.sort_by_key(|a| a.created);
+        // The order the user dragged them into; one made since comes after them.
+        let places: HashMap<&str, usize> = config.agent_order.iter().map(String::as_str).zip(0..).collect();
+        agents.sort_by_key(|agent| places.get(agent.id.as_str()).copied().unwrap_or(usize::MAX));
         // The order the user dragged them into; one started since stays before them, newest first.
         let places: HashMap<&str, usize> = config.session_order.iter().map(String::as_str).zip(1..).collect();
         sessions.sort_by_key(|session| places.get(session.id.as_str()).copied().unwrap_or(0));
@@ -401,6 +416,8 @@ impl Shell {
             sweeping: false,
             swept: None,
             drag: None,
+            landing: None,
+            start_box: 0.0,
             skills: SkillsView::default(),
             updater: Updater::default(),
             connectors: HashMap::new(),
@@ -1600,6 +1617,19 @@ impl Shell {
         actions.push(Action::SaveConfig);
     }
 
+    /// Moves `agent` to the `place`th spot among the agents, as a drag in the sidebar does.
+    fn move_agent(&mut self, agent: &str, place: usize) {
+        let Some(from) = self.agents.iter().position(|a| a.id == agent) else { return };
+        let moved = self.agents.remove(from);
+        self.agents.insert(place.min(self.agents.len()), moved);
+    }
+
+    /// The agents' order is the user's from now on: it is kept with the settings.
+    fn keep_agent_order(&mut self, actions: &mut Vec<Action>) {
+        self.config.agent_order = self.agents.iter().map(|agent| agent.id.clone()).collect();
+        actions.push(Action::SaveConfig);
+    }
+
     /// Stops the open session's turn, and what it was saying. Asked again when the turn had its time to
     /// stop and did not, the turn ends here ([`Shell::abandon`]): Stop always ends a turn.
     fn stop(&mut self, actions: &mut Vec<Action>) {
@@ -2204,8 +2234,20 @@ impl Shell {
         actions.push(Action::SaveConfig);
     }
 
+    /// Has the accent take the colour of the agent looked at, unless the user has it keep the theme's; it
+    /// blends from the one to the other.
+    fn wear_colour(&self, p: &mut Painter, ui: &mut Ui) {
+        let own = p.theme;
+        let agent = self.selected_agent().filter(|_| !self.config.plain_accent);
+        let worn = agent.map_or(own, |agent| own.in_color(Self::color_of(agent)));
+        p.theme.accent = ui.blend(id("accent"), worn.accent);
+        p.theme.on_accent = ui.blend(id("on-accent"), worn.on_accent);
+        p.theme.mark = ui.blend(id("mark"), worn.mark);
+    }
+
     /// Draws the whole interface into `view`.
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, scheme: Scheme, actions: &mut Vec<Action>) {
+        self.wear_colour(p, ui);
         let t = p.theme;
         self.mark_place();
         self.follow_speaker(actions);
@@ -2338,22 +2380,45 @@ impl Shell {
         let header = Rect::new(canvas.x, canvas.y, canvas.w, theme::HEADER_HEIGHT);
         let busy = self.thread().is_some_and(|thread| thread.busy);
 
-        // On a dark canvas the agent's colour glows faintly from the top.
-        if !t.is_light() {
-            let wash = Rect::new(canvas.x, canvas.y, canvas.w, 260.0_f32.min(canvas.h));
-            p.gradient(wash, fade(color, 0.07), fade(color, 0.0), theme::CANVAS_RADIUS);
-        }
+        // The agent's colour falls faintly from the top of the canvas; in a theme with a light of its own,
+        // that light does.
+        let light = mix(color, [t.light[0], t.light[1], t.light[2], 1.0], t.light[3]);
+        let light = ui.blend(id("canvas-light"), light);
+        let strength = match (t.is_light(), self.config.plain_accent) {
+            (true, true) => 0.05,
+            (true, false) => 0.10,
+            (false, _) => 0.08,
+        };
+        let wash = Rect::new(canvas.x, canvas.y, canvas.w, 300.0_f32.min(canvas.h));
+        p.gradient(wash, fade(light, strength), fade(light, 0.0), theme::CANVAS_RADIUS);
         // The composer first: the conversation fills what it leaves. A click
         // in the sidebar this frame may have opened another session.
         self.show_draft();
-        let composer_top = self.draw_composer(p, ui, canvas, &agent, actions);
-        let area = Rect::new(canvas.x, header.bottom(), canvas.w, composer_top - header.bottom());
-        let clip = p.push_clip(area);
+        // With nothing said yet the message box stands in the middle of the page; with the first message it
+        // goes down to its place, where the conversation has it already.
         let empty = self.thread().is_none_or(|thread| thread.loaded && thread.session.entries.is_empty());
+        let starts = empty && !self.on_lead() && self.thread().is_none_or(|thread| thread.session.led.is_none());
+        let started = ui.spring(id("start-page"), f32::from(u8::from(starts)));
+        // Where the window is small, or the message long, it stands as far down as the agent's face needs.
+        let face = Self::face_room(&agent);
+        let room = canvas.h - theme::HEADER_HEIGHT - face - self.start_box;
+        let up = (started * (canvas.h * START_UP).min(room).max(0.0)).round();
+        let foot = Rect::new(canvas.x, canvas.y, canvas.w, canvas.h - up);
+        let composer_top = self.draw_composer(p, ui, foot, &agent, actions);
+        if starts {
+            let tall = foot.bottom() - composer_top;
+            // It grew by a line: the next frame has it where it stands then.
+            ui.animating |= (std::mem::replace(&mut self.start_box, tall) - tall).abs() > 0.5;
+            let under = Rect::new(canvas.x, foot.bottom(), canvas.w, up);
+            self.draw_recent(p, ui, under, (&agent, started), actions);
+        }
+        let bottom = if starts { composer_top } else { composer_top + up };
+        let area = Rect::new(canvas.x, header.bottom(), canvas.w, bottom - header.bottom());
+        let clip = p.push_clip(area);
         if empty && self.on_lead() {
             self.draw_lead_welcome(p, ui, area, &agent, color);
         } else if empty {
-            self.draw_welcome(p, ui, area, &agent, color);
+            self.draw_welcome(p, ui, area, (&agent, starts), color);
         } else if let Some(session) = self.current.clone()
             && let Some(mut thread) = self.threads.remove(&session)
         {
@@ -2363,8 +2428,18 @@ impl Shell {
             let mark = |p: &mut Painter, provider: &Connection, at: (f32, f32), size: f32, ink: Color| {
                 self.provider_mark(p, provider, at, size, ink);
             };
+            let since = p.here();
             thread.draw(p, ui, area, Around { color, worker: &worker, mark: &mark }, actions);
+            // What was in the middle of the page goes with the message box, as the conversation comes.
+            p.fade_since(since, 1.0 - started * started);
             self.threads.insert(session.clone(), thread);
+            let leaves = (2.0 * started - 1.0).min(1.0);
+            if leaves > 0.0 && !self.on_lead() {
+                let since = p.here();
+                let above = Rect::new(area.x, area.y, area.w, composer_top - area.y);
+                self.draw_welcome(p, ui, above, (&agent, true), color);
+                p.fade_since(since, leaves);
+            }
             let Some(thread) = self.threads.get_mut(&session) else { return };
             // A picture that was clicked opens whole, over the screen.
             if let Some(picture) = thread.clicked_picture.take() {
@@ -2555,13 +2630,100 @@ impl Shell {
         }
     }
 
-    /// The canvas of an agent nobody has written to yet: its face and how it works.
-    fn draw_welcome(&mut self, p: &mut Painter, ui: &mut Ui, area: Rect, agent: &Agent, color: Color) {
+    /// The sessions of `agent` to go on with, under the message box of a new one: the last few, in `area`.
+    /// They come and go with the page (`there`, 0 to 1).
+    fn draw_recent(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        area: Rect,
+        (agent, there): (&Agent, f32),
+        actions: &mut Vec<Action>,
+    ) {
+        let t = p.theme;
+        let mut recent: Vec<&SessionSummary> = Vec::with_capacity(RECENT + 1);
+        for session in self.sessions.iter().filter(|session| session.agent == agent.id && !session.lead) {
+            let at = recent.partition_point(|known| known.updated >= session.updated);
+            if at < RECENT {
+                recent.insert(at, session);
+                recent.truncate(RECENT);
+            }
+        }
+        let width = theme::COLUMN_WIDTH.min(area.w - 48.0);
+        let x = area.x + ((area.w - width) * 0.5).round();
+        let since = p.here();
+        let mut open = None;
+        for (at, session) in recent.iter().enumerate() {
+            let row = Rect::new(x, area.y + 10.0 + at as f32 * RECENT_H, width, RECENT_H - 2.0);
+            if row.bottom() > area.bottom() - 12.0 {
+                break;
+            }
+            let hovered = there > 0.9 && ui.hovered(row);
+            let hover = ui.anim(id(("recent", &session.id)), f32::from(u8::from(hovered)));
+            p.rect(row, fade(t.hover, hover), theme::RADIUS);
+            let mid = row.y + row.h * 0.5;
+            icon::draw(p, icon::MESSAGE, (row.x + 23.0, mid), 15.0, t.text_faint);
+            let age = p.layout(&ago(unix_now(), session.updated), theme::SMALL, None);
+            let mut right = row.right() - 16.0;
+            p.text(&age, right - age.width(), mid - age.height() * 0.5, t.text_faint);
+            right -= age.width().max(28.0) + 18.0;
+            let mut folder = p.layout(folder_label(&session.folder), theme::SMALL, None);
+            folder.truncate(p.fonts, width * 0.25);
+            p.text(&folder, right - folder.width(), mid - folder.height() * 0.5, t.text_faint);
+            right -= folder.width() + 20.0;
+            let mut title =
+                p.layout(if session.title.is_empty() { "Untitled" } else { &session.title }, theme::BODY, None);
+            title.truncate(p.fonts, right - row.x - 44.0);
+            let at = (row.x + 44.0, mid - title.height() * 0.5);
+            let ink = mix(t.text_muted, t.text, 0.4 + 0.6 * hover);
+            // The name of another session is shown to who points at it.
+            if self.config.streamer && !hovered {
+                veiled(p, &title, at, ink);
+            } else {
+                p.text(&title, at.0, at.1, ink);
+            }
+            if hovered {
+                ui.cursor = CursorIcon::Pointer;
+                if ui.clicked(row) {
+                    open = Some(session.id.clone());
+                }
+            }
+        }
+        p.fade_since(since, there * there);
+        if let Some(session) = open {
+            self.open_session(&session, actions);
+        }
+    }
+
+    /// How much room the face of `agent`, its name and what it is for take over the message box that a session
+    /// begins with.
+    fn face_room(agent: &Agent) -> f32 {
+        if agent.tagline.trim().is_empty() { 184.0 } else { 214.0 }
+    }
+
+    /// The canvas of a session nobody has written in yet: the agent's face, right over the message box where
+    /// that stands in the middle of the page (`starts`); else, for one a lead made, how it works as well.
+    fn draw_welcome(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        area: Rect,
+        (agent, starts): (&Agent, bool),
+        color: Color,
+    ) {
         let t = p.theme;
         let center = area.x + area.w * 0.5;
-        let top = area.y + (area.h * 0.5 - 150.0).max(24.0);
-        let appear = ui.appear(id(("welcome", &agent.id)));
-        let face = (center, top + 48.0 - 8.0 * (1.0 - appear));
+        let room = Self::face_room(agent);
+        let since = p.here();
+        let top = if starts { area.bottom() - room + 6.0 } else { area.y + (area.h * 0.5 - 150.0).max(24.0) };
+        let appear = ui.arrive(id(("welcome", &agent.id)));
+        let face = (center, top + 48.0 - 10.0 * (1.0 - appear));
+        // Its light falls on the page.
+        let halo = Rect::new(center - 60.0, face.1 - 40.0, 120.0, 90.0);
+        let clip = p.clip();
+        p.set_clip(Rect::new(area.x, area.y - theme::HEADER_HEIGHT, area.w, area.h + theme::HEADER_HEIGHT));
+        p.shadow(halo, fade(color, appear * if t.is_light() { 0.28 } else { 0.16 }), 45.0, 110.0);
+        p.set_clip(clip);
         orb::agent(p, &agent.portrait, face, 84.0, color, Mood::Idle, ui.motion());
         // A session its lead made that has not begun: what it is about, and what it will be told.
         let first = self.thread().map(|thread| &thread.session);
@@ -2580,6 +2742,11 @@ impl Shell {
             let tagline = p.layout(tagline, theme::BODY, Some((area.w - 64.0).min(520.0)));
             p.text_aligned(&tagline, center - 260.0, y, crate::text::Align::Center, 520.0, fade(t.text_muted, appear));
             y += tagline.height() + 6.0;
+        }
+        if starts {
+            // Where there is no room for it, it is not there, rather than cut.
+            p.fade_since(since, ((area.h - room) / 40.0 + 1.0).clamp(0.0, 1.0));
+            return;
         }
         // Three facts worth knowing before the first message.
         let connection = self.connection(agent);
@@ -2665,6 +2832,10 @@ impl Shell {
             && matches!(event.logical_key, Key::Named(NamedKey::Escape))
             && self.escape_forgets(actions)
         {
+            return;
+        }
+        // A row of the sidebar that is carried goes back to where it was.
+        if event.state.is_pressed() && matches!(event.logical_key, Key::Named(NamedKey::Escape)) && self.drop_drag() {
             return;
         }
         self.show_draft();
@@ -3579,7 +3750,8 @@ mod tests {
         paint(&mut shell, &mut ui);
         ui.mouse.1 += 2.0;
         paint(&mut shell, &mut ui);
-        assert!(matches!(&shell.drag, Some((session, false)) if session == "c"));
+        let held = shell.drag.as_ref().expect("the press took hold of it");
+        assert!(!held.moved && held.held == sidebar::Held::Session("c".into()));
         // Carried down two rows, the others make room; let go, that is its place.
         ui.mouse = row(2);
         paint(&mut shell, &mut ui);
@@ -3592,6 +3764,25 @@ mod tests {
         paint(&mut shell, &mut ui);
         assert_eq!(shell.config.session_order, ["b", "c", "a"], "the order is kept with the settings");
         assert!(shell.drag.is_none() && shell.current.is_none(), "letting go opens nothing");
+        // It slides into its place, and is a row like the others once it lies there.
+        assert_eq!(shell.landing, Some(sidebar::Held::Session("c".into())));
+        paints(&mut shell, &mut ui, 60);
+        assert!(shell.landing.is_none());
+
+        // Esc while one is carried puts it back where it was, and says nothing to the settings.
+        ui.mouse = row(2);
+        ui.press(2.0);
+        paint(&mut shell, &mut ui);
+        ui.mouse = row(0);
+        paint(&mut shell, &mut ui);
+        paint(&mut shell, &mut ui);
+        assert_eq!(order(&shell), "a b c");
+        assert!(shell.drop_drag() && !shell.drop_drag(), "there is one to drop, once");
+        assert_eq!(order(&shell), "b c a");
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        paints(&mut shell, &mut ui, 60);
+        assert!(shell.current.is_none() && shell.drag.is_none(), "letting go after it opens nothing");
 
         // A plain click opens the session under it, and leaves the order alone.
         ui.mouse = row(0);
@@ -3604,12 +3795,102 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_dragged_to_its_place_and_stays_there() {
+        let agents: Vec<Agent> = ["Scout", "Writer", "Tester"].map(Agent::new).into();
+        let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
+        let mut shell = Shell::new(Config::default(), agents.clone(), Vec::new());
+        let order = |shell: &Shell| shell.agents.iter().map(|agent| agent.name.clone()).collect::<Vec<_>>().join(" ");
+        let mut ui = Ui::default();
+        ui.mouse = (-1.0, -1.0);
+        paints(&mut shell, &mut ui, 60);
+        // The first is open, with its lead and "New session" under it, and the others below that.
+        let names: Vec<String> = shell.agents.iter().map(|agent| agent.name.clone()).collect();
+        let first = (120.0, 100.0);
+        ui.mouse = first;
+        ui.press(1.0);
+        paint(&mut shell, &mut ui);
+        // Carried, it is folded, so that what it goes past is agents: two rows down is the last place.
+        ui.mouse.1 += 108.0;
+        paints(&mut shell, &mut ui, 60);
+        assert_eq!(order(&shell), [names[1].as_str(), &names[2], &names[0]].join(" "));
+        (ui.down, ui.released) = (false, true);
+        paint(&mut shell, &mut ui);
+        let kept = shell.config.agent_order.clone();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|id| ids.contains(id)));
+        // Started again with what was kept, they stand as they were left; one that is new comes after them.
+        let mut later = agents;
+        later.push(Agent::new("Another"));
+        let config = Config { agent_order: kept.clone(), ..Config::default() };
+        let shell = Shell::new(config, later, Vec::new());
+        let stands: Vec<&String> = shell.agents.iter().map(|agent| &agent.id).collect();
+        assert_eq!(stands[..3], kept.iter().collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
+    fn a_click_on_the_line_of_a_run_opens_its_steps() {
+        let mut shell = super::snapshot::shell();
+        let mut ui = Ui::default();
+        ui.mouse = (-1.0, -1.0);
+        paints(&mut shell, &mut ui, 60);
+        let next = shell.thread().map_or(0, |thread| thread.session.entries.len());
+        let tall = |shell: &Shell| shell.thread().map_or(0.0, |thread| thread.top_of(next));
+        let folded = tall(&shell);
+        // "Ran a command, read a file, made an edit": under the words before it, at the left of the column.
+        let line = (560.0, 255.0);
+        let click = |shell: &mut Shell, ui: &mut Ui, at: f32| {
+            ui.mouse = line;
+            ui.press(at);
+            paint(shell, ui);
+            (ui.down, ui.released) = (false, true);
+            paint(shell, ui);
+        };
+        click(&mut shell, &mut ui, 1.0);
+        paints(&mut shell, &mut ui, 1);
+        let begun = tall(&shell);
+        paints(&mut shell, &mut ui, 60);
+        let open = tall(&shell);
+        // Three rows of 28, and the lines of the edit the user had opened before.
+        assert!(open > folded + 84.0 && begun > folded && begun < open, "{folded}, {begun}, {open}");
+        // At the end of the page it opens downwards, as far as its line stays in sight: where the mouse is.
+        click(&mut shell, &mut ui, 3.0);
+        paints(&mut shell, &mut ui, 60);
+        assert!((tall(&shell) - folded).abs() < 0.01, "and folds them again: {folded}, {open}, {}", tall(&shell));
+        ui.mouse = (-1.0, -1.0);
+        paints(&mut shell, &mut ui, 60);
+        assert!(!ui.animating, "at rest nothing is drawn");
+    }
+
+    #[test]
+    fn choosing_an_agent_folds_one_as_the_other_opens() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Alma"), Agent::new("Bodo")], Vec::new());
+        let mut ui = Ui::default();
+        ui.mouse = (-1.0, -1.0);
+        paints(&mut shell, &mut ui, 60);
+        assert!(!ui.animating, "at rest nothing is drawn");
+        let (open, other) = (shell.agent.clone().expect("one is chosen"), shell.agents[1].id.clone());
+        shell.select_agent(&other, &mut Vec::new());
+        paints(&mut shell, &mut ui, 1);
+        assert!(ui.animating && shell.agent.as_deref() == Some(other.as_str()) && open != other);
+        // Quick: half a second later all of it is where it belongs.
+        paints(&mut shell, &mut ui, 32);
+        assert!(!ui.animating, "it came to rest");
+        // Asked for less motion, it is there at once.
+        ui.still = true;
+        shell.select_agent(&open, &mut Vec::new());
+        paints(&mut shell, &mut ui, 1);
+        paints(&mut shell, &mut ui, 1);
+        assert!(!ui.animating);
+    }
+
+    #[test]
     fn what_a_press_opens_stays_when_the_mouse_is_let_go() {
         // Nobody chose a speech model: the microphone, which acts when it is pressed, shows the models.
         let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
         shell.start(&mut Vec::new());
         let mut ui = Ui::default();
-        let microphone = (1164.0, 851.0);
+        // The first message is written in the middle of the page: that is where the box is.
+        let microphone = (1164.0, 491.0);
         frame(&mut shell, &mut ui, microphone, false);
         assert!(shell.modal.is_none());
         ui.press(1.0);

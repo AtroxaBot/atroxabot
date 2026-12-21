@@ -1301,7 +1301,7 @@ impl Shell {
                 query.draw_text(p, &words, (field.x + 32.0, field.y + 7.0));
                 if ui.caret_visible() {
                     let w = words.width();
-                    p.rect(Rect::new(field.x + 33.0 + w, field.y + 8.0, 1.5, 16.0), t.accent, 0.0);
+                    p.rect(Rect::new(field.x + 33.0 + w, field.y + 8.0, 1.5, 16.0), t.mark, 0.0);
                 }
             }
             if let Some(heard) = &query.heard {
@@ -1382,8 +1382,7 @@ impl Shell {
         if !efforts.is_empty() {
             let top = rect.bottom() - foot_h;
             p.rect(Rect::new(rect.x, top, rect.w, 1.0), t.border, 0.0);
-            icon::draw(p, icon::BRAIN, (rect.x + 20.0, top + 19.0), 13.0, t.text_faint);
-            p.label("EFFORT", theme::CAPTION, rect.x + 32.0, top + 11.0, t.text_muted);
+            p.label("Effort", theme::CAPTION, rect.x + 14.0, top + 11.0, t.text_muted);
             let mut x = rect.x + 12.0;
             for level in efforts {
                 let label = effort_label(&level);

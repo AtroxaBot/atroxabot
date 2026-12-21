@@ -184,8 +184,12 @@ cargo fmt --all --check
 
 ## Design
 
-Modern, quiet and uncluttered. The only colour on screen is an agent's own (`theme::agent_color`), on its
-face (`orb.rs`) and, faintly, washed down the top of its canvas; everything else is the theme's greys.
+Modern, quiet and uncluttered. The colour on screen is an agent's own (`theme::agent_color`): on its face
+(`orb.rs`), faintly washed down the top of its canvas and behind the message box while it works, and as the accent
+(`Palette::in_color`, blended in `Shell::wear_colour`) of what is there to press, what needs the user, the open
+session and the user's bubbles, unless the user chose the theme's own (`Config::plain_accent`). Everything else is the
+theme's greys, and **no outline ever wears a colour**. `an_accent_in_any_agents_colour_reads_on_every_theme`
+holds every colour an agent may have to its contrast: change a palette only with it green.
 The exceptions are what a diff adds and removes (`Palette::positive`, `Palette::danger`), the parts
 of a diagram (`Palette::chart`), how a pull
 request stands (open green, merged `Palette::merged`, closed red: `panel::pull_mark`), in the side panel
@@ -197,10 +201,13 @@ owner's own picture, `logo::Picture`, drawn with `Painter::mark`), or a picture 
 which platform a provider is. Never use one as the app's own branding.
 
 - The shell: the app draws its own title bar (`titlebar.rs`). The sidebar sits on the window
-  (`Palette::panel`); the session floats beside it on a rounded canvas (`Palette::bg`), and the side
-  panel (`shell/panel.rs`: usage, tasks, subagents, plan limits, what an API provider's account has left
+  (`Palette::panel`) with the open agent and its sessions on a sheet (`Painter::sheet`, `Palette::sheet`); the
+  session floats beside it on a rounded canvas (`Palette::bg`), and each part of the side
+  panel lies on such a sheet of its own (`panel.rs`'s `Boxes`). A sheet has no outline; only what floats (the
+  message box, a card over it, a menu) has an edge, lit from above (`Painter::raised`). **Never a box in a box**:
+  inside a card or a sheet things are told apart by room and a separator line. The side panel (`shell/panel.rs`: usage, tasks, subagents, plan limits, what an API provider's account has left
   where it tells (`shell/balance.rs`), and git, which it shows but does not
-  commit or push: that is the agent's) on another. The agent editor, the settings, the statistics and
+  commit or push: that is the agent's) shows what it has. The agent editor, the settings, the statistics and
   a diff are modals (`widgets::modal`), the spotlight and an opened picture (`shell/picture.rs`) ones of
   their own shape; menus, the approval card and
   the composer float on `Palette::surface` with a soft shadow. The top bar holds only what belongs to
@@ -286,10 +293,23 @@ which platform a provider is. Never use one as the app's own branding.
   list stays where its button was as it opened, so what would move that button puts the list away first
   (`Shell::menu_goes_with_its_button`: the wheel turned beside it, a window of another size).
 - Colours and sizes live in `theme.rs`, from the active `Palette` (`p.theme`), never hard-coded, so every
-  theme (Black default, White, Amber) keeps working.
+  theme (Black default, White, Amber, Deep Ocean) keeps working.
 - Icons come from the Lucide font (`ui::icon`): add a glyph by its codepoint from `lucide-static`'s
   `font/lucide.css`; the icon test checks every one resolves.
 - Back and forward (the mouse's side buttons, Alt with an arrow) go through the sessions looked at
   (`shell/history.rs`). The shell says where the user is every frame (`Shell::mark_place`), so a new way
   of opening a session needs nothing; a menu or a modal is never a place, back only puts it away.
+- **What moves is on a spring** (`Ui::spring`, `glide`, `arrive`, `blend`: critically damped, a quarter of a
+  second, never an overshoot), so it can be turned around midway, is quick at any refresh rate and stands still
+  with `Ui::still`. What opens takes its room with it (one agent folds as the other opens); two lines never fade
+  over each other; what the user holds is under the mouse in that very frame (`Ui::hold`) and glides on from there. A
+  thing that comes to rest asks for no more frames. Look at it on its way (`shell/motion_scenes.rs`).
+- A row of the sidebar is dragged from anywhere on it (`sidebar::Drag`): it is lifted over the others, which make
+  room, Esc puts it back (`Shell::drop_drag`), and the order goes to the settings when it is let go.
+- Three tool calls or more with no words between them are a line (`shell/steps.rs`), over as many replies as they
+  took; the step the agent is on stands under it, in one place. An entry that is folded away has no height and is
+  passed over; `Steps::stance` is what an entry's height hangs on. Never fold what the user must see: a subagent, a
+  pull request's card, why a reply failed.
+- With nothing said yet the message box stands in the middle of the page (`START_UP`) and goes down to its place
+  with the first message: what opens from it must go by where the box is, never by the window's foot.
 - An agent's face animates only while it is busy or on a call, so an idle app draws nothing.

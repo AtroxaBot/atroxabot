@@ -28,7 +28,9 @@ is checked when you ask, on one system where one is enough:
 `gh workflow run ci.yml --ref <branch> -f os=macos-latest` (or `ubuntu-latest`, `windows-latest`, `all`).
 
 To look at the design without opening the app, draw every screen offscreen in every theme:
-`ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`.
+`ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`. A theme or a few scenes only:
+`ATROXABOT_SNAPSHOT_THEMES=black,ocean` and `ATROXABOT_SNAPSHOT_SCENES=session,welcome`. What moves is drawn on
+its way (`shell/motion_scenes.rs`): a film of frames, of which a few are saved.
 
 The snapshots draw offscreen and never touch a window's surface. After a change of wgpu or winit, say on
 Windows that the app still opens: `cargo test -p atroxabot a_window_that_is_never_shown -- --ignored` makes
@@ -76,14 +78,15 @@ session and an API session the same way.
   shapes: two quad kinds of the one pipeline. Lines are never thinner than at the diagram's own size,
   however small it is shown.
 - `veil.rs`: what streamer mode hides in a text; `text.rs` lays it out as dots.
-- `paint.rs`, `ui.rs`: drawing and widgets. `tip.rs`: what shows when the mouse rests on something, a
+- `paint.rs`, `ui.rs`: drawing and widgets, and the springs that everything that moves is on
+  (`Ui::spring` for a share, `Ui::glide` for a place, `Ui::blend` for a colour). `tip.rs`: what shows when the mouse rests on something, a
   line or a card with a figure (a bar or a ring). `orb.rs`: the agents' faces.
 - `logo.rs`: the app's own mark (three bodies in a line) and the platforms' marks, from the outlines in
   `assets/logos/`.
 - `tray.rs`: what closing the window does, and the Windows tray icon, through Win32 directly: it is
   also what Windows shows a notification through. `notice.rs`: what a notification says and when one
   is worth showing; `platform.rs` hands it to macOS and Linux, and keeps the computer awake.
-- `shell/`: the screen. `sidebar.rs`, `thread.rs`, `change.rs` (an edit call as the lines of a diff),
+- `shell/`: the screen. `sidebar.rs`, `thread.rs`, `steps.rs` (the steps that fold into a line), `change.rs` (an edit call as the lines of a diff),
   `find.rs` (finding text in the conversation), `composer.rs`, `queue.rs`, `limits.rs` (what a session
   does when its account runs out), `plan.rs` (when an account is asked where its limits stand), `balance.rs` (what an API provider's account
   has left, where it tells), `warm.rs`
@@ -128,7 +131,7 @@ four times a second, only while there is something to draw). When the
 system asks for less motion (Windows' "Animation effects" off, macOS' "Reduce motion", GNOME's "Enable
 animations" off; read at start and whenever the window is focused again), what shows that an agent works holds
 still: a steady glow on its face, a still dot, and the window is drawn once a second for the time it has
-worked. Model requests, tools, the Claude Agent's process, calls and
+worked. What opens or changes places is there at once then (`Ui::still`). Model requests, tools, the Claude Agent's process, calls and
 file reads run on other threads and post results to the event loop; every file write goes through one
 writer thread.
 

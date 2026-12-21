@@ -59,6 +59,12 @@ impl Rect {
         self.x + self.w
     }
 
+    /// The same, `by` smaller at every side.
+    #[must_use]
+    pub fn inset(self, by: f32) -> Self {
+        Self::new(self.x + by, self.y + by, self.w - 2.0 * by, self.h - 2.0 * by)
+    }
+
     /// Bottom edge.
     #[must_use]
     pub fn bottom(self) -> f32 {
@@ -265,6 +271,102 @@ impl<'a> Painter<'a> {
     /// fading out at a scroll edge.
     pub fn gradient(&mut self, rect: Rect, top: Color, bottom: Color, radius: f32) {
         self.push(rect, top, bottom, [radius, 0.0, 0.0, KIND_GRADIENT], [0.0; 4]);
+    }
+
+    /// A card that floats, lit from above: its edge is `top` there and fades to `foot`. The fill is drawn
+    /// over the edge, so it must be opaque.
+    pub fn raised(&mut self, rect: Rect, fill: Color, radius: f32, (top, foot): (Color, Color)) {
+        self.gradient(rect, top, foot, radius);
+        self.rect(rect.inset(1.0), fill, radius - 1.0);
+    }
+
+    /// A sheet that lies on the window beside the conversation's canvas ([`Palette::sheet`]): its ground and,
+    /// where the theme is dark, the same soft shadow. No edge is drawn around it.
+    pub fn sheet(&mut self, rect: Rect) {
+        let t = self.theme;
+        let radius = crate::theme::CANVAS_RADIUS;
+        if !t.is_light() {
+            let lifted = Rect::new(rect.x, rect.y + 2.0, rect.w, rect.h);
+            self.shadow_under(lifted, fade(t.shadow, 0.35), radius, 18.0, (rect, radius, t.sheet));
+        }
+        self.rect(rect, t.sheet, radius);
+    }
+
+    /// Something to press, in `color` and lit from above: a lighter upper edge, a face that shades down, and
+    /// a little of its colour on what it stands on. `hover` (0 to 1) lights it further.
+    pub fn pressable(&mut self, rect: Rect, color: Color, radius: f32, hover: f32) {
+        let (white, black) = (hex(0xFF_FFFF), hex(0x00_0000));
+        let cast = Rect::new(rect.x + 1.0, rect.y + 3.0, rect.w - 2.0, rect.h - 2.0);
+        self.shadow(cast, fade(color, 0.20 + 0.14 * hover), radius, 9.0);
+        self.gradient(rect, mix(color, white, 0.34), mix(color, black, 0.12), radius);
+        let lift = 0.07 * hover;
+        self.gradient(
+            rect.inset(1.0),
+            mix(color, white, 0.13 + lift),
+            mix(color, black, 0.04 - lift * 0.5),
+            radius - 1.0,
+        );
+    }
+
+    /// Where the drawing is: what is drawn from here on can be put under ([`Painter::under`]) or faded as
+    /// one ([`Painter::fade_since`]).
+    #[must_use]
+    pub fn here(&self) -> usize {
+        self.out.len()
+    }
+
+    /// Draws with `draw` under all that was drawn since `since` ([`Painter::here`]): the ground of something
+    /// whose size is known only once it is drawn.
+    pub fn under(&mut self, since: usize, draw: impl FnOnce(&mut Self)) {
+        let end = self.out.len();
+        draw(self);
+        let added = self.out.len() - end;
+        if let Some(above) = self.out.get_mut(since..) {
+            above.rotate_right(added);
+        }
+    }
+
+    /// Fades all that was drawn since `since` ([`Painter::here`]) to `alpha` of what it was: a group that
+    /// comes or goes.
+    pub fn fade_since(&mut self, since: usize, alpha: f32) {
+        if alpha >= 1.0 {
+            return;
+        }
+        for quad in self.out.iter_mut().skip(since) {
+            quad.color[3] *= alpha;
+            // Of the others, the second colour's place carries angles or points.
+            if quad.params[3] <= KIND_GRADIENT {
+                quad.color2[3] *= alpha;
+            }
+        }
+    }
+
+    /// Cuts all that was drawn since `since` ([`Painter::here`]) to `rect`, whose size was not known then.
+    pub fn clip_since(&mut self, since: usize, rect: Rect) {
+        for quad in self.out.iter_mut().skip(since) {
+            let [left, top, right, bottom] = quad.clip;
+            quad.clip = [left.max(rect.x), top.max(rect.y), right.min(rect.right()), bottom.min(rect.bottom())];
+        }
+    }
+
+    /// Moves all that was drawn since `since` ([`Painter::here`]) down by `by`, under the clip it was drawn
+    /// with: a group that slides in. `by` is taken to whole pixels, so letters stay sharp.
+    pub fn slide_since(&mut self, since: usize, by: f32) {
+        let by = (by * self.scale).round() / self.scale;
+        if by == 0.0 {
+            return;
+        }
+        for quad in self.out.iter_mut().skip(since) {
+            quad.rect[1] += by;
+            // A line's ends, and a slice's corners and middle.
+            if quad.params[3] == KIND_LINE || quad.params[3] == KIND_SLICE {
+                quad.color2[1] += by;
+                quad.color2[3] += by;
+            }
+            if quad.params[3] == KIND_SLICE {
+                quad.params[1] += by;
+            }
+        }
     }
 
     /// A sector of a ring around `center`, `radius` to its outer edge and

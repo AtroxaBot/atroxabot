@@ -535,7 +535,8 @@ impl Settings {
         p.label("Theme", theme::LABEL, x, y, t.text);
         y += 30.0;
         // Each theme as a small picture of the app in it.
-        let tile_w = ((w - 24.0) / 3.0).min(190.0);
+        let count = Scheme::ALL.len() as f32;
+        let tile_w = ((w - 12.0 * (count - 1.0)) / count).min(190.0);
         for (index, option) in Scheme::ALL.into_iter().enumerate() {
             let colors = option.palette();
             let rect = Rect::new(x + index as f32 * (tile_w + 12.0), y, tile_w, 104.0);
@@ -549,20 +550,16 @@ impl Settings {
                 if selected { 2.0 } else { 1.0 },
                 mix(t.border_strong, t.text, if selected { 1.0 } else { lit * 0.4 }),
             );
-            let canvas = Rect::new(rect.x + 44.0, rect.y + 12.0, rect.w - 56.0, 56.0);
+            let canvas = Rect::new(rect.x + 44.0, rect.y + 10.0, rect.w - 54.0, 60.0);
             p.rect(canvas, colors.bg, 6.0);
             for (line, width) in [(0.0, 26.0), (9.0, 20.0), (18.0, 23.0)] {
                 p.rect(Rect::new(rect.x + 12.0, rect.y + 16.0 + line, width, 4.0), fade(colors.text_muted, 0.6), 2.0);
             }
             p.rect(Rect::new(canvas.x + 10.0, canvas.y + 12.0, canvas.w * 0.6, 5.0), colors.text, 2.5);
             p.rect(Rect::new(canvas.x + 10.0, canvas.y + 24.0, canvas.w * 0.4, 5.0), colors.text_muted, 2.5);
-            p.bordered(
-                Rect::new(canvas.x + 8.0, canvas.bottom() - 16.0, canvas.w - 16.0, 10.0),
-                colors.surface,
-                5.0,
-                1.0,
-                colors.border_strong,
-            );
+            let write = Rect::new(canvas.x + 7.0, canvas.bottom() - 21.0, canvas.w - 14.0, 14.0);
+            p.bordered(write, colors.surface, 6.0, 1.0, colors.border_strong);
+            p.rect(Rect::new(write.right() - 11.0, write.y + 3.0, 8.0, 8.0), colors.accent, 4.0);
             p.label(option.label(), theme::SMALL, rect.x + 12.0, rect.bottom() - 26.0, colors.text);
             if selected {
                 icon::draw(p, icon::CHECK, (rect.right() - 18.0, rect.bottom() - 17.0), 14.0, colors.text);
@@ -574,7 +571,15 @@ impl Settings {
                 }
             }
         }
-        y += 104.0 + 34.0;
+        y += 104.0 + 12.0;
+        let rect = Rect::new(x, y, w, 58.0);
+        let about = "Buttons, and what needs you, wear the colour of the agent you are looking at.";
+        row(p, rect, (icon::BOT, None), "Each agent's own colour", about, 70.0);
+        if toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), !shell.config.plain_accent, "agent-colour") {
+            shell.config.plain_accent = !shell.config.plain_accent;
+            actions.push(Action::SaveConfig);
+        }
+        y += 58.0 + 34.0;
 
         // What the close button does: by default the app keeps running.
         p.label("Window", theme::LABEL, x, y, t.text);

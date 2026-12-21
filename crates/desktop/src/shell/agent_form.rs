@@ -274,7 +274,7 @@ impl AgentForm {
         self.fields.draw(TAGLINE, p, ui, Rect::new(side.0, y + 50.0, side.1, 42.0), layout, hint, interactive);
         y += 116.0;
 
-        field_label(p, icon::FILE, "INSTRUCTIONS", x, y);
+        field_label(p, "Instructions", x, y);
         let layout = self.fields.layout(p, INSTRUCTIONS, w);
         let h = (layout.height() + 22.0).max(112.0);
         let hint = "Who it is, what it does and how it should work.";
@@ -291,8 +291,8 @@ impl AgentForm {
         // The provider it starts with, and how much it may do alone.
         let connection = shell.config.connection(&self.connection);
         let half = (w - 10.0) * 0.5;
-        field_label(p, icon::PLUG, "PROVIDER", x, y);
-        field_label(p, icon::SHIELD, "AUTONOMY", x + half + 10.0, y);
+        field_label(p, "Provider", x, y);
+        field_label(p, "Autonomy", x + half + 10.0, y);
         let rect = Rect::new(x, y + 24.0, half, 40.0);
         let name = connection.as_ref().map_or("None", |c| c.name.as_str());
         if dropdown_frame(p, ui, rect, name, shell.menu_open(Menu::FormProvider), true) {
@@ -322,7 +322,7 @@ impl AgentForm {
         y += 58.0 + 24.0;
 
         // How it sounds on a call.
-        field_label(p, icon::AUDIO, "VOICE", x, y);
+        field_label(p, "Voice", x, y);
         let voice = VOICES.iter().find(|(value, _)| *value == self.voice).map_or("", |(_, label)| *label);
         let rect = Rect::new(x, y + 24.0, half, 40.0);
         if dropdown(p, ui, rect, None, voice, shell.menu_open(Menu::FormVoice)) {

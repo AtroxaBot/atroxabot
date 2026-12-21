@@ -236,7 +236,7 @@ impl Fields {
             let (x, y) = layout.caret(editor.shown_caret());
             self.caret = Some(Rect::new(origin.0 + x, origin.1 + y, 2.0, line_h));
             if ui.caret_visible() && (selection.is_empty() || editor.hears_words()) {
-                p.rect(Rect::new(origin.0 + x - 1.0, origin.1 + y + 3.0, 2.0, line_h - 6.0), t.accent, 0.0);
+                p.rect(Rect::new(origin.0 + x - 1.0, origin.1 + y + 3.0, 2.0, line_h - 6.0), t.mark, 0.0);
             }
         }
         p.set_clip(clip);

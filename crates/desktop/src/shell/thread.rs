@@ -32,6 +32,7 @@ use super::lead_page::{MarkOf, Told};
 use super::limits::Resume;
 use super::menu::folder_name;
 use super::queue::Waiting;
+use super::steps::{self, Fold, Said, Steps};
 use super::widgets::Scroll;
 use crate::app::Action;
 use crate::doc::{Doc, DocPos, INK_MUTED, INK_TEXT};
@@ -129,6 +130,18 @@ struct Seen {
     weight: usize,
     /// The blocks of it text can be marked in, in the order they are drawn.
     marks: Vec<(usize, usize)>,
+}
+
+/// What the user just opened or folded: it is kept in view while it moves.
+#[derive(Clone, Copy)]
+struct Turned {
+    key: (usize, usize),
+    /// Whether it is the line of a run of steps, and not the block at `key` itself.
+    line: bool,
+    /// Where it begins and ends on screen, and in how many frames it was drawn since.
+    top: f32,
+    bottom: f32,
+    frames: u8,
 }
 
 /// How much `entry` holds, with whether it is being written (`live`) and whether it ends a run of
@@ -493,6 +506,8 @@ pub(super) struct Thread {
     spread: RefCell<Summed<Rc<Spread>>>,
     /// Reasoning and tool rows the user opened.
     pub open: HashSet<(usize, usize)>,
+    /// What was opened or folded last, until it came to rest.
+    turned: Option<Turned>,
     /// The code block last copied and when, to show "Copied" for a moment.
     copied: Option<((usize, usize), usize, f32)>,
     /// Text marked with the mouse.
@@ -505,6 +520,8 @@ pub(super) struct Thread {
     drawn: usize,
     /// What the agent's task list says it is doing, while a turn runs.
     doing: String,
+    /// The runs of steps that fold into a line (`steps.rs`).
+    steps: Steps,
     /// What each entry was like when last drawn: one out of view is left alone.
     seen: Vec<Seen>,
     /// Until when this frame measures what is out of view (anew at another
@@ -618,6 +635,8 @@ impl Thread {
             follow: true,
             cache: HashMap::new(),
             rows: HashMap::new(),
+            steps: Steps::default(),
+            turned: None,
             briefs: RefCell::default(),
             revision: 0,
             listed: 0,
@@ -978,6 +997,12 @@ impl Thread {
         self.open.insert((entry, block));
     }
 
+    /// Opens the last run of steps, or folds it, as a click on its line would.
+    #[cfg(test)]
+    pub fn turn_steps(&mut self, ui: &mut Ui) {
+        self.steps.turn_last(ui);
+    }
+
     /// Whether the reply being written has words in it: what a call has spoken of it.
     pub fn saying(&self) -> bool {
         let Some(Entry::Reply(reply)) = self.session.entries.last() else { return false };
@@ -996,6 +1021,7 @@ impl Thread {
         self.works.retain(|&(entry, _), _| entry < gone);
         self.touched.retain(|&entry, _| entry < gone);
         self.open.retain(|&(entry, _)| entry < gone);
+        self.steps.forget_from(gone);
         self.seen.truncate(gone);
         if self.selection.is_some_and(|marked| marked.from.1.0 >= gone || marked.to.1.0 >= gone) {
             self.selection = None;
@@ -1015,6 +1041,7 @@ impl Thread {
         self.touched.clear();
         self.seen.clear();
         self.open.clear();
+        self.steps = Steps::default();
         self.selection = None;
         // What it found was in blocks that are others now.
         if let Some(find) = self.find.take() {
@@ -1659,13 +1686,24 @@ impl Thread {
         let mut pushed = 0.0;
         // Something in view was placed by a guess, or by a height that is no longer its own.
         let mut guessed = false;
+        // A lead's conversation shows what it did in its own way (`lead_page.rs`).
+        if self.session.lead.is_none() {
+            let (open, at) = (&self.open, (self.listed, self.busy));
+            self.steps.begin(ui, entries, at, |block| open.contains(&block));
+        }
         for (index, entry) in entries.iter().enumerate() {
             let live = self.busy && index == last;
             let ends = !live && !matches!(entries.get(index + 1), Some(Entry::Reply(_)));
-            let weight = weight(entry, live, ends);
+            let weight = weight(entry, live, ends).wrapping_add(self.steps.stance(index) << 8);
             let seen = &self.seen[index];
-            let tall = seen.height.unwrap_or_else(|| guess(entry));
+            let guessed_at = || if self.steps.swallowed(index) { 0.0 } else { guess(entry) };
+            let tall = seen.height.unwrap_or_else(guessed_at);
             let current = seen.height.is_some() && seen.fits == fits && seen.weight == weight;
+            // Folded away with the steps around it, it is nothing, wherever that would be.
+            if current && tall <= 0.0 && index != last {
+                self.run_ends(index, y);
+                continue;
+            }
             // What is out of view is its height and nothing more: once it is measured, or while this
             // frame has no time left to measure it. The newest entry is the one that changes, and
             // a search goes through every block.
@@ -1679,6 +1717,7 @@ impl Thread {
                 }
                 self.drawn += marks.len();
                 y += tall;
+                self.run_ends(index, y);
                 continue;
             }
             // Measured out of sight above the view, it is not drawn: only how tall it is matters.
@@ -1698,6 +1737,9 @@ impl Thread {
                     let touched = if ends { self.take_touched(index, entries) } else { None };
                     let files = touched.as_ref().map_or(&[][..], |(_, files)| files.as_slice());
                     let at = (index, &entries[..index]);
+                    if !unseen {
+                        self.word_steps(index, entries);
+                    }
                     y = self.draw_reply(p, ui, (at, reply, live), (x, y, width), (agent, files), actions);
                     if let Some(touched) = touched {
                         self.touched.insert(index, touched);
@@ -1738,7 +1780,13 @@ impl Thread {
         }
         // A turn that has not written anything yet still shows it is alive.
         if self.busy && !matches!(entries.last(), Some(Entry::Reply(reply)) if !reply.blocks.is_empty()) {
-            y = self.draw_working(p, ui, (x, y), agent.color);
+            // Between two steps of a run that is folded, it is what stands under its line.
+            if self.steps.goes_on() {
+                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0), agent.color);
+                y += steps::LINE + steps::AFTER;
+            } else {
+                y = self.draw_working(p, ui, (x, y), agent.color);
+            }
         }
 
         if let Some(clip) = hidden {
@@ -1754,6 +1802,7 @@ impl Thread {
             // Dragged to the end, it follows the newest message again; anywhere else, it stays.
             self.follow = self.scroll.at_end();
         }
+        self.keep_turned(ui, (top, area.h));
         let opened = self.fresh;
         if opened {
             self.scroll.jump_to_end();
@@ -1771,6 +1820,49 @@ impl Thread {
         }
         self.show_found(ui, entries, (area, offset, opened), true);
         self.scroll.bar(p, ui, area, content);
+    }
+
+    /// The user opened or folded what is drawn at `key` with its top at `y`: the block itself, or the
+    /// `line` of the run of steps that begins there.
+    fn turn(&mut self, key: (usize, usize), line: bool, y: f32) {
+        self.turned = Some(Turned { key, line, top: y, bottom: y, frames: 0 });
+    }
+
+    /// What is at `key` was drawn from `top` to `bottom`: known of what was just opened.
+    fn drew(&mut self, key: (usize, usize), line: bool, top: Option<f32>, bottom: f32) {
+        if let Some(turned) = self.turned.as_mut().filter(|turned| turned.key == key && turned.line == line) {
+            (turned.top, turned.bottom) = (top.unwrap_or(turned.top), bottom);
+        }
+    }
+
+    /// The entry `index`, which was not drawn, ends at `y`: so does a run that was just opened and ends in it.
+    fn run_ends(&mut self, index: usize, y: f32) {
+        if let Some(turned) = self.turned.filter(|turned| turned.line)
+            && self.steps.run(turned.key).is_some_and(|run| run.last.0 == index)
+        {
+            self.drew(turned.key, true, None, y);
+        }
+    }
+
+    /// Keeps what the user just opened in view, whatever comes under it: all of it where it fits, and its
+    /// top always, rather than the end of the conversation. Once it is at rest the view follows the newest
+    /// message again if it is at its end. `top` is where the conversation begins on screen, `view` how much
+    /// of it shows.
+    fn keep_turned(&mut self, ui: &mut Ui, (top, view): (f32, f32)) {
+        let Some(mut turned) = self.turned.take() else { return };
+        if ui.scroll != 0.0 || self.scroll.dragging() {
+            return;
+        }
+        self.scroll.reveal(turned.top - top - 12.0, turned.bottom - top + 24.0, view);
+        turned.frames = turned.frames.saturating_add(1);
+        // The frame of the click drew it as it was.
+        if turned.frames < 3 || (turned.line && self.steps.moves(turned.key)) {
+            self.follow = false;
+            self.turned = Some(turned);
+            ui.animating = true;
+        } else {
+            self.follow = self.scroll.at_end();
+        }
     }
 
     /// The user's message: what they sent along (pictures as thumbnails, a
@@ -1852,7 +1944,7 @@ impl Thread {
         if from_lead {
             p.bordered(bubble, fade(fill, 0.35), theme::RADIUS_LG, 1.0, t.border_strong);
         } else {
-            p.rect(bubble, fill, theme::RADIUS_LG);
+            p.rect(bubble, t.bubble(), theme::RADIUS_LG);
         }
         let origin = (bubble.x + pad.0, bubble.y + pad.1);
         let clip = folded.then(|| p.push_clip(Rect::new(bubble.x, origin.1 - 2.0, bubble.w, height + 2.0)));
@@ -1969,7 +2061,8 @@ impl Thread {
         if !live {
             y = self.draw_footer(p, ui, (index, reply), (x, y, width), actions);
         }
-        y + 10.0
+        // Steps that go on in the next reply are parted by nothing.
+        if self.steps.joined(index) { y } else { y + steps::AFTER }
     }
 
     /// The replies of the run that ends with the reply at `index`: the
@@ -2110,6 +2203,40 @@ impl Thread {
             }
             let key = (base, b);
             let writing = live && b == last_block;
+            // Of a run of steps only its line shows, or more of it while it opens (`steps.rs`).
+            if let Some(fold) = before.and_then(|_| self.steps.fold(key)) {
+                let column = (x, width);
+                if let Some(line) = fold.line {
+                    y = self.draw_steps(p, ui, key, (x, y, width), line);
+                }
+                if fold.shows > 0.0 {
+                    let (since, top) = (p.here(), y);
+                    let place = (x + fold.indent, y, width - fold.indent);
+                    y = match block {
+                        Block::Thinking { text } => self.draw_thinking(p, ui, (key, text, writing), place),
+                        Block::Tool(call) => self.draw_tool(p, ui, (key, call, live), place, agent),
+                        Block::Text { .. } => y,
+                    };
+                    y = unfold(p, since, fold, column, (top, y));
+                }
+                if let Block::Tool(call) = block
+                    && let Some(event) = self.pull(key, call, before.map(|before| (before, &blocks[..b])))
+                {
+                    y = Self::draw_pull(p, ui, (key, &event), (x, y, width), actions);
+                }
+                // What comes after a run in the same reply stands as far from it as another reply would.
+                let more = |block: &Block| words(block).is_none_or(|text| !text.trim().is_empty());
+                if fold.ends && blocks[b + 1..].iter().any(more) {
+                    y += steps::AFTER;
+                }
+                if fold.ends
+                    && let Some(turned) = self.turned.filter(|turned| turned.line)
+                    && self.steps.run(key).is_some_and(|run| run.first == turned.key)
+                {
+                    self.drew(turned.key, true, None, y);
+                }
+                continue;
+            }
             match block {
                 Block::Text { text } if text.trim().is_empty() => {}
                 Block::Text { text } => {
@@ -2132,10 +2259,101 @@ impl Thread {
             }
         }
         if live && blocks.last().is_some_and(|block| matches!(block, Block::Tool(call) if call.output.is_some())) {
-            // Between a tool's result and the agent's next words.
-            y = self.draw_working(p, ui, (x, y + 2.0), agent.color);
+            // Between a tool's result and the agent's next words; in a run that is folded, under its line,
+            // in the place of the step it was on.
+            if before.is_some() && self.steps.goes_on() {
+                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0), agent.color);
+                y += steps::LINE;
+            } else {
+                y = self.draw_working(p, ui, (x, y + 2.0), agent.color);
+            }
         }
         y
+    }
+
+    /// Words the lines of the runs of steps that begin in the entry `index`: once, as they come into view.
+    fn word_steps(&mut self, index: usize, entries: &[Entry]) {
+        for (first, last, goes_on) in self.steps.unsaid(index) {
+            let mut said = Said::default();
+            let mut done = Vec::new();
+            for (at, call) in steps::calls(entries, first, last) {
+                // One that is running shows under the line, and one the user said no to did nothing.
+                if call.denied || (goes_on && call.output.is_none()) {
+                    continue;
+                }
+                let glyph = tool_icon(&call.name);
+                if glyph == icon::PEN
+                    && !call.is_error
+                    && let Some((added, removed)) = self.row(at, call).changed
+                {
+                    said.sum = (said.sum.0.saturating_add(added), said.sum.1.saturating_add(removed));
+                }
+                done.push(glyph);
+            }
+            said.words = steps::told(done.into_iter());
+            self.steps.say(first, said);
+        }
+    }
+
+    /// The line of the run of steps that begins at `first`: what was done, the lines it changed, and how
+    /// many steps failed. A click opens it to its steps, or folds it. `shows` is how far it is there: it
+    /// grows as a run gets long enough for one. Returns where it ends.
+    fn draw_steps(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        first: steps::At,
+        (x, y, width): (f32, f32, f32),
+        shows: f32,
+    ) -> f32 {
+        let t = p.theme;
+        let end = y + steps::LINE * shows;
+        let row = Rect::new(x - 8.0, y - 3.0, width + 16.0, steps::LINE);
+        // Out of sight, it is its height and nothing more.
+        let view = p.clip();
+        if row.bottom() < view.y || row.y > view.bottom() || view.w <= 0.0 {
+            return end;
+        }
+        let Some(run) = self.steps.run(first) else { return end };
+        let (failed, refused) = (run.failed, run.refused);
+        let said = run.said.clone().unwrap_or_default();
+        self.drew(first, true, Some(y), end);
+        let since = p.here();
+        let hovered = ui.hovered(row) && view.contains(ui.mouse);
+        let hover = ui.anim(id(("steps", first)), f32::from(u8::from(hovered)));
+        p.rect(row, fade(t.hover, hover * 0.8), theme::RADIUS_SM);
+        let mid = y + 11.0;
+        let ink = mix(t.text_faint, t.text_muted, hover);
+        let open = self.steps.share(first);
+        for (glyph, alpha) in [(icon::CHEVRON_RIGHT, 1.0 - open), (icon::CHEVRON_DOWN, open)] {
+            if alpha > 0.0 {
+                icon::draw(p, glyph, (x + 7.0, mid), 14.0, fade(ink, alpha));
+            }
+        }
+        let mut words = p.layout(&said.words, theme::SMALL, None);
+        let top = mid - words.height() * 0.5;
+        // At its right, how many went wrong, then the lines it changed.
+        let mut right = x + width;
+        for (count, what, ink) in [(failed, "failed", t.danger), (refused, "not run", t.text_faint)] {
+            if count > 0 {
+                let note = p.layout(&format!("{count} {what}"), theme::TINY, None);
+                right -= note.width();
+                p.text(&note, right, note.top_beside(&words, top), ink);
+                right -= 10.0;
+            }
+        }
+        right = super::panel::counts(p, said.sum, right, (&words, top));
+        words.truncate(p.fonts, (right - 10.0 - x - 22.0).max(0.0));
+        p.text(&words, x + 22.0, top, mix(t.text_muted, t.text, hover));
+        p.fade_since(since, shows);
+        if hovered {
+            ui.cursor = CursorIcon::Pointer;
+            if ui.clicked(row) {
+                self.steps.turn(ui, first);
+                self.turn(first, true, y);
+            }
+        }
+        end
     }
 
     /// A subagent, as a card in the conversation: its kind, what it was
@@ -2159,13 +2377,7 @@ impl Thread {
         let brief = self.brief(call);
         let hovered = ui.hovered(card) && view.contains(ui.mouse);
         let hover = ui.anim(id(("agent-call", key)), f32::from(u8::from(hovered)));
-        p.bordered(
-            card,
-            mix(fade(t.surface, 0.55), t.hover, hover),
-            theme::RADIUS,
-            1.0,
-            mix(t.border, t.border_strong, hover),
-        );
+        p.rect(card, mix(card_ground(&t), t.hover, hover), theme::RADIUS);
         icon::draw(p, icon::BOT, (card.x + 23.0, card.y + 26.0), 16.0, mix(t.text_muted, t.text, hover));
         let name_w = p.label(&brief.kind, theme::LABEL, card.x + 44.0, card.y + 9.0, t.text);
         let mut about = p.layout(&brief.description, theme::SMALL, None);
@@ -2221,8 +2433,11 @@ impl Thread {
         let linked = !event.url.is_empty();
         let hovered = linked && ui.hovered(card) && view.contains(ui.mouse);
         let hover = ui.anim(id(("pull-card", key)), f32::from(u8::from(hovered)));
-        let fill = mix(mix(fade(t.surface, 0.55), t.hover, hover), ink, 0.045);
-        p.bordered(card, fill, theme::RADIUS, 1.0, mix(mix(t.border, t.border_strong, hover), ink, 0.28));
+        p.rect(
+            card,
+            mix(mix(card_ground(&t), t.hover, hover), ink, if t.is_light() { 0.04 } else { 0.06 }),
+            theme::RADIUS,
+        );
         let badge = Rect::new(card.x + 11.0, card.y + 11.0, 30.0, 30.0);
         p.rect(badge, fade(ink, 0.13), 8.0);
         icon::draw(p, glyph, (badge.x + 15.0, badge.y + 15.0), 15.0, ink);
@@ -2356,11 +2571,15 @@ impl Thread {
             icon::draw(p, glyph, (x + 22.0 + label_w + 11.0, mid), 13.0, fade(color, 0.8));
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
-                if ui.clicked(row) && !self.open.remove(&key) {
-                    self.open.insert(key);
+                if ui.clicked(row) {
+                    if !self.open.remove(&key) {
+                        self.open.insert(key);
+                    }
+                    self.turn(key, false, y);
                 }
             }
         }
+        let top = y;
         y += 28.0;
         if open {
             let height = self.markdown(p, key, text, width - 22.0, INK_MUTED).height;
@@ -2376,6 +2595,7 @@ impl Thread {
             }
             y += height + 12.0;
         }
+        self.drew(key, false, Some(top), y);
         y
     }
 
@@ -2446,10 +2666,14 @@ impl Thread {
         }
         if hovered {
             ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(row) && !self.open.remove(&key) {
-                self.open.insert(key);
+            if ui.clicked(row) {
+                if !self.open.remove(&key) {
+                    self.open.insert(key);
+                }
+                self.turn(key, false, y);
             }
         }
+        let top = y;
         y += 28.0;
         if open && changed.is_some() {
             let lines = (key.0, usize::MAX / 2 - key.1);
@@ -2477,8 +2701,29 @@ impl Thread {
                 y = frame.bottom() + 10.0;
             }
         }
+        self.drew(key, false, Some(top), y);
         y
     }
+}
+
+/// The ground of a card that stands in the conversation: a step off the canvas, and no outline.
+pub(super) fn card_ground(t: &theme::Palette) -> Color {
+    if t.is_light() { mix(t.bg, t.panel, 0.7) } else { t.surface }
+}
+
+/// Shows as much of a step, drawn since `since` from `top` to `bottom`, as `fold` says, and the rail that ties
+/// the steps of an opened run together at the left of its column (`x`, `width`). Returns where it ends.
+fn unfold(p: &mut Painter, since: usize, fold: Fold, (x, width): (f32, f32), (top, bottom): (f32, f32)) -> f32 {
+    let end = top + (bottom - top) * fold.shows;
+    if fold.shows < 1.0 {
+        p.clip_since(since, Rect::new(x - 12.0, top - 3.0, width + 24.0, end - top + 3.0));
+        // It is gone a little before its room is: what is squeezed is never read.
+        p.fade_since(since, fold.shows * fold.shows);
+    }
+    if fold.rail > 0.0 {
+        p.rect(Rect::new(x + 7.0, top - 2.0, 1.0, end - top), fade(p.theme.border_strong, fold.rail), 0.0);
+    }
+    end
 }
 
 /// The icon that says what kind of tool `name` is, whichever engine named it.

@@ -314,7 +314,7 @@ pub(super) fn line_field(
     }
     editor.draw_text(p, &layout, (x, mid - layout.height() * 0.5));
     if focused && ui.caret_visible() {
-        p.rect(Rect::new(x + caret, mid - 8.0, 1.5, 16.0), t.accent, 0.0);
+        p.rect(Rect::new(x + caret, mid - 8.0, 1.5, 16.0), t.mark, 0.0);
     }
     p.set_clip(clip);
     if let Some(heard) = &editor.heard {
@@ -323,11 +323,26 @@ pub(super) fn line_field(
     }
 }
 
-/// A small caption over a control, with an icon before it.
-pub(super) fn field_label(p: &mut Painter, glyph: char, text: &str, x: f32, y: f32) {
+/// The heading of a section, or of a control.
+pub(super) fn field_label(p: &mut Painter, text: &str, x: f32, y: f32) {
+    let ink = p.theme.text;
+    p.label(text, theme::LABEL, x, y - 1.0, ink);
+}
+
+/// The ground of a card over the message box on which something is asked: lifted off the page, lit from
+/// above, with no colour to it.
+pub(super) fn asking(p: &mut Painter, card: Rect) {
     let t = p.theme;
-    icon::draw(p, glyph, (x + 7.0, y + 8.0), 13.0, t.text_faint);
-    p.label(text, theme::CAPTION, x + 20.0, y, t.text_muted);
+    let under = Rect::new(card.x + 8.0, card.y + 8.0, card.w - 16.0, card.h);
+    p.shadow(under, fade(t.shadow, 0.7), theme::RADIUS_LG, 22.0);
+    p.raised(card, t.surface, theme::RADIUS_LG, (mix(t.border_strong, t.border_focus, 0.6), t.border_strong));
+}
+
+/// Has what was drawn since `since` ([`Painter::here`]) come up into its place, the first time `key` is drawn.
+pub(super) fn come_up(p: &mut Painter, ui: &mut Ui, since: usize, key: u64) {
+    let there = ui.arrive(key);
+    p.slide_since(since, 14.0 * (1.0 - there));
+    p.fade_since(since, there);
 }
 
 /// A bar in the place of `words` at `(x, y)`, which would be drawn in `color`: in streamer mode, a name that
@@ -376,7 +391,7 @@ pub(super) fn dropdown_frame(p: &mut Painter, ui: &mut Ui, rect: Rect, label: &s
 pub(super) fn toggle(p: &mut Painter, ui: &mut Ui, (x, y): (f32, f32), on: bool, key: &str) -> bool {
     let t = p.theme;
     let rect = Rect::new(x, y, 38.0, 22.0);
-    let slide = ui.anim(id(("toggle", key)), f32::from(u8::from(on)));
+    let slide = ui.spring(id(("toggle", key)), f32::from(u8::from(on)));
     p.rect(rect, mix(t.border_strong, t.accent, slide), 11.0);
     let knob = Rect::new(x + 3.0 + 16.0 * slide, y + 3.0, 16.0, 16.0);
     p.rect(knob, mix(t.text_muted, t.on_accent, slide), 8.0);

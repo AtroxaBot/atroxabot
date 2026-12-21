@@ -12,8 +12,12 @@ use crate::text::{FontId, Style};
 pub struct Palette {
     /// Chat area background.
     pub bg: Color,
-    /// Sidebar and other panels.
+    /// The window itself, which everything stands on.
     pub panel: Color,
+    /// The sheets beside the conversation: the open agent with its sessions, and the side panel's boxes.
+    /// On a dark canvas as the conversation's own; on a light one between it and the window, so that they
+    /// do not stand out more than what is read.
+    pub sheet: Color,
     /// Raised surfaces: composer, cards, menus.
     pub surface: Color,
     /// Hovered element.
@@ -32,8 +36,11 @@ pub struct Palette {
     pub text_muted: Color,
     /// Hints, placeholders and captions.
     pub text_faint: Color,
-    /// The single accent colour.
+    /// The single accent colour: what to press, and what needs the user. The theme's own, or in the
+    /// colour of the agent looked at ([`Palette::in_color`]).
     pub accent: Color,
+    /// The accent for what is small or thin (a caret, a dot, a ring): deep enough to be seen on the canvas.
+    pub mark: Color,
     /// Text and icons drawn on the accent colour.
     pub on_accent: Color,
     /// Text selection highlight.
@@ -46,6 +53,9 @@ pub struct Palette {
     pub merged: Color,
     /// Drop shadows under floating surfaces.
     pub shadow: Color,
+    /// The light on the top of the canvas, in a theme that has one of its own (its alpha says how much of
+    /// it); without one, that of the agent looked at.
+    pub light: Color,
     /// Background of code blocks.
     pub code_bg: Color,
     /// Links in replies.
@@ -73,6 +83,7 @@ impl Palette {
         Self {
             bg: m(self.bg, other.bg),
             panel: m(self.panel, other.panel),
+            sheet: m(self.sheet, other.sheet),
             surface: m(self.surface, other.surface),
             hover: m(self.hover, other.hover),
             active: m(self.active, other.active),
@@ -83,12 +94,14 @@ impl Palette {
             text_muted: m(self.text_muted, other.text_muted),
             text_faint: m(self.text_faint, other.text_faint),
             accent: m(self.accent, other.accent),
+            mark: m(self.mark, other.mark),
             on_accent: m(self.on_accent, other.on_accent),
             selection: m(self.selection, other.selection),
             danger: m(self.danger, other.danger),
             positive: m(self.positive, other.positive),
             merged: m(self.merged, other.merged),
             shadow: m(self.shadow, other.shadow),
+            light: m(self.light, other.light),
             code_bg: m(self.code_bg, other.code_bg),
             link: m(self.link, other.link),
             scrim: m(self.scrim, other.scrim),
@@ -102,6 +115,32 @@ impl Palette {
     #[must_use]
     pub fn is_light(&self) -> bool {
         self.bg[0] + self.bg[1] + self.bg[2] > 1.5
+    }
+
+    /// These colours with the accent in the hue of `color`, an agent's own: as strong whatever the hue, so
+    /// that what stands on it reads and a button looks as much a button for every agent.
+    #[must_use]
+    pub fn in_color(self, color: Color) -> Self {
+        let (chroma, hue) = hue(color);
+        // An agent in a grey has a grey accent, never a hue made up for it.
+        let of = |lightness: f32, most: f32| oklch(lightness, most.min(chroma), hue);
+        if self.is_light() {
+            Self { accent: of(0.80, 0.125), on_accent: of(0.24, 0.05), mark: of(0.52, 0.14), ..self }
+        } else {
+            Self { accent: of(0.80, 0.13), on_accent: of(0.20, 0.03), mark: of(0.80, 0.13), ..self }
+        }
+    }
+
+    /// What stands under the row that is open, on a sheet: the sheet with a breath of the accent.
+    #[must_use]
+    pub fn current(&self) -> Color {
+        mix(self.sheet, self.accent, if self.is_light() { 0.30 } else { 0.17 })
+    }
+
+    /// What the user's own messages stand on.
+    #[must_use]
+    pub fn bubble(&self) -> Color {
+        mix(self.surface, self.accent, if self.is_light() { 0.20 } else { 0.14 })
     }
 }
 
@@ -128,27 +167,30 @@ const CHART_ON_LIGHT: [Color; 8] = [
     hex(0xB83B3A),
 ];
 
-/// Near-black, lit only by white: the default.
+/// Near-black with vibrant blue controls: the default.
 pub const BLACK: Palette = Palette {
-    bg: hex(0x121212),
-    panel: hex(0x080808),
-    surface: hex(0x1A1A1A),
-    hover: hex(0x1F1F1F),
-    active: hex(0x282828),
-    border: hex(0x222222),
-    border_strong: hex(0x303030),
-    border_focus: hex(0x4C4C4C),
-    text: hex(0xEDEDED),
-    text_muted: hex(0xA3A3A3),
-    text_faint: hex(0x6B6B6B),
-    accent: hex(0xEDEDED),
-    on_accent: hex(0x0A0A0A),
+    bg: hex(0x131314),
+    panel: hex(0x0A0A0B),
+    sheet: hex(0x131314),
+    surface: hex(0x1C1C1E),
+    hover: hex(0x222225),
+    active: hex(0x2A2A2E),
+    border: hex(0x252528),
+    border_strong: hex(0x343438),
+    border_focus: hex(0x4E4E55),
+    text: hex(0xF1F1F3),
+    text_muted: hex(0xA9A9B2),
+    text_faint: hex(0x74747D),
+    accent: hex(0x3270FA),
+    mark: hex(0x5B8EFF),
+    on_accent: hex(0xFFFFFF),
     selection: hexa(0xFFFFFF, 0.16),
     danger: hex(0xF26D6D),
     positive: hex(0x6CCB8B),
     merged: hex(0xB392F0),
     shadow: hexa(0x000000, 0.6),
-    code_bg: hex(0x171717),
+    light: hexa(0x3270FA, 0.0),
+    code_bg: hex(0x18181A),
     link: hex(0x7DB3FF),
     scrim: hexa(0x000000, 0.6),
     on_scrim: hex(0xF5F5F5),
@@ -157,28 +199,31 @@ pub const BLACK: Palette = Palette {
     chart: CHART_ON_DARK,
 };
 
-/// Clean white with ink-black controls.
+/// Clean white with vibrant blue controls.
 pub const WHITE: Palette = Palette {
     bg: hex(0xFFFFFF),
-    panel: hex(0xF4F4F5),
+    panel: hex(0xF3F4F7),
+    sheet: hex(0xFAFAFC),
     surface: hex(0xFFFFFF),
-    hover: hex(0xECECEE),
-    active: hex(0xE4E4E7),
-    border: hex(0xE6E6E9),
-    border_strong: hex(0xD6D6DB),
-    border_focus: hex(0xA1A1AA),
-    text: hex(0x18181B),
-    text_muted: hex(0x55555E),
-    text_faint: hex(0x9B9BA4),
-    accent: hex(0x18181B),
-    on_accent: hex(0xFAFAFA),
+    hover: hex(0xECEDF1),
+    active: hex(0xE2E4EA),
+    border: hex(0xE7E8ED),
+    border_strong: hex(0xD5D8E0),
+    border_focus: hex(0xA6ABB8),
+    text: hex(0x16181F),
+    text_muted: hex(0x525764),
+    text_faint: hex(0x8A8F9C),
+    accent: hex(0x1F5EFF),
+    mark: hex(0x1F5EFF),
+    on_accent: hex(0xFFFFFF),
     selection: hexa(0x2563EB, 0.16),
     danger: hex(0xDC2626),
     positive: hex(0x15803D),
     merged: hex(0x8250DF),
     shadow: hexa(0x0F0F14, 0.09),
-    code_bg: hex(0xF6F6F7),
-    link: hex(0x2563EB),
+    light: hexa(0x1F5EFF, 0.0),
+    code_bg: hex(0xF6F7F9),
+    link: hex(0x1F5EFF),
     scrim: hexa(0x0C0C0F, 0.55),
     on_scrim: hex(0xFFFFFF),
     // GitHub Light.
@@ -188,31 +233,66 @@ pub const WHITE: Palette = Palette {
 
 /// Warm cream and sepia with a copper accent: light, with little blue.
 pub const AMBER: Palette = Palette {
-    bg: hex(0xF8F3EA),
-    panel: hex(0xEFE8DC),
-    surface: hex(0xFDF9F2),
-    hover: hex(0xEAE1D2),
-    active: hex(0xE2D7C4),
-    border: hex(0xE5DBCA),
-    border_strong: hex(0xD5C7B0),
-    border_focus: hex(0xAE9A79),
-    text: hex(0x2E2419),
-    text_muted: hex(0x6E5F4C),
-    text_faint: hex(0xA3927A),
-    accent: hex(0xBF6129),
-    on_accent: hex(0xFFF8EF),
+    bg: hex(0xFCF8F0),
+    panel: hex(0xF2EBDE),
+    sheet: hex(0xF8F2E8),
+    surface: hex(0xFFFDF8),
+    hover: hex(0xEDE4D4),
+    active: hex(0xE6DAC6),
+    border: hex(0xEAE0CF),
+    border_strong: hex(0xDACDB6),
+    border_focus: hex(0xBBA988),
+    text: hex(0x2B2117),
+    text_muted: hex(0x66573F),
+    text_faint: hex(0x8F7E65),
+    accent: hex(0xB9581F),
+    mark: hex(0xB9581F),
+    on_accent: hex(0xFFFFFF),
     selection: hexa(0xBF6129, 0.2),
     danger: hex(0xB93A2C),
     positive: hex(0x4D7C2A),
     merged: hex(0x7A4FA0),
     shadow: hexa(0x3C280F, 0.1),
-    code_bg: hex(0xF1EADD),
+    light: hexa(0xB9581F, 0.0),
+    code_bg: hex(0xF6F0E4),
     link: hex(0xA3501C),
     scrim: hexa(0x1E140A, 0.55),
     on_scrim: hex(0xFFF9F0),
     // Gruvbox Light.
     syntax: [hex(0x9D0006), hex(0x79740E), hex(0x8F3F71), hex(0x928374), hex(0x076678), hex(0xB57614)],
     chart: CHART_ON_LIGHT,
+};
+
+/// The blue of deep water with a teal light in it: dark, and all of one colour.
+pub const OCEAN: Palette = Palette {
+    bg: hex(0x0C1A26),
+    panel: hex(0x07121B),
+    sheet: hex(0x0C1A26),
+    surface: hex(0x122433),
+    hover: hex(0x172C3D),
+    active: hex(0x1E3A4F),
+    border: hex(0x17293A),
+    border_strong: hex(0x264156),
+    border_focus: hex(0x3F617C),
+    text: hex(0xE8F1F6),
+    text_muted: hex(0x9DB4C3),
+    text_faint: hex(0x668092),
+    accent: hex(0x2FB8C9),
+    mark: hex(0x2FB8C9),
+    on_accent: hex(0x04161B),
+    selection: hexa(0xFFFFFF, 0.16),
+    danger: hex(0xF26D6D),
+    positive: hex(0x6CCB8B),
+    merged: hex(0xB392F0),
+    shadow: hexa(0x000000, 0.6),
+    light: hexa(0x2FB8C9, 1.0),
+    code_bg: hex(0x0F1F2C),
+    link: hex(0x7FD3E6),
+    scrim: hexa(0x000000, 0.6),
+    on_scrim: hex(0xF5F5F5),
+    // GitHub Dark.
+    syntax: [hex(0xFF7B72), hex(0xA5D6FF), hex(0x79C0FF), hex(0x8B949E), hex(0xD2A8FF), hex(0xFFA657)],
+    chart: CHART_ON_DARK,
 };
 
 /// The colour schemes offered in settings.
@@ -225,11 +305,13 @@ pub enum Scheme {
     White,
     /// [`AMBER`].
     Amber,
+    /// [`OCEAN`].
+    Ocean,
 }
 
 impl Scheme {
     /// Every scheme, in settings order.
-    pub const ALL: [Self; 3] = [Self::Black, Self::White, Self::Amber];
+    pub const ALL: [Self; 4] = [Self::Black, Self::White, Self::Amber, Self::Ocean];
 
     /// Its colours.
     #[must_use]
@@ -238,6 +320,7 @@ impl Scheme {
             Self::Black => &BLACK,
             Self::White => &WHITE,
             Self::Amber => &AMBER,
+            Self::Ocean => &OCEAN,
         }
     }
 
@@ -248,6 +331,7 @@ impl Scheme {
             Self::Black => "Black",
             Self::White => "White",
             Self::Amber => "Amber",
+            Self::Ocean => "Deep Ocean",
         }
     }
 
@@ -258,6 +342,7 @@ impl Scheme {
             Self::Black => "black",
             Self::White => "white",
             Self::Amber => "amber",
+            Self::Ocean => "ocean",
         }
     }
 
@@ -345,6 +430,18 @@ pub fn parse_hex(text: &str) -> Option<[f32; 3]> {
 pub fn to_hex(rgb: [f32; 3]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
+}
+
+/// How strong the hue of `color` is and which it is, in degrees: its chroma and hue in OKLCH.
+fn hue(color: Color) -> (f32, f32) {
+    let linear = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let (r, g, b) = (linear(color[0]), linear(color[1]), linear(color[2]));
+    let long = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let medium = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let short = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let green_red = 1.977_998_5 * long - 2.428_592_2 * medium + 0.450_593_7 * short;
+    let blue_yellow = 0.025_904_037 * long + 0.782_771_77 * medium - 0.808_675_77 * short;
+    (green_red.hypot(blue_yellow), blue_yellow.atan2(green_red).to_degrees().rem_euclid(360.0))
 }
 
 /// An opaque sRGB colour from OKLCH (perceptual lightness 0–1, chroma,
@@ -450,6 +547,38 @@ mod tests {
         // A mark its owner shows in black and white only is drawn in the theme's ink.
         for name in ["OpenAI", "api.openai.com", "Anthropic", "Ollama", "codex", "Custom", ""] {
             assert_eq!(provider_color(name), None, "{name}");
+        }
+    }
+
+    /// How much two opaque colours stand apart, as WCAG has it: 1 is not at all, 4.5 reads as text.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let linear = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let light = |c: Color| 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn an_accent_in_any_agents_colour_reads_on_every_theme() {
+        // Around the wheel, in the greys, and in the extremes a user may pick.
+        let mut colors: Vec<Color> = (0..24).map(|step| oklch(0.78, 0.115, step as f32 * 15.0)).collect();
+        colors.extend([0xFF_FFFF, 0x00_0000, 0x80_8080, 0xFF_0000, 0x00_FF00, 0x00_00FF, 0xFF_FF00].map(hex));
+        for scheme in Scheme::ALL {
+            let own = *scheme.palette();
+            let agents = colors.iter().map(|color| own.in_color(*color));
+            for t in std::iter::once(own).chain(agents) {
+                let said = format!("{scheme:?} {}", to_hex([t.accent[0], t.accent[1], t.accent[2]]));
+                assert!(contrast(t.on_accent, t.accent) >= 4.0, "a button's words: {said}");
+                assert!(contrast(t.mark, t.bg) >= 3.0, "a caret on the canvas: {said}");
+                assert!(contrast(t.text, t.current()) >= 7.0, "the open session's title: {said}");
+                assert!(contrast(t.text, t.bubble()) >= 7.0, "the user's words: {said}");
+                assert!(contrast(t.text_muted, t.sheet) >= 4.5, "a session's title: {said}");
+            }
+        }
+        // A hue is kept: an orange agent never gets a green button.
+        for degrees in [20.0, 140.0, 300.0] {
+            let (_, back) = hue(BLACK.in_color(oklch(0.7, 0.1, degrees)).accent);
+            assert!((back - degrees).abs() < 6.0, "{degrees} became {back}");
         }
     }
 

@@ -8,12 +8,20 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
 
 - **Agents.** An agent is a name, a face (drawn in its colour, or a picture: click the face in its
   editor), instructions, a provider, how much it may do alone, whether it keeps notes, and a voice. The
-  sidebar lists them, with the selected one's sessions under it. The pen on an agent's row edits it.
+  sidebar lists them, one under the other; the one you look at is open, with its sessions under it, and
+  choosing another folds it as the other opens. The pen on an agent's row edits it.
 - **Sessions.** Every agent has as many sessions as you like (Ctrl/Cmd+N starts one). Replies show as
   Markdown with highlighted code and a copy button, reasoning folds away, and every tool call is a row
   that opens to its input and output. Text can be selected with the mouse, across messages too.
   Sessions are saved as they go and reopen where they were. Click the title in the top bar to rename a
   session (Enter keeps the new name, Esc the old one).
+- **Steps in a line.** Three or more tool calls in a row, with the reasoning between them, are one line:
+  *Read 6 files, ran 3 commands, made an edit*, with the lines those edits added and removed and how many
+  calls failed. A click opens it to every step, another folds it. While the agent is at it, the step it is
+  on now stands under the line, always in the same place, so the page keeps still as it works. A subagent
+  and a pull request's card are never folded away, and steps you are reading do not fold by themselves.
+- **A new session** begins with the message box in the middle of the page and the agent's last sessions
+  under it; with the first message it goes down to its place.
 - **Pictures in replies.** A picture on disk that a reply shows (`![what](path)`, its path from the
   session's folder or in full, or a code span that is such a path) appears under the paragraph that
   shows it: side by side at their own proportions, a row as tall as fills the width (at most 300
@@ -102,7 +110,9 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
 - **A long message.** The message box grows to eight lines, then scrolls: with the wheel or the bar at its
   right, and back to the caret as soon as you type or move it.
 - **Sidebar order.** A session stays where it is, however busy it gets: a new one starts on top, and you
-  drag one up or down to put it where you want it. That order is remembered.
+  drag one up or down to put it where you want it. Agents are dragged the same way. Take hold of a row
+  anywhere: it follows the mouse, the others make room, near an end of the list it scrolls on, and let go
+  the row slides into its place (Esc puts it back where it was). The order is remembered.
 - **Fork a session.** Under a reply, beside its copy button, the fork icon opens a session of its own that
   holds the conversation up to that reply; beside a message of yours it opens one that ends just before
   it, with the message back in the message box to be written again. The fork is a session of the same
@@ -798,9 +808,13 @@ your voice stays here and hearing costs nothing, while the agent's voice still c
 ## The app
 
 - **Looks.** The app draws its own title bar. The sidebar sits on the window, the session floats beside it
-  on a rounded canvas, and the side panel on one of its own; the agent editor, the settings, the
-  statistics, the spotlight, a file's diff and a picture open over them. Three themes: Black (the
-  default), White and Amber. Zoom with Ctrl/Cmd + and -; the smallest the window goes grows with the zoom
+  on a rounded canvas, and beside those the agent you look at and each part of the side panel lie on
+  sheets of their own; the agent editor, the settings, the statistics, the spotlight, a file's diff and a
+  picture open over them. Four themes: Black (the default), White, Amber and Deep Ocean. What is there to
+  press, what needs you and the session that is open wear the colour of the agent you look at (Settings,
+  General, *Each agent's own colour*; off, they wear the theme's own). What opens, folds and changes places
+  moves on a spring that settles in about a quarter of a second, and stands still when your system asks for
+  less motion. Zoom with Ctrl/Cmd + and -; the smallest the window goes grows with the zoom
   (up to most of the screen), so the layout fits as it does unzoomed. Scrolling eases and never
   overshoots. Resizing lays out again what is in view at once and the rest of a long conversation over
   the next frames, so it stays smooth.

@@ -2,6 +2,8 @@
 //! every scheme without opening the app. Run by hand:
 //! `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`
 //! `ATROXABOT_SNAPSHOT_SCALE=2` draws them at twice the pixels, as a high-density screen shows the app.
+//! `ATROXABOT_SNAPSHOT_THEMES=black,ocean` draws those themes only, and `ATROXABOT_SNAPSHOT_SCENES=welcome,chat`
+//! those scenes.
 
 use std::path::{Path, PathBuf};
 
@@ -58,14 +60,19 @@ const QUIET: u64 = 1_709_553_600;
 /// which end at four.
 const PEAK: u64 = 1_709_517_620;
 
+/// Whether `name` is among those the environment variable `list` asks for, which asks for all when it is not set.
+pub(super) fn asked_for(list: &str, name: &str) -> bool {
+    std::env::var(list).map_or(true, |asked| asked.split(',').any(|asked| asked.trim() == name))
+}
+
 /// The scale the snapshots are drawn at: 1, or what `ATROXABOT_SNAPSHOT_SCALE` asks for (1 to 4).
-fn scale() -> f32 {
+pub(super) fn scale() -> f32 {
     let asked = std::env::var("ATROXABOT_SNAPSHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok());
     asked.filter(|scale| (1.0..=4.0).contains(scale)).unwrap_or(1.0)
 }
 
 /// The size of a snapshot in pixels.
-fn pixel_size() -> (u32, u32) {
+pub(super) fn pixel_size() -> (u32, u32) {
     ((SIZE.0 as f32 * scale()).round() as u32, (SIZE.1 as f32 * scale()).round() as u32)
 }
 
@@ -85,7 +92,7 @@ fn draw_scenes() {
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
     let fonts = Fonts::load();
-    for scheme in Scheme::ALL {
+    for scheme in Scheme::ALL.into_iter().filter(|scheme| asked_for("ATROXABOT_SNAPSHOT_THEMES", scheme.key())) {
         let mut welcome = shell();
         welcome.current = None;
         welcome.files_picked(vec!["C:\\shots\\error.png".into(), "C:\\code\\parser\\notes.md".into()]);
@@ -514,6 +521,15 @@ fn draw_scenes() {
         };
         let mut slash = shell();
         slash.composer.editor.insert("/co");
+        // The same from the message box in the middle of the page of a session that has not begun.
+        let begun = |written: &str| {
+            let mut begun = shell();
+            begun.current = None;
+            begun.composer.editor.insert(written);
+            begun
+        };
+        let mut begins = begun("");
+        begins.open_menu(Menu::Model, Rect::new(1000.0, 477.0, 146.0, 30.0));
         // Between turns, Claude Code's guess at the next message waits in the empty message box; a long one is cut.
         let guessing = |guess: &str| {
             let mut guessing = shell();
@@ -1334,6 +1350,9 @@ fn draw_scenes() {
             ("server-form", server_form),
             ("server-page", server_page),
             ("slash", slash),
+            ("welcome-slash", begun("/co")),
+            ("welcome-long", begun(&"One line of it.\n".repeat(12))),
+            ("welcome-model", begins),
             ("mention", mention),
             ("tasks", tasks()),
             ("panel-first-turn", first()),
@@ -1474,6 +1493,12 @@ fn draw_scenes() {
             }
         });
         write_png(&dir.join(format!("pill-{}.png", scheme.key())), pixel_size(), &pixels);
+        let mut small = shell();
+        small.current = None;
+        let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, ui, view| {
+            small.draw(p, ui, Rect::new(view.x, view.y, 820.0, 560.0), scheme, &mut Vec::new());
+        });
+        write_png(&dir.join(format!("welcome-narrow-{}.png", scheme.key())), pixel_size(), &pixels);
         // The smallest window: no room beside the session, so the side panel floats over it.
         let mut narrow = panel();
         let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, ui, view| {
@@ -1503,7 +1528,7 @@ fn snapshots_of_the_lead() {
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
     let fonts = Fonts::load();
-    for scheme in Scheme::ALL {
+    for scheme in Scheme::ALL.into_iter().filter(|scheme| asked_for("ATROXABOT_SNAPSHOT_THEMES", scheme.key())) {
         for (name, mut shell, mouse) in super::lead_scenes::scenes() {
             save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, mouse);
         }
@@ -1518,7 +1543,7 @@ fn snapshots_of_speaking() {
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
     let fonts = Fonts::load();
-    for scheme in Scheme::ALL {
+    for scheme in Scheme::ALL.into_iter().filter(|scheme| asked_for("ATROXABOT_SNAPSHOT_THEMES", scheme.key())) {
         for (name, mut shell) in super::place_scenes::scenes() {
             save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, (-1.0, -1.0));
         }
@@ -1534,6 +1559,9 @@ fn save(
     shell: &mut Shell,
     mouse: (f32, f32),
 ) {
+    if !asked_for("ATROXABOT_SNAPSHOT_SCENES", name) {
+        return;
+    }
     settle(shell);
     let pixels = frame(gpu, fonts, scheme, mouse, &mut |p, ui, view| {
         shell.draw(p, ui, view, scheme, &mut Vec::new());

@@ -1983,7 +1983,10 @@ impl App {
         if self.put_off(now) {
             return;
         }
-        let dt = (now - self.last_frame).as_secs_f32().min(0.05);
+        // After a rest nothing was under way: what sets off now does so from its first moment, not from
+        // where it would be had it moved all along.
+        let most = if self.ui.animating { 0.05 } else { 1.0 / 60.0 };
+        let dt = (now - self.last_frame).as_secs_f32().min(most);
         self.last_frame = now;
         self.ui.begin(dt, (now - self.start).as_secs_f32());
 

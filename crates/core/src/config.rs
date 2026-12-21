@@ -376,6 +376,14 @@ pub struct Config {
     /// unless this is set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_suggestions: bool,
+    /// Whether buttons and what needs the user keep the theme's own colour instead of taking that of the
+    /// agent looked at, which they do unless this is set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plain_accent: bool,
+    /// The agents in the order the user dragged them into, by id. One not named here (made since) comes
+    /// after them, by when it was made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_order: Vec<String>,
     /// The sessions in the order the user dragged them into, by id. One
     /// not named here (started since) comes before them.
     #[serde(skip_serializing_if = "Vec::is_empty")]

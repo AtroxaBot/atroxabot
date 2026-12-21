@@ -1202,7 +1202,7 @@ impl Shell {
         }
         let hovered = ui.hovered(send);
         let hover = ui.anim(id("send-said"), f32::from(u8::from(hovered)));
-        p.rect(send, fade(t.accent, 1.0 - 0.12 * hover), 15.0);
+        p.pressable(send, t.accent, 15.0, hover);
         icon::draw(p, icon::ARROW_UP, (send.x + 15.0, mid), 18.0, t.on_accent);
         ui.tip(id("send-said"), send, || Tip::text("Done and send · Enter"));
         if hovered {

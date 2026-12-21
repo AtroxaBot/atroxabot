@@ -256,7 +256,7 @@ impl ColorPicker {
         let origin = (field.x + 10.0, field.y + (ROW_H - text.height()) * 0.5);
         p.text(&text, origin.0, origin.1, if theme::parse_hex(self.hex.text()).is_some() { t.text } else { t.danger });
         if ui.caret_visible() {
-            p.rect(Rect::new(origin.0 + caret_x - 0.5, origin.1 + 2.0, 1.5, text.line_height() - 4.0), t.accent, 0.0);
+            p.rect(Rect::new(origin.0 + caret_x - 0.5, origin.1 + 2.0, 1.5, text.line_height() - 4.0), t.mark, 0.0);
         }
         let auto_rect = Rect::new(card.right() - PAD - 72.0, top, 72.0, ROW_H);
         let auto_style = if chosen.is_empty() { ButtonStyle::Secondary } else { ButtonStyle::Ghost };
