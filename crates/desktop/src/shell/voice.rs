@@ -174,6 +174,7 @@ impl Settings {
     /// Goes from the models back to the page they are chosen for. Returns whether they were what showed.
     pub(super) fn back_from_models(&mut self) -> bool {
         self.scroll.reset();
+        self.speech.armed = None;
         std::mem::take(&mut self.speech.choosing)
     }
 
@@ -247,10 +248,6 @@ impl Settings {
             && self.chosen(picked, &mut shell.config.speech)
         {
             actions.push(Action::SaveConfig);
-        }
-        // A click elsewhere takes back a delete that was only armed.
-        if ui.pressed {
-            self.speech.armed = None;
         }
         if self.speech.choosing {
             return self.models(p, ui, (x, y, w), shell, actions);
@@ -654,15 +651,17 @@ impl Settings {
                 self.speech.all = !self.speech.all;
             }
         }
+        // A click takes back a delete that was only armed: on it, it is done, and on a bin that one is armed. It
+        // waits for the release, by which the button that was pressed is still to be there.
+        if ui.released {
+            self.speech.armed = None;
+        }
         match deed {
             Some((model, Deed::Fetch)) => shell.fetch_model(model, actions),
             Some((model, Deed::Pause)) => actions.push(Action::Speech(Speak::Pause(model))),
             Some((model, Deed::Use)) => shell.use_model(model.id, actions),
             Some((model, Deed::Arm)) => self.speech.armed = Some(model.id),
-            Some((model, Deed::Remove)) => {
-                self.speech.armed = None;
-                shell.remove_model(model, actions);
-            }
+            Some((model, Deed::Remove)) => shell.remove_model(model, actions),
             Some((model, Deed::About)) => actions.push(Action::OpenLink(model.page())),
             None => {}
         }
@@ -914,6 +913,44 @@ mod tests {
         settings.speech.keys = Some((Keys::Again, None));
         assert!(!settings.chosen(None, &mut speech));
         assert!(!settings.chooses_keys());
+    }
+
+    #[test]
+    fn an_armed_delete_is_done_by_a_click_on_it_and_taken_back_by_one_elsewhere() {
+        use atroxabot_core::{Agent, Config};
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let model = models_for(&shell.config.speech.language)[0];
+        shell.speech.find(vec![model.id], Vec::new());
+        let mut settings = Settings::new(super::super::settings::Tab::Dictation);
+        settings.choose_model();
+        settings.speech.looked = true;
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 900.0, 900.0);
+        let mut ui = Ui::default();
+        // Pressed in one frame and let go in the next, as a hand does it.
+        let mut click = |shell: &mut Shell, settings: &mut Settings, at: (f32, f32)| {
+            settings.speech.armed = Some(model.id);
+            let mut actions = Vec::new();
+            for (pressed, released) in [(true, false), (false, true)] {
+                let mut instances = Vec::new();
+                let palette = theme::Scheme::Black.palette();
+                let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+                ui.begin(0.016, 1.0);
+                (ui.mouse, ui.press_pos, ui.pressed, ui.down, ui.released) = (at, at, pressed, pressed, released);
+                settings.dictation(&mut p, &mut ui, (0.0, 0.0, 900.0), shell, &mut actions);
+                ui.end();
+            }
+            actions
+        };
+        // The button is at the foot of the first card, wherever that is.
+        let removes =
+            |actions: &[Action]| matches!(actions, [Action::Speech(Speak::Remove(gone)), ..] if gone.id == model.id);
+        let down = (0..60_u8).map(|step| 8.0 * f32::from(step));
+        let done = down.filter(|y| removes(&click(&mut shell, &mut settings, (100.0, *y)))).count();
+        assert!(done > 0, "a click on it deletes the model");
+        click(&mut shell, &mut settings, (890.0, 890.0));
+        assert_eq!(settings.speech.armed, None, "one beside it takes it back");
     }
 
     #[test]
