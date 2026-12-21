@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::json::{field, text};
 use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Value, json};
 
-use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, field, opt_text, text};
+use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, opt_text};
 use crate::{
     Decision, Dialect, Error, Event, McpTransport, Options, Question, QuestionRequest, TokenUsage, Tool, ToolKind,
     ToolStatus, TurnStatus,

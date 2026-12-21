@@ -121,7 +121,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Agent;
-use crate::config::{Config, create_private_dir, write_private};
+use crate::config::{Config, create_private_dir, is_default, write_private};
 use crate::error::{Error, Result};
 use crate::responses::{Picture, Usage, Wire};
 use crate::worktree::Worktree;
@@ -200,7 +200,7 @@ pub struct Session {
     /// context at a fraction of its price, one sent later all of it anew.
     /// 0 when not known (Codex, other APIs, another provider or model
     /// chosen since).
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_default")]
     pub cached_until: u64,
     /// Whether its model turned out to take no pictures (its provider
     /// refused one): a `read` of one shows it no more, and those the user
@@ -242,12 +242,12 @@ pub struct Session {
     pub forked: bool,
     /// How many replies a fork took from the session it came from. What they used was that
     /// session's: it is counted there, once ([`crate::stats::Ledger::collect`]).
-    #[serde(skip_serializing_if = "is_nil")]
+    #[serde(skip_serializing_if = "is_default")]
     pub copied: usize,
     /// The entry from which replies' marks ([`Reply::mark`]) are of the conversation
     /// [`Session::remote`] names: an earlier reply was written in another one (on another
     /// account, or before a fork), which the engine cannot be asked to cut this one at.
-    #[serde(skip_serializing_if = "is_nil")]
+    #[serde(skip_serializing_if = "is_default")]
     pub marks_from: usize,
     /// The provider, model and effort its last message went with, as the session kept them then:
     /// the conversation says where the next one goes with another. `None` before a message went
@@ -344,18 +344,6 @@ impl Sender {
 pub struct Fork {
     /// The engine's id of the last message the copy keeps ([`Reply::mark`]); empty for all of them.
     pub at: String,
-}
-
-/// Whether a number is 0: such a field is left out of the file.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
-fn is_zero(number: &u64) -> bool {
-    *number == 0
-}
-
-/// Whether a count is 0: such a field is left out of the file.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
-fn is_nil(count: &usize) -> bool {
-    *count == 0
 }
 
 /// One kind of thing a context holds, and the tokens it takes.
@@ -518,7 +506,7 @@ pub struct Spent {
     /// The tokens of its requests, added up.
     pub usage: Usage,
     /// What they cost in USD, when the engine says.
-    #[serde(skip_serializing_if = "is_nothing")]
+    #[serde(skip_serializing_if = "is_default")]
     pub cost: f64,
 }
 
@@ -542,11 +530,6 @@ impl Spending {
         }
         self.turn.iter().fold(Usage::default(), |sum, spent| sum.plus(spent.usage))
     }
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
-fn is_nothing(cost: &f64) -> bool {
-    *cost == 0.0
 }
 
 /// One piece of a reply.

@@ -334,7 +334,7 @@ pub struct Config {
     /// Voice providers and devices.
     pub voice: VoiceSettings,
     /// How the user speaks to the app instead of typing.
-    #[serde(skip_serializing_if = "Speech::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     pub speech: Speech,
     /// Colour scheme key.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,7 +407,7 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_idle: Option<String>,
     /// When the system is to say that an agent is done or needs the user.
-    #[serde(skip_serializing_if = "Notifications::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     pub notifications: Notifications,
     /// Whether the computer is kept from going to sleep while an agent works. It is not unless this is set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -438,7 +438,7 @@ pub struct Notifications {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quiet: Vec<String>,
     /// The shortest turn, in seconds, whose end is worth saying; 0 for any.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_default")]
     pub longer_than: u32,
     /// What was said or asked is left out: a notification names only who, and what kind of news.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -452,12 +452,6 @@ pub struct Notifications {
 }
 
 impl Notifications {
-    /// Whether nothing was changed from the defaults: such settings are left out of the file.
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// Whether news of the kind `kind` is said at all.
     #[must_use]
     pub fn says(&self, kind: &str) -> bool {
@@ -473,10 +467,9 @@ impl Notifications {
     }
 }
 
-/// Whether a number is 0: such a field is left out of the file.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
-fn is_zero(number: &u32) -> bool {
-    *number == 0
+/// Whether `value` says nothing beyond its default: such a field is left out of the file.
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Config {

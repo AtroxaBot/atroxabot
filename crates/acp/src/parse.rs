@@ -1,6 +1,7 @@
 //! Reading what the binary writes: JSON-RPC messages, a line each, and the pieces of the Agent Client Protocol
 //! in them. Everything here takes whatever arrives: what is missing or of another shape reads as empty.
 
+use atroxabot_cli::json::{field, text};
 use serde_json::Value;
 
 use crate::{
@@ -134,16 +135,6 @@ fn refusal(error: &Value) -> Refusal {
         (said, details) => format!("{said}: {details}"),
     };
     Refusal { code, message }
-}
-
-/// The member `key` of `value`; `null` when there is none.
-pub(crate) fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
-}
-
-/// The string `key` of `value`; empty when there is none.
-pub(crate) fn text(value: &Value, key: &str) -> String {
-    field(value, key).as_str().unwrap_or_default().to_owned()
 }
 
 /// The string `key` of `value`, when there is one and it says something.

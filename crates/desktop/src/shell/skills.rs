@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use arboard::Clipboard;
+use atroxabot_core::counted;
 use atroxabot_core::skills::{Catalog, Job, Record, Report, Skill, Source, Standing};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -325,11 +326,7 @@ impl SkillsPage {
         let mut opened = None;
         for source in &view.record.repositories {
             let (name, value) = match view.catalogs.get(source) {
-                Some(Fetched::Ready(catalog)) => {
-                    let count = catalog.skills().count();
-                    let skills = if count == 1 { "1 skill".to_owned() } else { format!("{count} skills") };
-                    (catalog.name.clone(), skills)
-                }
+                Some(Fetched::Ready(catalog)) => (catalog.name.clone(), counted(catalog.skills().count(), "skill")),
                 Some(Fetched::Loading) => (source.name(), "Looking…".to_owned()),
                 Some(Fetched::Failed(_)) => (source.name(), "Could not be read".to_owned()),
                 None => (source.name(), String::new()),

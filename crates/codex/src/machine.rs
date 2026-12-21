@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::json::{field, opt_text, text};
 use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Map, Value, json};
 
-use crate::parse::{self, Asked, Incoming, Refusal, Reply, field, opt_text, text};
+use crate::parse::{self, Asked, Incoming, Refusal, Reply};
 use crate::{Decision, Error, Event, Input, Options, Reviewer, Sandbox, TurnStatus};
 
 /// What the user sends: the `input` of a turn and the id the caller knows it by.

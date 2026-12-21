@@ -11,9 +11,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+use atroxabot_cli::lock;
 use atroxabot_codex as sdk;
 use serde_json::{Value, json};
 
@@ -153,10 +154,6 @@ struct Shared {
     scopes: HashMap<String, String>,
     /// The kinds of command the user always allows, for as long as the process runs.
     allowed: HashSet<String>,
-}
-
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The programs whose first words say what is done, so that allowing `git add` once can stand for every

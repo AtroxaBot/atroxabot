@@ -8,12 +8,12 @@
 use std::collections::BTreeMap;
 
 use atroxabot_core::stats::{Ledger, Summary, Tally, civil, day_of, weekday};
-use atroxabot_core::unix_now;
+use atroxabot_core::{compact, counted, unix_now};
 
 use super::menu::kind_of_mark;
 use super::panel::limit_bars;
 use super::widgets::{Scroll, chip, field_label, modal};
-use super::{Account, Shell, ago, compact, money};
+use super::{Account, Shell, ago, money};
 use crate::orb::{self, Mood};
 use crate::paint::{Color, Painter, Rect, fade};
 use crate::theme;
@@ -131,11 +131,6 @@ pub(super) struct StatsView {
 fn date(day: u64) -> String {
     let (year, month, of_month) = civil(day);
     format!("{of_month} {} {year}", MONTHS[(month as usize).clamp(1, 12) - 1])
-}
-
-/// "1 day", "3 days".
-fn days(count: u64) -> String {
-    if count == 1 { "1 day".to_owned() } else { format!("{count} days") }
 }
 
 impl StatsView {
@@ -266,7 +261,7 @@ fn cards(p: &mut Painter, data: &Data, range: Range, (x, y, w): (f32, f32, f32))
             format!("{} tokens reused", compact(total.cached)),
         ),
         ("Active days", summary.active_days.to_string(), span),
-        ("Streak", days(data.streaks.0), format!("longest {}", days(data.streaks.1))),
+        ("Streak", counted(data.streaks.0, "day"), format!("longest {}", counted(data.streaks.1, "day"))),
         ("Busiest day", busiest.0, busiest.1),
     ];
     let (gap, height) = (10.0, 82.0);
@@ -636,10 +631,7 @@ mod tests {
     fn periods_dates_and_shades_read_well() {
         assert_eq!(StatsView::from(Range::Week, 100), 94, "seven days, today included");
         assert_eq!((StatsView::from(Range::All, 100), StatsView::from(Range::Year, 100)), (0, 0));
-        assert_eq!(
-            (date(20_767), days(1), days(4)),
-            ("10 Nov 2026".to_owned(), "1 day".to_owned(), "4 days".to_owned())
-        );
+        assert_eq!(date(20_767), "10 Nov 2026");
         let shades = [shade(0.0, 10.0), shade(0.1, 10.0), shade(3.0, 10.0), shade(10.0, 10.0), shade(5.0, 0.0)];
         assert!(shades[0] < shades[1] && shades[1] < shades[2] && shades[2] < shades[3], "{shades:?}");
         assert!((shades[3] - 1.0).abs() < f32::EPSILON && (shades[4] - SHADES[0]).abs() < f32::EPSILON);

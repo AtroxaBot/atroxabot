@@ -10,6 +10,8 @@
 use std::io;
 use std::process::{Child, Command};
 
+pub use atroxabot_cli::no_window;
+
 /// Starts `command` so that it keeps running after the app ends, with the
 /// Windows creation `flags` it needs besides (ignored elsewhere, where a
 /// child outlives its parent anyway).

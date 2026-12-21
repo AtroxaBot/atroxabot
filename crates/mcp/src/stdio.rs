@@ -12,18 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atroxabot_cli::{lock, no_window};
 use serde_json::Value;
 
 use crate::{
     conn::{Stop, wait},
     error::Error,
-    lock,
     proto::{self, Line, MAX_LINE},
 };
 
-/// `CREATE_NO_WINDOW`: a console program started by a GUI app would otherwise flash a console window.
-#[cfg(windows)]
-const NO_WINDOW: u32 = 0x0800_0000;
 /// What `cmd.exe` gives a meaning to, plus line breaks. No argument holding one is passed through it.
 const SHELL_SPECIAL: [char; 10] = ['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'];
 /// How many bytes of stderr are kept.
@@ -157,8 +154,7 @@ fn start(command: &str, args: &[String], env: &[(String, String)]) -> Result<Chi
 fn prepare(mut command: Command, args: &[String], env: &[(String, String)]) -> Command {
     command.args(args).envs(env.iter().map(|(name, value)| (name, value)));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
+    no_window(&mut command);
     command
 }
 
@@ -170,8 +166,7 @@ fn kill(child: &mut Child) {
         let mut tree = Command::new("taskkill.exe");
         tree.args(["/T", "/F", "/PID", &child.id().to_string()]);
         tree.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        std::os::windows::process::CommandExt::creation_flags(&mut tree, NO_WINDOW);
-        let _ = tree.status();
+        let _ = no_window(&mut tree).status();
     }
     if child.kill().is_ok() {
         let _ = child.wait();

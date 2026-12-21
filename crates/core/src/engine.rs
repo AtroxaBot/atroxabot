@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::lock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -720,7 +721,7 @@ impl Control {
     /// after the tool calls in progress, as an [`AgentEvent::FollowUp`]; one
     /// it never reached is not reported, and the app sends it again.
     pub fn follow_up(&self, message: FollowUp) {
-        self.follow_ups.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(message);
+        lock(&self.follow_ups).push(message);
     }
 
     /// Stops the turn: the request is dropped and a running command killed.
@@ -753,7 +754,7 @@ impl Inbox {
 
     /// The follow-ups handed over so far, oldest first; they are the turn's from here on.
     fn take_follow_ups(&self) -> Vec<FollowUp> {
-        std::mem::take(&mut *self.follow_ups.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        std::mem::take(&mut *lock(&self.follow_ups))
     }
 
     /// Waits for the answer to approval `id`; `None` if the turn was stopped.
@@ -763,8 +764,8 @@ impl Inbox {
                 return None;
             }
             {
-                let verdicts = self.verdicts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut answered = self.answered.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let verdicts = lock(&self.verdicts);
+                let mut answered = lock(&self.answered);
                 let mut gone = false;
                 loop {
                     match verdicts.try_recv() {

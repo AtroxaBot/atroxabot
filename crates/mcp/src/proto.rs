@@ -2,6 +2,7 @@
 
 use std::io::{self, BufRead};
 
+use atroxabot_cli::base64;
 use serde_json::{Map, Value, json};
 
 use crate::{Tool, error::Error};
@@ -291,22 +292,6 @@ pub(crate) fn header_value(text: &str) -> String {
     if plain { text.to_owned() } else { format!("=?base64?{}?=", base64(text.as_bytes())) }
 }
 
-/// Standard base64 with padding.
-#[must_use]
-pub fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = chunk.iter().fold(0_u32, |group, byte| group << 8 | u32::from(*byte)) << (8 * (3 - chunk.len()));
-        for digit in 0..4 {
-            let six = (group >> (18 - 6 * digit)) & 63;
-            let letter = ALPHABET.get(six as usize).filter(|_| digit <= chunk.len());
-            out.push(letter.map_or('=', |letter| char::from(*letter)));
-        }
-    }
-    out
-}
-
 /// What [`read_line`] found.
 pub(crate) enum Line {
     /// A line is in the buffer.
@@ -552,7 +537,6 @@ mod tests {
         assert_eq!(header_value(" padded "), "=?base64?IHBhZGRlZCA=?=");
         assert_eq!(header_value("line1\nline2"), "=?base64?bGluZTEKbGluZTI=?=");
         assert_eq!(header_value("=?base64?literal?="), "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?=");
-        assert_eq!([b"".as_slice(), b"f", b"fo", b"foo"].map(base64), ["", "Zg==", "Zm8=", "Zm9v"]);
     }
 
     #[test]

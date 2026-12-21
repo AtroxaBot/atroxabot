@@ -19,9 +19,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use atroxabot_acp as sdk;
+use atroxabot_cli::lock;
 use serde_json::{Map, Value, json};
 
 use crate::agent::{Agent, Autonomy};
@@ -29,6 +30,7 @@ use crate::config::{Config, Connection, ConnectionKind, McpServer, write_private
 use crate::engine::{AgentEvent, Ask, FollowUp, Verdict};
 use crate::responses::Usage;
 use crate::session::{Session, ToolUse};
+use crate::words::capitalised;
 
 /// What is particular to one agent in what the engine says and keeps.
 #[derive(Debug, Clone, Copy, Default)]
@@ -86,7 +88,7 @@ pub(crate) fn known_info(file: &Path, id: &str) -> Option<sdk::Info> {
 pub(crate) fn keep_info(file: &Path, id: &str, info: Option<&sdk::Info>) {
     /// Held while the file is read and written again.
     static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _writing = lock(&WRITING);
     let read = || serde_json::from_slice::<Map<String, Value>>(&std::fs::read(file).ok()?).ok();
     let mut kept = read().unwrap_or_default();
     match info {
@@ -271,10 +273,6 @@ struct Shared {
     questions: HashMap<String, Vec<String>>,
     /// A message was sent and its turn has not ended.
     awaiting: bool,
-}
-
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A running session of an agent that speaks the Agent Client Protocol (Antigravity, Grok Build).
@@ -919,11 +917,8 @@ impl Mapper {
 
 /// `text` as a sentence of the app's: it begins with a capital and ends with a full stop.
 pub(crate) fn sentence(text: &str) -> String {
-    let text = text.trim();
-    let mut letters = text.chars();
-    let Some(first) = letters.next() else { return String::new() };
-    let mut said: String = first.to_uppercase().chain(letters).collect();
-    if !said.ends_with(['.', '!', '?']) {
+    let mut said = capitalised(text.trim());
+    if !said.is_empty() && !said.ends_with(['.', '!', '?']) {
         said.push('.');
     }
     said

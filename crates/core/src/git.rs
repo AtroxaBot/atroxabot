@@ -6,6 +6,8 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use crate::process::no_window;
+
 /// How much of a diff is kept; the rest is cut off with a note.
 const DIFF_LIMIT: usize = 200_000;
 /// Most files a folder's listing holds.
@@ -112,13 +114,7 @@ pub(crate) fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     command.args(args).current_dir(folder).stdin(Stdio::null());
     // Fail rather than wait for a password nobody can type.
     command.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // CREATE_NO_WINDOW: no console flashes up over the app.
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command.output().map_err(|e| format!("cannot run git: {e}"))?;
+    let output = no_window(&mut command).output().map_err(|e| format!("cannot run git: {e}"))?;
     if output.status.success() {
         return Ok(output.stdout);
     }
@@ -319,9 +315,7 @@ pub fn diff(folder: &Path, file: &GitFile) -> Result<String, String> {
         // exits with 1 when the two differ, which here they always do.
         let mut command = Command::new("git");
         command.args(["diff", "--no-index", "--", "/dev/null", &file.path]).current_dir(folder).stdin(Stdio::null());
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-        command.output().map_err(|e| format!("cannot run git: {e}"))?.stdout
+        no_window(&mut command).output().map_err(|e| format!("cannot run git: {e}"))?.stdout
     } else {
         tracked
     };
@@ -480,9 +474,7 @@ fn gh_view(folder: &Path, named: &str) -> Option<PullRequest> {
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    command
+    no_window(&mut command)
         .output()
         .ok()
         .filter(|output| output.status.success())

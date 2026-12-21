@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::json::{field, text};
 use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line};
 use serde_json::{Value, json};
 
 use crate::cli::{build_args, command};
 use crate::machine::{Command, Machine, Message, initialize_params, request_line};
-use crate::parse::{self, Incoming, Refusal, field, text};
+use crate::parse::{self, Incoming, Refusal};
 use crate::{Decision, Error, Event, Info, Input, Model, Options, find_cli};
 
 /// Longest line accepted from the binary; a longer one is dropped and reported.

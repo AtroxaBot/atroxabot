@@ -138,12 +138,6 @@ impl Default for Speech {
 }
 
 impl Speech {
-    /// Whether everything is as it comes, which the configuration does not write down.
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
     /// The folder the models are in.
     ///
     /// # Errors
@@ -190,7 +184,7 @@ mod tests {
         // Nobody chose anything: speaking is off, and the keys wait for a model.
         let fresh = Speech::default();
         assert_eq!((fresh.model.as_str(), fresh.shortcut.as_str(), fresh.again.as_str()), ("", "Ctrl+Space", ""));
-        assert!(fresh.is_default());
+        assert_eq!(fresh, Speech::default());
         // Settings written before there were any keep what they say, also when that is none.
         let none: Speech = serde_json::from_str(r#"{"model": "parakeet-unified-en", "shortcut": ""}"#).expect("reads");
         assert_eq!(none.shortcut, "");

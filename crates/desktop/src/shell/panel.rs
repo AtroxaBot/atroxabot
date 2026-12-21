@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, Job, PullRequest, PullState, Report};
 use atroxabot_core::skills::Loaded;
 use atroxabot_core::stats::{Calls, Tally};
-use atroxabot_core::{Connection, ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState};
+use atroxabot_core::{Connection, ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState, compact};
 use winit::window::CursorIcon;
 
 use super::change::Touched;
@@ -22,7 +22,7 @@ use super::plan;
 use super::stats::token_parts;
 use super::thread::{Thread, agent_mark};
 use super::widgets::{Scroll, field_label, modal};
-use super::{Modal, Shell, ago, compact, money, ran_on, until};
+use super::{Modal, Shell, ago, money, ran_on, until};
 use crate::app::Action;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};

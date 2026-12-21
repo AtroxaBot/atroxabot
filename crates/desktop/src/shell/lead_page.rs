@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use atroxabot_core::lead::{self, Work};
-use atroxabot_core::{Agent, Block, Connection, Entry, Session, ToolUse, tools};
+use atroxabot_core::{Agent, Block, Connection, Entry, Session, ToolUse, capitalised, counted, tools};
 use serde_json::Value;
 use winit::window::CursorIcon;
 
@@ -172,11 +172,6 @@ fn words_ink(t: &Palette, stand: Stand) -> Color {
         Stand::Working | Stand::Quiet => t.text_muted,
         Stand::Asks | Stand::Waits => t.text_faint,
     }
-}
-
-/// `n` of `what`: `1 session`, `3 sessions`.
-fn counted(n: usize, what: &str) -> String {
-    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
 impl Shell {
@@ -1008,8 +1003,7 @@ impl Thread {
         if failed > 0 {
             and_then(&mut said, &format!("{failed} failed"));
         }
-        let mut letters = said.chars();
-        letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+        capitalised(&said)
     }
 
     /// News of its sessions that the app gave the lead: a line for each, which opens the session.

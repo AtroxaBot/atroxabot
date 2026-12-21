@@ -13,16 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Configures `command` to open no console window (Windows only; a GUI app
-/// spawning console programs would otherwise flash one).
-pub fn no_window(command: &mut Command) -> &mut Command {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
+pub use atroxabot_core::process::no_window;
 
 /// The Windows creation flag that opens no console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

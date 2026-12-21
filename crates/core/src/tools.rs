@@ -26,13 +26,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use atroxabot_cli::lock;
 use serde_json::{Value, json};
 
 use crate::attach;
 use crate::config::Config;
 use crate::pattern::Pattern;
+use crate::process::no_window;
 use crate::responses::Picture;
 use crate::skills::{self, Skill};
+use crate::words::counted;
 
 /// Most lines one `read` returns.
 const READ_LINES: usize = 1_500;
@@ -471,7 +474,7 @@ fn read(path: &Path, offset: Option<usize>, limit: Option<usize>, workspace: &Wo
         let (bytes, media_type, scaled) = shown(path, kind)?;
         workspace.saw(path);
         if let Ok(mut ready) = workspace.shown.lock() {
-            let picture = Picture { media_type: media_type.to_owned(), data: atroxabot_mcp::base64(&bytes) };
+            let picture = Picture { media_type: media_type.to_owned(), data: atroxabot_cli::base64(&bytes) };
             *ready = Some((path.to_owned(), picture));
         }
         let kind = kind.trim_start_matches("image/").to_uppercase();
@@ -546,7 +549,7 @@ pub fn picture(input: &Value, workspace: &Workspace) -> Option<Picture> {
         return Some(picture);
     }
     let (bytes, media_type, _) = shown(&path, media_type).ok()?;
-    Some(Picture { media_type: media_type.to_owned(), data: atroxabot_mcp::base64(&bytes) })
+    Some(Picture { media_type: media_type.to_owned(), data: atroxabot_cli::base64(&bytes) })
 }
 
 /// `line`, or its first `max` characters and a note of how many more there
@@ -651,11 +654,10 @@ fn edit(path: &Path, changes: &[Change<'_>], workspace: &Workspace) -> Result<St
     }
     fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     workspace.saw(path);
-    let count = spans.len();
     let mut out = format!(
-        "Edited {} ({count} replacement{}), now at {}.",
+        "Edited {} ({}), now at {}.",
         path.display(),
-        if count == 1 { "" } else { "s" },
+        counted(spans.len(), "replacement"),
         lines_of(&text, spans)
     );
     if stale {
@@ -1105,12 +1107,7 @@ fn command(line: &str, dir: &Path) -> Command {
     let mut process = Command::new(program);
     process.args(flags).arg(line);
     process.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // CREATE_NO_WINDOW: no console flashes up over the app.
-        process.creation_flags(0x0800_0000);
-    }
+    no_window(&mut process);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -1124,12 +1121,7 @@ fn command(line: &str, dir: &Path) -> Command {
 fn kill_tree(child: &mut Child) {
     let quiet = |mut process: Command| {
         process.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            process.creation_flags(0x0800_0000);
-        }
-        let _ = process.status();
+        let _ = no_window(&mut process).status();
     };
     if cfg!(windows) {
         let mut taskkill = Command::new("taskkill");
@@ -1261,7 +1253,7 @@ impl Job {
 impl Jobs {
     /// Stops every command still running, with whatever each started.
     pub fn stop_all(&self) {
-        let mut list = self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut list = lock(&self.list);
         for job in list.iter_mut() {
             job.check();
             if job.ended.is_none() {
@@ -1273,7 +1265,7 @@ impl Jobs {
 
     /// How many commands are running now.
     pub fn running(&self) -> usize {
-        let mut list = self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut list = lock(&self.list);
         let mut running = 0;
         for job in list.iter_mut() {
             job.check();
@@ -1331,7 +1323,7 @@ fn start_job(line: &str, workspace: &Workspace, cancel: &AtomicBool) -> Result<S
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut list = workspace.jobs.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut list = lock(&workspace.jobs.list);
     let number = list.len() + 1;
     let mut job = Job { number, command: line.to_owned(), child, output, shown: 0, started, ended: None };
     job.check();
@@ -1366,7 +1358,7 @@ fn job(
     workspace: &Workspace,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let lock = || workspace.jobs.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = || lock(&workspace.jobs.list);
     let Some(id) = id else {
         let mut list = lock();
         if list.is_empty() {

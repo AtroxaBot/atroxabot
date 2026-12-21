@@ -17,6 +17,22 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Standard base64 with padding.
+#[must_use]
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk.iter().fold(0_u32, |group, byte| group << 8 | u32::from(*byte)) << (8 * (3 - chunk.len()));
+        for digit in 0..4 {
+            let six = (group >> (18 - 6 * digit)) & 63;
+            let letter = ALPHABET.get(six as usize).filter(|_| digit <= chunk.len());
+            out.push(letter.map_or('=', |letter| char::from(*letter)));
+        }
+    }
+    out
+}
+
 /// Writes one message as a line to `input` and flushes it.
 ///
 /// # Errors
@@ -139,6 +155,20 @@ mod tests {
     use std::io::{BufReader, Cursor};
 
     use super::*;
+
+    #[test]
+    fn base64_pads_what_is_short_of_three_bytes() {
+        for (bytes, encoded) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (&[0xff, 0xfe, 0xfd][..], "//79"),
+        ] {
+            assert_eq!(base64(bytes), encoded);
+        }
+    }
 
     #[test]
     fn a_message_is_written_as_one_line() {

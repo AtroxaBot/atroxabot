@@ -576,9 +576,10 @@ pub fn sweep(updated: bool) {
 /// (`packaging/windows/atroxabot.iss`) writes.
 #[cfg(windows)]
 mod installed {
-    use std::os::windows::process::CommandExt as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
+
+    use crate::process::no_window;
 
     /// The entry's key: the installer's `AppId` with Inno Setup's `_is1`.
     const KEY: &str =
@@ -586,8 +587,7 @@ mod installed {
 
     fn reg() -> Command {
         let mut command = Command::new("reg");
-        // CREATE_NO_WINDOW: no console flashes up over the app.
-        command.creation_flags(0x0800_0000).stdin(Stdio::null()).stderr(Stdio::null());
+        no_window(&mut command).stdin(Stdio::null()).stderr(Stdio::null());
         command
     }
 

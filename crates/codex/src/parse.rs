@@ -3,6 +3,7 @@
 //! Nothing here trusts the input: missing or mistyped fields fall back to empty values, unknown messages and
 //! items pass through or are dropped, and `serde_json` bounds the nesting depth.
 
+use atroxabot_cli::json::{field, flag, number, opt_text, take, text};
 use serde_json::Value;
 
 use crate::{
@@ -77,33 +78,6 @@ pub(crate) enum Asked {
     Elicitation,
     /// Something this client does not do (tokens, attestation): refused at once.
     Unsupported,
-}
-
-static NULL: Value = Value::Null;
-
-pub(crate) fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&NULL)
-}
-
-pub(crate) fn opt_text(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-pub(crate) fn text(value: &Value, key: &str) -> String {
-    opt_text(value, key).unwrap_or_default()
-}
-
-fn number(value: &Value, key: &str) -> u64 {
-    field(value, key).as_u64().unwrap_or(0)
-}
-
-fn flag(value: &Value, key: &str) -> bool {
-    field(value, key).as_bool().unwrap_or(false)
-}
-
-/// Moves `key` out of `value`, leaving `null`.
-fn take(value: &mut Value, key: &str) -> Value {
-    value.get_mut(key).map(Value::take).unwrap_or_default()
 }
 
 /// The strings of an array; anything else is skipped.

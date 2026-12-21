@@ -31,10 +31,11 @@
 //! read anew only when the user asks for that.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use atroxabot_antigravity as sdk;
+use atroxabot_cli::lock;
 use serde_json::{Map, Value};
 
 use crate::acp::{self, AUTO_MODE, AcpAgent, Opening, Product};
@@ -193,7 +194,7 @@ pub fn antigravity_info(connection: &Connection, fresh: bool) -> Result<sdk::Inf
         return Err(sdk::Error::NotFound);
     }
     let known = Config::dir().ok().map(|dir| dir.join(PRODUCT.known));
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = lock(&ONE_AT_A_TIME);
     if !fresh && let Some(info) = known.as_deref().and_then(|file| acp::known_info(file, &connection.id)) {
         return Ok(info);
     }

@@ -40,14 +40,16 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::lock;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, create_private_dir};
 use crate::git::{git, out};
 use crate::session::{Session, unix_now};
+use crate::words::counted;
 
 /// What the app's own branches start with.
 pub const BRANCH_PREFIX: &str = "atroxabot/";
@@ -146,11 +148,11 @@ static LEASES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static GATE: Mutex<()> = Mutex::new(());
 
 fn leases() -> MutexGuard<'static, Vec<String>> {
-    LEASES.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&LEASES)
 }
 
 fn gate() -> MutexGuard<'static, ()> {
-    GATE.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&GATE)
 }
 
 /// Whether something holds the worktree in `path`.
@@ -268,7 +270,7 @@ fn carry(from: &Path, to: &Path) -> Option<String> {
         }
     }
     (failed > 0).then(|| {
-        let what = if failed == 1 { "1 file".to_owned() } else { format!("{failed} files") };
+        let what = counted(failed, "file");
         format!("{what} that {INCLUDE} names could not be copied into the worktree.")
     })
 }
@@ -565,7 +567,7 @@ fn remove_held(worktree: &Worktree, discard: bool) -> Result<bool, String> {
     if !discard && is_worktree(path) {
         let changes = state(worktree).changes;
         if changes > 0 {
-            return Err(format!("It has {changes} uncommitted change{}.", if changes == 1 { "" } else { "s" }));
+            return Err(format!("It has {}.", counted(changes, "uncommitted change")));
         }
     }
     let empty = || fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());

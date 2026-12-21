@@ -52,6 +52,7 @@ mod sse;
 pub mod stats;
 pub mod tools;
 pub mod update;
+mod words;
 pub mod worktree;
 
 pub use acp::{AcpAgent, acp_info, acp_login};
@@ -83,4 +84,5 @@ pub use session::{
     Block, Choice, ContextPart, Entry, Fork, Kept, Lead, Led, Reply, SearchHit, Sender, Session, SessionStore,
     SessionSummary, Spending, Spent, Todo, TodoState, ToolUse, new_id, unix_now,
 };
+pub use words::{capitalised, compact, counted};
 pub use worktree::Worktree;

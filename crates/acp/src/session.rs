@@ -10,11 +10,14 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line};
+use atroxabot_cli::json::{field, text};
+use atroxabot_cli::{
+    Line, base64, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line,
+};
 use serde_json::{Value, json};
 
 use crate::machine::{Command, Machine, Message, Output, Part, initialize_params, not_signed_in, request_line};
-use crate::parse::{self, AUTH_REQUIRED, Incoming, Refusal, Settings, field, opt_text};
+use crate::parse::{self, AUTH_REQUIRED, Incoming, Refusal, Settings, opt_text};
 use crate::process::{reclaim, run_dir, temp_env};
 use crate::{Decision, Dialect, Effort, Error, Event, Info, Input, Options, SlashCommand};
 
@@ -439,22 +442,6 @@ fn picture(path: &Path) -> Option<(&'static str, String)> {
     (bytes.len() as u64 <= MAX_PICTURE).then(|| (mime, base64(&bytes)))
 }
 
-/// `bytes` in base64, padded.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = [chunk[0], chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let bits = (u32::from(group[0]) << 16) | (u32::from(group[1]) << 8) | u32::from(group[2]);
-        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            let letter = ALPHABET[(bits >> shift) as usize & 63];
-            // A group short of three bytes is filled up with padding.
-            encoded.push(if index <= chunk.len() { char::from(letter) } else { '=' });
-        }
-    }
-    encoded
-}
-
 /// What an agent offers for an account: its models, how hard each can think and the commands it takes, and the
 /// id of the session it opened to say so. Starts the binary, opens a session in [`Options::cwd`] without sending
 /// it a message, so nothing of the account's quota is used, and ends it. The binary may keep that empty session
@@ -484,7 +471,7 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
                     Incoming::SignInLink => Heard::SignInLink,
                     Incoming::Notification { method, params } if method == "session/update" => {
                         let update = field(&params, "update");
-                        if parse::text(update, "sessionUpdate") != "available_commands_update" {
+                        if text(update, "sessionUpdate") != "available_commands_update" {
                             continue;
                         }
                         Heard::Commands(parse::commands(update))
@@ -652,22 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn base64_pads_what_is_short_of_three_bytes() {
-        for (bytes, encoded) in [
-            (&b""[..], ""),
-            (b"f", "Zg=="),
-            (b"fo", "Zm8="),
-            (b"foo", "Zm9v"),
-            (b"foob", "Zm9vYg=="),
-            (b"fooba", "Zm9vYmE="),
-            (b"foobar", "Zm9vYmFy"),
-            (&[0xff, 0xfe, 0xfd][..], "//79"),
-        ] {
-            assert_eq!(base64(bytes), encoded);
-        }
-    }
-
-    #[test]
     fn only_pictures_the_binary_reads_are_sent_along() {
         let dir = std::env::temp_dir().join(format!("atroxabot-acp-picture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -760,7 +731,7 @@ mod tests {
                 machine.receive(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
                 let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#;
                 let out = machine.receive(refused);
-                assert_eq!(parse::text(&out.lines[0], "method"), "authenticate");
+                assert_eq!(text(&out.lines[0], "method"), "authenticate");
             }
             *lock(&shared.machine) = machine;
             shared.read_stderr(link.as_bytes());

@@ -11,6 +11,7 @@ repository.workspace = true
 atroxabot-acp.workspace = true
 atroxabot-antigravity.workspace = true
 atroxabot-claude-agent.workspace = true
+atroxabot-cli.workspace = true
 atroxabot-codex.workspace = true
 atroxabot-grok.workspace = true
 atroxabot-mcp.workspace = true
