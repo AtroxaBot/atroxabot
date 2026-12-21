@@ -141,7 +141,7 @@ cargo fmt --all --check
 - **Speaking instead of typing is off until asked** (`core/src/speech/`, whose module comments are the rule
   book; `docs/VOICE.md` says how it is put together). Before the user chose a speech model nothing of it is
   downloaded, loaded or listening: no thread, no process, no hook; from then on other programs' keys are
-  watched for the keys the Voice page shows (Ctrl+Space until the user chooses others), and not at all once
+  watched for the keys the Dictation page shows (Ctrl+Space until the user chooses others), and not at all once
   they chose none, and the model is loaded by itself once only: as a program starts that never had it
   ready (`Shell::get_ready`), so that the graphics driver's work is not under the first words. A model is taken only with the catalog's size and SHA-256 (`speech/store.rs`), and
   is a row of `SPEECH_MODELS`: which stand in front for a language comes from its numbers. The engine runs
@@ -187,7 +187,8 @@ cargo fmt --all --check
 Modern, quiet and uncluttered. The colour on screen is an agent's own (`theme::agent_color`): on its face
 (`orb.rs`), faintly washed down the top of its canvas and behind the message box while it works, and as the accent
 (`Palette::in_color`, blended in `Shell::wear_colour`) of what is there to press, what needs the user, the open
-session and the user's bubbles, unless the user chose the theme's own (`Config::plain_accent`). Everything else is the
+session and the user's bubbles, unless the user chose the theme's own (`Config::plain_accent`). What opens over the
+app (a modal, and a list it opens) is the app's and not the agent's: it always wears the theme's own accent. Everything else is the
 theme's greys, and **no outline ever wears a colour**. `an_accent_in_any_agents_colour_reads_on_every_theme`
 holds every colour an agent may have to its contrast: change a palette only with it green.
 The exceptions are what a diff adds and removes (`Palette::positive`, `Palette::danger`), the parts
@@ -214,12 +215,20 @@ which platform a provider is. Never use one as the app's own branding.
   the session; the sidebar holds the app's as icons: search and a new agent over the agents, settings
   and statistics at its foot. Under the message box: the paperclip at the left, the model at the right.
 - The tools the accounts run (Claude Code, Codex, Antigravity, Grok Build) are known without an account (`shell/tools.rs`):
-  one row each says whether it is installed, in the settings' General page with its version and *Update*, and
-  over its accounts in Providers while it is missing, with *Install*. Nothing is added to a tool that is not
-  installed; adding an account is a choice between the one in the user's terminal and one kept apart. Say
+  in the settings' Providers page (`shell/providers.rs`) each is one sheet with all there is to it: its version and
+  *Update* (or *Install* while it is missing), then its accounts, then what adds one. One not installed and without
+  an account stands at the page's foot. Nothing is added to a tool that is not
+  installed; adding an account is a choice between the one in the user's terminal and one kept apart. What else can
+  be done with a provider is behind the dots of its row (`Menu::Provided`). Say
   what a provider is with rows and buttons: one short note under the accounts is all the page explains.
+- The settings are laid out as the app is: the pages on the window's ground, the open one on a canvas. **What
+  belongs to one thing is on one page**: the app (General, Appearance, Notifications), its agents (Providers,
+  Sessions, Skills, Integrations), speaking (Dictation, Calls); what few users need stands at a page's foot or on a
+  page that opens from it, never beside what everyone needs. Every page is made of `group.rs`'s rows on sheets and of nothing else: a new
+  setting is a row (a name of a few words and at most one short line that says what the name does not), without an
+  icon, a card or an explanation of its own. Adding to a list is its last row, and its form takes that row's place.
 - Whether a session works in a worktree of its own is a switch in the folder menu of the top bar, the
-  session's until its worktree is made; what is on disk is listed in the settings (`shell/worktrees.rs`).
+  session's until its worktree is made; what is on disk is listed in the settings' Sessions page (`shell/worktrees.rs`).
 - A ```` ```mermaid ```` block is drawn as a diagram once its closing fence was read (`Doc`'s `Deco::Diagram`,
   `diagram.rs`); it opens large as a modal (`shell/chart.rs`). A kind is a module of `crates/diagram` that reads
   leniently (`Source::problem` for a line it leaves out, never a panic, caps on everything it reads) and paints

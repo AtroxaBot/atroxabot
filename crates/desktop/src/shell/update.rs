@@ -1,4 +1,4 @@
-//! Updating the app (Settings, General, "On this computer"): the version
+//! Updating the app (at the top of the settings' General page): the version
 //! that runs, and a button that looks for a newer one.
 //!
 //! Every step is the user's click: looking, downloading, restarting. The
@@ -6,14 +6,17 @@
 //! downloaded waits until the user restarts into it. What a release must
 //! be to be taken is `atroxabot_core::update`'s.
 
+#![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
+
 use atroxabot_core::update::{DOWNLOADS, Job, Release, Report, Staged};
 
 use super::Shell;
-use super::settings::Settings;
-use super::widgets::row;
+use super::group::{Group, PAD, at_right, button_width, note};
 use crate::app::Action;
-use crate::paint::{Painter, Rect};
-use crate::ui::{ButtonStyle, Ui, button, icon};
+use crate::logo::Logo;
+use crate::paint::{Painter, Rect, fade};
+use crate::theme;
+use crate::ui::{ButtonStyle, Ui, button};
 
 /// How far updating has come since the app started.
 #[derive(Debug, Default)]
@@ -62,11 +65,14 @@ impl Updater {
 
     /// The line under the app's name.
     fn detail(&self) -> String {
+        const MINE: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
         match self {
-            Self::Idle => "Looks for a newer version when you ask, never by itself.".into(),
-            Self::Checking => "Looking for a newer version…".into(),
-            Self::Newest => "This is the newest version.".into(),
-            Self::Available(release) => format!("Version {} is out.", release.version),
+            Self::Idle => MINE.into(),
+            Self::Checking => format!("{MINE}. Looking for a newer one…"),
+            Self::Newest => format!("{MINE} is the newest."),
+            Self::Available(release) => {
+                format!("Version {} is out. You have {}.", release.version, env!("CARGO_PKG_VERSION"))
+            }
             Self::Downloading { release, done, size } => {
                 format!("Downloading version {}: {}%", release.version, done * 100 / (*size).max(1))
             }
@@ -89,8 +95,8 @@ impl Shell {
     }
 }
 
-/// The app's own row in the settings: its version, and the button that
-/// updates it. Returns where what follows starts.
+/// The app's own sheet in the settings: its mark, its version, and the button that updates it. Returns where
+/// it ends.
 pub(super) fn draw(
     p: &mut Painter,
     ui: &mut Ui,
@@ -98,64 +104,69 @@ pub(super) fn draw(
     shell: &mut Shell,
     actions: &mut Vec<Action>,
 ) -> f32 {
-    let rect = Rect::new(x, y, w, 58.0);
-    let title = concat!("AtroxaBot ", env!("CARGO_PKG_VERSION"));
-    let at = |width: f32| Rect::new(rect.right() - 12.0 - width, rect.y + 13.0, width, 32.0);
-    let room = match shell.updater {
-        Updater::Failed(_) => 250.0,
-        Updater::Restarting => 0.0,
-        _ => 180.0,
+    let t = p.theme;
+    let mut group = Group::open(p, "app", (x, y, w));
+    let row = group.space(p, 80.0, PAD);
+    let mid = row.y + row.h * 0.5;
+    // The app's mark, as on its icon.
+    let tile = Rect::new(row.x + PAD, mid - 22.0, 44.0, 44.0);
+    p.rect(tile, t.text, 11.0);
+    p.logo(Logo::App, (tile.x + 22.0, tile.y + 22.0), 26.0, t.bg);
+    p.label("AtroxaBot", theme::HEADING, tile.right() + 14.0, mid - 20.0, t.text);
+    p.label(&shell.updater.detail(), theme::ROW_NOTE, tile.right() + 14.0, mid + 2.0, t.text_muted);
+    let act = |p: &mut Painter, ui: &mut Ui, label: &str, style: ButtonStyle, enabled: bool| {
+        let at = at_right(row, button_width(p, label), 0.0);
+        button(p, ui, at, label, style, enabled)
     };
-    row(p, rect, (icon::REFRESH, None), title, &shell.updater.detail(), room);
     let mut next = None;
     match &shell.updater {
         Updater::Idle | Updater::Newest | Updater::Checking => {
             let idle = !matches!(shell.updater, Updater::Checking);
-            if button(p, ui, at(160.0), "Check for updates", ButtonStyle::Secondary, idle) {
+            if act(p, ui, "Check for updates", ButtonStyle::Soft, idle) {
                 actions.push(Action::Update(Job::Check));
                 next = Some(Updater::Checking);
             }
         }
         Updater::Available(release) => {
-            if button(p, ui, at(100.0), "Update", ButtonStyle::Primary, true) {
+            if act(p, ui, "Update", ButtonStyle::Primary, true) {
                 actions.push(Action::Update(Job::Download(release.clone())));
                 next = Some(Updater::Downloading { release: release.clone(), done: 0, size: 1 });
             }
         }
         Updater::Downloading { done, size, .. } => {
-            let track = Rect::new(rect.right() - 172.0, rect.y + 26.0, 160.0, 6.0);
-            let (trough, filled) = (p.theme.hover, p.theme.text_muted);
-            p.rect(track, trough, 3.0);
+            let track = Rect::new(row.right() - PAD - 160.0, mid - 3.0, 160.0, 6.0);
+            p.rect(track, fade(t.text, 0.1), 3.0);
             let part = (*done as f32 / (*size).max(1) as f32).clamp(0.0, 1.0);
-            p.rect(Rect::new(track.x, track.y, (track.w * part).max(6.0), track.h), filled, 3.0);
+            p.rect(Rect::new(track.x, track.y, (track.w * part).max(6.0), track.h), t.accent, 3.0);
         }
         Updater::Ready(staged) => {
-            if button(p, ui, at(160.0), "Restart to update", ButtonStyle::Primary, true) {
+            if act(p, ui, "Restart to update", ButtonStyle::Primary, true) {
                 actions.push(Action::InstallUpdate(staged.clone()));
                 next = Some(Updater::Restarting);
             }
         }
         Updater::Restarting => {}
         Updater::Failed(_) => {
-            if button(p, ui, at(100.0), "Try again", ButtonStyle::Secondary, true) {
+            if act(p, ui, "Try again", ButtonStyle::Soft, true) {
                 actions.push(Action::Update(Job::Check));
                 next = Some(Updater::Checking);
             }
-            let page = Rect::new(rect.right() - 12.0 - 100.0 - 8.0 - 124.0, rect.y + 13.0, 124.0, 32.0);
-            if button(p, ui, page, "Download page", ButtonStyle::Ghost, true) {
+            let label = "Download page";
+            let page = at_right(row, button_width(p, label), button_width(p, "Try again") + 6.0);
+            if button(p, ui, page, label, ButtonStyle::Ghost, true) {
                 actions.push(Action::OpenLink(DOWNLOADS.into()));
             }
         }
     }
-    let mut y = rect.bottom();
-    // Under the row, in full: why it failed, or what a restart costs.
+    let mut y = group.close(p, ui);
+    // Under it, in full: why it failed, or what a restart costs.
     let under = match &shell.updater {
         Updater::Failed(why) => Some(why.as_str()),
         Updater::Ready(_) if shell.is_busy() => Some("An agent is working: restarting stops it."),
         _ => None,
     };
     if let Some(text) = under {
-        y = Settings::note(p, (x + 2.0, y + 8.0, w - 4.0), text);
+        y = note(p, (x, y + 10.0, w), text);
     }
     if let Some(next) = next {
         shell.updater = next;
@@ -172,7 +183,7 @@ mod tests {
         let mut updater = Updater::Checking;
         updater.report(Report::Checked(Ok(None)));
         assert!(matches!(updater, Updater::Newest));
-        assert_eq!(updater.detail(), "This is the newest version.");
+        assert!(updater.detail().ends_with("is the newest."));
         // Progress with no download running changes nothing.
         updater.report(Report::Progress { done: 1, size: 2 });
         assert!(matches!(updater, Updater::Newest));

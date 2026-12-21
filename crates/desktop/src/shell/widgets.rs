@@ -6,7 +6,6 @@ use winit::window::CursorIcon;
 
 use crate::editor::Editor;
 use crate::heard;
-use crate::logo::Logo;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
 use crate::theme;
@@ -396,74 +395,6 @@ pub(super) fn toggle(p: &mut Painter, ui: &mut Ui, (x, y): (f32, f32), on: bool,
     let knob = Rect::new(x + 3.0 + 16.0 * slide, y + 3.0, 16.0, 16.0);
     p.rect(knob, mix(t.text_muted, t.on_accent, slide), 8.0);
     if ui.hovered(rect) {
-        ui.cursor = CursorIcon::Pointer;
-    }
-    ui.clicked(rect)
-}
-
-/// A square of colour with an icon in it: what a row is about, at a glance.
-pub(super) fn badge(p: &mut Painter, rect: Rect, glyph: char, tint: Option<Color>) {
-    let t = p.theme;
-    let fill = tint.map_or(t.surface, |tint| fade(tint, 0.16));
-    p.bordered(rect, fill, rect.w * 0.28, 1.0, tint.map_or(t.border, |tint| fade(tint, 0.35)));
-    icon::draw(p, glyph, (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5), rect.w * 0.46, tint.unwrap_or(t.text));
-}
-
-/// A [`badge`] wearing a platform's mark instead of an icon, over whatever stood in `rect`.
-pub(super) fn logo_badge(p: &mut Painter, rect: Rect, logo: Logo, tint: Option<Color>) {
-    let t = p.theme;
-    let fill = tint.map_or(t.surface, |tint| mix(t.surface, tint, 0.16));
-    p.bordered(rect, fill, rect.w * 0.28, 1.0, tint.map_or(t.border, |tint| mix(t.border, tint, 0.35)));
-    let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    p.logo(logo, center, (rect.w * 0.56).round(), tint.unwrap_or(t.text));
-}
-
-/// A row of a settings list: a card `rect` with a badge, a title and a
-/// line under it. What goes at its right is the caller's.
-pub(super) fn row(
-    p: &mut Painter,
-    rect: Rect,
-    (glyph, tint): (char, Option<Color>),
-    title: &str,
-    detail: &str,
-    room: f32,
-) {
-    let t = p.theme;
-    p.bordered(rect, t.surface, theme::RADIUS, 1.0, t.border);
-    badge(p, Rect::new(rect.x + 12.0, rect.y + (rect.h - 34.0) * 0.5, 34.0, 34.0), glyph, tint);
-    let width = rect.w - 60.0 - room;
-    let mut title = p.layout(title, theme::LABEL, None);
-    title.truncate(p.fonts, width);
-    let mut detail = p.layout(detail, theme::TINY, None);
-    detail.truncate(p.fonts, width);
-    if detail.width() > 0.0 {
-        p.text(&title, rect.x + 58.0, rect.y + rect.h * 0.5 - 17.0, t.text);
-        p.text(&detail, rect.x + 58.0, rect.y + rect.h * 0.5 + 3.0, t.text_faint);
-    } else {
-        p.text(&title, rect.x + 58.0, rect.y + (rect.h - title.height()) * 0.5, t.text);
-    }
-}
-
-/// A tile to pick a provider with: a badge (an icon, in a colour when it
-/// has one) over its name. Returns whether it was clicked.
-pub(super) fn tile(
-    p: &mut Painter,
-    ui: &mut Ui,
-    rect: Rect,
-    (glyph, tint): (char, Option<Color>),
-    title: &str,
-    detail: &str,
-) -> bool {
-    let t = p.theme;
-    let hovered = ui.hovered(rect);
-    let hover = ui.anim(id(("tile", title, rect.x.to_bits())), f32::from(u8::from(hovered)));
-    p.bordered(rect, mix(t.surface, t.hover, hover), theme::RADIUS, 1.0, mix(t.border, t.border_focus, hover));
-    badge(p, Rect::new(rect.x + 14.0, rect.y + 14.0, 30.0, 30.0), glyph, tint);
-    p.label(title, theme::LABEL, rect.x + 14.0, rect.y + 54.0, t.text);
-    let mut detail = p.layout(detail, theme::TINY, None);
-    detail.truncate(p.fonts, rect.w - 28.0);
-    p.text(&detail, rect.x + 14.0, rect.y + 73.0, t.text_faint);
-    if hovered {
         ui.cursor = CursorIcon::Pointer;
     }
     ui.clicked(rect)

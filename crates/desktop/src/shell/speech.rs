@@ -353,7 +353,7 @@ impl Shell {
 
     /// Opens the settings where a model is chosen.
     pub(super) fn choose_speech_model(&mut self) {
-        let mut settings = Settings::new(Tab::Voice);
+        let mut settings = Settings::new(Tab::Dictation);
         settings.choose_model();
         self.modal = Some(Modal::Settings(Box::new(settings)));
     }
@@ -1534,7 +1534,7 @@ pub(super) mod tests {
         assert_eq!(key(&mut shell, Pressed::Down, (t, 6_000), false), ["start"]);
         assert!(shell.dictating_elsewhere() && !shell.speaking_here() && shell.pill().is_some());
         key(&mut shell, Pressed::Escape, (t, 6_500), false);
-        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Voice))));
+        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Dictation))));
         assert_eq!(key(&mut shell, Pressed::Down, (t, 7_000), true), ["start"]);
         assert!(shell.dictating_elsewhere(), "the settings are open: there is no message box to speak to");
     }

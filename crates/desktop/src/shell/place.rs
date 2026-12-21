@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(shell.box_at(&Place::Spotlight).expect("open").text(), "Parser");
 
         // A field of the settings, and with none on the page there is nowhere to type: it is copied.
-        let mut page = Settings::new(Tab::Voice);
+        let mut page = Settings::new(Tab::Dictation);
         page.add(Adding::Word);
         shell.modal = Some(Modal::Settings(Box::new(page)));
         speak(&mut shell, (t, 15_000), "Wispr Flow.");

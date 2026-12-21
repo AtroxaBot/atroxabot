@@ -1,16 +1,13 @@
 //! The command-line agents the accounts run: Claude Code, Codex, Antigravity
-//! and Grok Build. Whether each is installed here and in which version, and its
-//! row in the settings, which installs or updates it. Both are its maker's
+//! and Grok Build. Whether each is installed here and in which version. Its row in the
+//! settings (`providers.rs`) installs or updates it: both are its maker's
 //! own doing, in a terminal the user sees: the app only starts them, and
 //! only because the user clicked.
 
 use atroxabot_core::{Connection, ConnectionKind};
 
-use super::widgets::row;
 use super::{Account, AcpAccount, Cli, CodexAccount, Shell};
 use crate::app::Action;
-use crate::paint::{Painter, Rect};
-use crate::ui::{ButtonStyle, Ui, button, icon};
 
 impl Cli {
     /// Every tool, in the order the settings list them.
@@ -32,7 +29,7 @@ impl Cli {
     }
 
     /// Who makes it: theirs is the installer that puts it here.
-    fn maker(self) -> &'static str {
+    pub(super) fn maker(self) -> &'static str {
         match self {
             Self::Claude => "Anthropic",
             Self::Codex => "OpenAI",
@@ -73,7 +70,7 @@ impl Cli {
 
     /// Whether it also updates itself as it runs, as its maker says of it:
     /// its row then says what *Update* is for.
-    fn updates_itself(self) -> bool {
+    pub(super) fn updates_itself(self) -> bool {
         matches!(self, Self::Claude | Self::Antigravity)
     }
 }
@@ -214,59 +211,6 @@ impl Shell {
     /// which says its new version.
     pub fn updating(&mut self, cli: Cli) {
         self.updated.insert(cli);
-    }
-
-    /// The row of `cli` in the settings: whether it is installed and in
-    /// which version, with the button that opens its maker's installer or
-    /// has it update itself (`loud` makes installing the row's call to
-    /// action). Returns where what follows starts.
-    pub(super) fn tool_row(
-        &self,
-        p: &mut Painter,
-        ui: &mut Ui,
-        (x, y, w): (f32, f32, f32),
-        (cli, loud): (Cli, bool),
-        actions: &mut Vec<Action>,
-    ) -> f32 {
-        let rect = Rect::new(x, y, w, 58.0);
-        let (name, family) = (cli.name(), cli.family());
-        let installing = self.is_installing(cli);
-        let tool = self.tool(cli);
-        // Under its accounts' own heading, whose it is needs no saying.
-        let whose = if loud { String::new() } else { format!("For {family} accounts. ") };
-        let (title, detail) = match &tool {
-            Tool::Installed(version) => {
-                let title = if version.is_empty() { name.to_owned() } else { format!("{name} {version}") };
-                let updates = if cli.updates_itself() { "Updates itself; Update does it now." } else { "" };
-                (title, format!("{whose}{updates}").trim_end().to_owned())
-            }
-            Tool::Missing if installing => (
-                format!("Installing {name}"),
-                "Finish in the installer's window. This updates when you come back.".to_owned(),
-            ),
-            Tool::Missing => (
-                format!("{name} is not installed"),
-                format!("{whose}Install opens {}'s own installer in a terminal.", cli.maker()),
-            ),
-            Tool::Unknown => (format!("Looking for {name}…"), String::new()),
-        };
-        let offer = match tool {
-            Tool::Installed(_) => Some(("Update", ButtonStyle::Secondary, Action::UpdateTool(cli))),
-            Tool::Missing => {
-                let style = if loud && !installing { ButtonStyle::Primary } else { ButtonStyle::Secondary };
-                Some(("Install", style, Action::Install(cli)))
-            }
-            Tool::Unknown => None,
-        };
-        row(p, rect, (icon::TERMINAL, None), &title, &detail, if offer.is_some() { 108.0 } else { 0.0 });
-        self.picture_of(p, &family.to_lowercase(), Rect::new(rect.x + 12.0, rect.y + 12.0, 34.0, 34.0));
-        if let Some((label, style, action)) = offer {
-            let at = Rect::new(rect.right() - 96.0, rect.y + 13.0, 84.0, 32.0);
-            if button(p, ui, at, label, style, true) {
-                actions.push(action);
-            }
-        }
-        rect.bottom() + 8.0
     }
 }
 

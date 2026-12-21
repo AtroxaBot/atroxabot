@@ -193,7 +193,7 @@ of them.
   *Start* does it, *Always in this chat* lets it start them from then on without asking (as an agent whose
   autonomy is *Full* does), and a no takes what you wrote in the message box along as the reason. A folder you
   never worked in is asked about all the same. In a repository each gets a worktree of its own, unless
-  the lead says it changes nothing. At most three are at work at once (*Settings, General, Lead*: one to eight); the others start as one is done, or with *Start now*.
+  the lead says it changes nothing. At most three are at work at once (*Settings, Sessions*: one to eight); the others start as one is done, or with *Start now*.
 - **Your sessions stay yours.** It reads one you started, but writes to it only after you said yes on a card
   in its chat, or handed it over yourself with the lead's button in that session's top bar. Several it asks for are
   one card.
@@ -243,7 +243,7 @@ so several sessions can change one repository without touching each other or you
   written over; and at most 2,000 files and 256 MB are copied (a notice says when more was named). The
   app runs no setup command by itself: the agent installs what a build needs, asked as for any command.
 
-Worktrees clean up after themselves (Settings, Worktrees):
+Worktrees clean up after themselves (Settings, Sessions):
 
 | When | What happens |
 |---|---|
@@ -255,7 +255,7 @@ Worktrees clean up after themselves (Settings, Worktrees):
 | A folder is left **without a session** (after a crash, say) | Removed when clean; listed with its size and a remove button when not. The app's branches that nothing uses are deleted once merged, and git's records of folders that are gone are pruned. |
 
 This runs when the app starts, when you come back to its window (at most once a minute), and from
-*Clean up now*. Nothing touches a worktree while a turn or an agent's process works in it. The settings
+*Clean up now*. Nothing touches a worktree while a turn or an agent's process works in it. The same
 page lists every worktree on disk, with what it holds and how much room it takes.
 
 ## While the agent works
@@ -368,7 +368,7 @@ page lists every worktree on disk, with what it holds and how much room it takes
   every window of the plan is under nine tenths, and withdraws the question when you write first. There
   too it is one small request, read mostly from the conversation's cache, put to a copy of the
   conversation that Codex throws away: nothing is added to the thread and no tool runs. What it used is
-  counted in the statistics. Turn it off in Settings, General, *Suggest what to say next* (a session's
+  counted in the statistics. Turn it off in Settings, Sessions, *Suggest what to say next* (a session's
   Claude Code then restarts without it at its next message; Codex is simply no longer asked). Not offered
   for API providers, where every guess would be a request the app pays for, nor for Antigravity and Grok
   Build, which are never sent anything a person did not send.
@@ -393,7 +393,9 @@ Each session has its own provider, model and effort.
   - **OpenAI-compatible**: OpenAI, DeepSeek, OpenRouter, Ollama, or any other Chat Completions
     gateway.
 
-  Click a provider's name in the settings to rename it, the first Claude account included.
+  The settings show each tool with its version, its *Update* and its accounts in one place. The dots at the
+  end of a provider's row rename it (the first Claude account included), check an account again and take it
+  off the list.
 - **Swapping provider.** The chip in the top bar swaps the open session's provider; the agent's editor
   sets where its next sessions start (a new session starts on the provider picked last). Each session
   keeps the provider it was left on, so swapping in one leaves the agent's other sessions where they are,
@@ -408,8 +410,8 @@ Each session has its own provider, model and effort.
   Claude account's list comes from Claude Code: every model it lists for the account, the current ones
   first and the earlier versions of a family under *More models*, which opens them to its right (asked when the app starts, and told anew by
   each session as it starts, since Claude Code's list changes while the app runs), a Codex account's from Codex (each with its efforts and the effort Codex gives
-  it by default), an Antigravity account's from Antigravity (as it was last asked: the refresh icon in
-  Settings, Providers asks again), a Grok account's from what `grok models` lists (each model's levels as
+  it by default), an Antigravity account's from Antigravity (as it was last asked: *Check again*
+  behind its dots in Settings, Providers asks again), a Grok account's from what `grok models` lists (each model's levels as
   its sessions said them), an API provider's from its `/models`. The provider's default is used until you pick
   another, and any model id can be typed. A Claude account is always told the model the menu shows, by name:
   its default as another alias Claude Code lists for it (`opus`), or in full. Left to itself, Claude Code
@@ -593,7 +595,7 @@ server-side compaction on its own API, by a request of the app's elsewhere.
 - **Skills** (Settings, Skills). Folders of instructions (a `SKILL.md` and the files it needs) that every
   agent has, on every Claude account and every API provider. An agent sees each skill's name and
   description and reads the rest only when a task calls for it.
-  - Skills come from repositories. Anthropic's `anthropics/skills` is listed from the start; *Add
+  - Skills come from repositories. Anthropic's `anthropics/skills` is listed from the start; *Add a
     repository* takes `owner/repo` (with `#ref` or `@ref`), a GitHub page (`…/tree/<branch>/<folder>`
     too), any Git address, or a folder on this computer, the way Claude Code's `plugin marketplace add`
     takes them.
@@ -716,7 +718,7 @@ server-side compaction on its own API, by a request of the app's elsewhere.
 ## Speaking instead of typing
 
 Off until you ask for it. Nothing of it is downloaded, loaded or listening before you choose a speech model
-in Settings, Voice; from then on a microphone stands under the message box, and the keys you choose dictate
+in Settings, Dictation; from then on a microphone stands under the message box, and the keys you choose dictate
 into any program.
 
 - **It hears on this computer.** A speech model runs on your graphics card (Vulkan on Windows and Linux,
@@ -724,7 +726,7 @@ into any program.
   computer, and the microphone is open only while you speak. The model is loaded when you first speak
   (the very first time on a graphics card that takes up to half a minute, after that a second or two) and
   put away after ten minutes without use, or as long as you say.
-- **Models.** *Choose* on the Voice page lists those that hear the language you speak: the three that suit
+- **Models.** *Speech model* on the Dictation page opens a page of its own, which lists those that hear the language you speak: the three that suit
   it best side by side, each with how long you wait once you stop, how many words of a hundred it gets
   wrong, its languages and when it gets your own words (told them while it listens, or put right
   afterwards); then the others. The wait is your computer's once a model has listened on it: measured for
@@ -749,7 +751,7 @@ into any program.
   variables of an MCP server and secret answers take no speech, and say so. With nothing to type in on
   screen, the words are copied.
 - **In any program.** Once you chose a model, Ctrl+Space dictates wherever you are; choose other keys on
-  the Voice page (any chord; on Windows modifier keys alone too), or none. Hold them while
+  the Dictation page (any chord; on Windows modifier keys alone too), or none. Hold them while
   you speak and let go: the words are typed where your cursor is. A short press keeps listening until you
   press again (a switch). Esc forgets it at any moment until the words are there: while you speak, while
   they are written and while the model is still being loaded. A small bar at the top of the screen (or the
@@ -766,10 +768,11 @@ into any program.
   German. For this the app asks the program in front for the few characters before your cursor (Windows
   and macOS; never a password field, never a terminal, and they are not kept); the message box fits them
   the same way. Where a program does not say, the words go in as they were heard, and *Add a space after
-  it* on the Voice page puts a space after them. A soft click says when it starts listening (two taps), and one
+  it* on the Dictation page puts a space after them. A soft click says when it starts listening (two taps), and one
   when it stops. While the microphone listens, the music and videos of other programs are lowered, and come
-  back when you are done (Windows). *Other sound* on the Voice page says what becomes of them: it stays as it
-  is, is lowered, or is paused where it can be (a browser's video, a music player) and plays again after.
+  back when you are done (Windows). *Music and videos* on the Dictation page says what becomes of them: they
+  stay as they are, are lowered, or are paused where they can be (a browser's video, a music player) and play
+  again after.
   Should another program write while you dictate (one that listens to the same keys writes what you said
   as well), the app says so once, on Windows: give one of the two other keys.
 - **Ready before you speak.** A graphics driver prepares a model once for every program, which takes it
@@ -787,7 +790,7 @@ into any program.
   offered for API providers and Claude accounts only, and is never in the way: after six seconds, or when
   what comes back cannot be a cleaned copy of what you said, your words stay as they were heard.
 - **Remembered.** What you dictated is kept for a week (or a day, a month, not at all) in
-  `~/.atroxabot/speech.json`, and listed on the Voice page to copy again.
+  `~/.atroxabot/speech.json`, and listed on the Dictation page to copy again.
 - **Linux.** Under X11 it works as above. A Wayland desktop lets no program watch the keys: bind a key of
   your desktop to `atroxabot --dictate toggle` (or `start`, `stop`, `cancel`) instead; the words are typed
   with `wtype` where it is installed and copied otherwise. In AtroxaBot's own window your keys work there
@@ -798,12 +801,12 @@ into any program.
 The phone in the top bar calls the agent; it is there once the voice provider that agent speaks through
 has a key. It listens until you pause, transcribes, answers, and speaks
 sentence by sentence; talk over it and it stops. Speech comes from **Fish Audio** or **ElevenLabs** (add
-one in Settings, Voice, and pick a voice per agent). A call is part of the session, so it can be read
+one in Settings, Calls, and pick a voice per agent). A call is part of the session, so it can be read
 back. M mutes, Esc hangs up. Use headphones: there is no echo cancellation.
 
 With a speech model on this computer (see above) a call hears with it rather than through the provider:
 your voice stays here and hearing costs nothing, while the agent's voice still comes from the provider.
-*Calls listen on this computer* in Settings, Voice turns that off.
+*Listen on this computer* in Settings, Calls turns that off.
 
 ## The app
 
@@ -812,7 +815,8 @@ your voice stays here and hearing costs nothing, while the agent's voice still c
   sheets of their own; the agent editor, the settings, the statistics, the spotlight, a file's diff and a
   picture open over them. Four themes: Black (the default), White, Amber and Deep Ocean. What is there to
   press, what needs you and the session that is open wear the colour of the agent you look at (Settings,
-  General, *Each agent's own colour*; off, they wear the theme's own). What opens, folds and changes places
+  Appearance, *Each agent's own colour*; off, they wear the theme's own). The settings and whatever else
+  opens over the app always wear the theme's own. What opens, folds and changes places
   moves on a spring that settles in about a quarter of a second, and stands still when your system asks for
   less motion. Zoom with Ctrl/Cmd + and -; the smallest the window goes grows with the zoom
   (up to most of the screen), so the layout fits as it does unzoomed. Scrolling eases and never
@@ -831,9 +835,9 @@ your voice stays here and hearing costs nothing, while the agent's voice still c
   is finished, when an agent asks for approval or asks a question, when a turn fails, and when a usage
   limit stops a session: each kind has its own switch. A notification names the agent and what happened,
   with the session's title and a line of the conversation (the reply's last words, the command that
-  waits, the question); *Show what was said* off keeps both out, for a shared screen. *Show them* says
+  waits, the question); *Show what was said* off keeps both out, for a shared screen. *When* says
   when: while you are in another app (the default), only while the window is hidden or minimised, or
-  always, which leaves out only the session on screen. *Leave out short turns* keeps quick answers
+  always, which leaves out only the session on screen. *Not for short turns* keeps quick answers
   quiet; a turn you stopped yourself, and one that goes straight on with what you sent meanwhile, is
   never told. *Play a sound* is there too, and so is whether the taskbar button flashes (the Dock
   icon bounces) for the same news.
@@ -842,12 +846,12 @@ your voice stays here and hearing costs nothing, while the agent's voice still c
     takes both away.
   - macOS shows them through `osascript`, so they appear as Script Editor's, and a click cannot lead
     back to the session. Linux uses `notify-send` (libnotify), where a click does nothing either.
-- **Keeping the computer awake** (Settings, General, *Power*; off unless you turn it on). While an agent
+- **Keeping the computer awake** (Settings, General; off unless you turn it on). While an agent
   works or a call runs, the computer does not go to sleep by itself; the screen may still turn off, and
   you can still put it to sleep yourself. It ends with the last turn, and with the app however it
   ends. Windows is asked directly (`SetThreadExecutionState`); macOS runs `caffeinate`, Linux
   `gnome-session-inhibit` on GNOME and `systemd-inhibit` elsewhere.
-- **Streamer mode** (Settings, General, *Privacy*; Ctrl+Shift+H from anywhere, or the spotlight). For
+- **Streamer mode** (Settings, General; Ctrl+Shift+H from anywhere, or the spotlight). For
   streaming or sharing your screen. While it is on, the sidebar's foot says so, and a click there ends it.
   - Wherever the app shows text (replies, code, diffs, tool calls, tooltips, the message box), six dots stand
     for email addresses, keys and tokens of well-known services, values given to names like `API_KEY` or
@@ -890,6 +894,6 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
 | Shift+Enter in your own answer to a question | A new line |
 | Enter / Esc while you speak to a text box of the app | Finish and send (or go on) / forget what was said |
-| The keys you chose in Settings, Voice | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |
+| The keys you chose in Settings, Dictation | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |
 | M / Esc on a call | Mute / hang up |
 | Ctrl+Q | Quit |

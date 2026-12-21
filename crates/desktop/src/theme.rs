@@ -498,6 +498,10 @@ pub const SMALL: Style = Style::regular(13.0);
 pub const TINY: Style = Style::regular(11.5);
 /// Buttons and list items.
 pub const LABEL: Style = Style::semibold(13.0);
+/// What a row of the settings is called, and what it is set to.
+pub const ROW: Style = Style::regular(14.0);
+/// The line under that name, and what else the settings say.
+pub const ROW_NOTE: Style = Style::regular(12.5);
 /// Small headings and captions that need weight.
 pub const CAPTION: Style = Style::semibold(11.5);
 /// A page's name in its header.

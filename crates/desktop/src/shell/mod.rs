@@ -15,6 +15,7 @@ mod change;
 mod chart;
 mod composer;
 mod find;
+mod group;
 mod history;
 mod lead;
 mod lead_apart;
@@ -34,6 +35,7 @@ mod place;
 #[cfg(test)]
 mod place_scenes;
 mod plan;
+mod providers;
 mod question;
 mod queue;
 mod settings;
@@ -544,7 +546,7 @@ impl Shell {
         }
     }
 
-    /// Asks the tool of the account `connection` about it anew, as the refresh icon on its row does.
+    /// Asks the tool of the account `connection` about it anew, as "Check again" behind its dots does.
     pub(super) fn read_anew(&mut self, connection: &Connection, actions: &mut Vec<Action>) {
         match connection.kind {
             ConnectionKind::Antigravity | ConnectionKind::Grok => {
@@ -2247,6 +2249,7 @@ impl Shell {
 
     /// Draws the whole interface into `view`.
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, scheme: Scheme, actions: &mut Vec<Action>) {
+        let own = p.theme;
         self.wear_colour(p, ui);
         let t = p.theme;
         self.mark_place();
@@ -2321,11 +2324,17 @@ impl Shell {
         }
         let released = ui.released;
         ui.released = released && modal_was_open && !self.modal_by_press;
+        // What opens over the app is the app's, not the agent's behind it: it wears the theme's own colour, and
+        // so does a list it opens.
+        if self.modal.is_some() {
+            p.theme = own;
+        }
         self.draw_modal(p, ui, view, scheme, actions);
         self.follow_choosing(actions);
         ui.released = released;
         ui.blocker = None;
         self.draw_menu(p, ui, actions);
+        p.theme = t;
         self.draw_notices(p, ui, canvas);
         // A tooltip lies over everything.
         crate::tip::draw(p, ui, view);
@@ -3916,6 +3925,55 @@ mod tests {
         (ui.down, ui.released) = (false, true);
         paint(&mut shell, &mut ui);
         assert!(shell.modal.is_none(), "a click beside them closes them");
+    }
+
+    #[test]
+    fn the_settings_answer_where_they_are_drawn() {
+        use super::settings::Adding;
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut ui = Ui::default();
+        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::General))));
+        let tab = |shell: &Shell| match &shell.modal {
+            Some(Modal::Settings(page)) => page.tab(),
+            _ => panic!("the settings are open"),
+        };
+        frame(&mut shell, &mut ui, (-1.0, -1.0), false);
+        // A page is a click in the list at the left.
+        frame(&mut shell, &mut ui, (300.0, 241.0), true);
+        assert_eq!(tab(&shell), Tab::Notifications);
+        paints(&mut shell, &mut ui, 40);
+        // A switch flips from anywhere on its row, also from its words.
+        frame(&mut shell, &mut ui, (520.0, 319.0), true);
+        assert!(shell.config.notifications.silent, "Play a sound");
+        // A choice opens its list where it stands, and choosing nothing leaves it.
+        frame(&mut shell, &mut ui, (1100.0, 265.0), true);
+        assert!(shell.menu_open(Menu::NotifyWhen));
+        shell.menu = None;
+        // What scrolled away under the title is not there to be clicked.
+        frame(&mut shell, &mut ui, (800.0, 500.0), false);
+        ui.scroll = 60.0;
+        paints(&mut shell, &mut ui, 60);
+        let before = shell.config.notifications.clone();
+        for y in (100..160).step_by(3) {
+            frame(&mut shell, &mut ui, (700.0, y as f32), true);
+        }
+        assert_eq!(shell.config.notifications, before);
+        frame(&mut shell, &mut ui, (520.0, 280.0), true);
+        assert!(!shell.config.notifications.silent, "the page did scroll: the same row is higher up");
+
+        // Enter is the button of a form, once it has what it needs.
+        let fill = |shell: &mut Shell, ui: &mut Ui, text: &str| {
+            let Some(Modal::Settings(page)) = &mut shell.modal else { panic!("the settings are open") };
+            page.enter(super::settings::KEY, text);
+            frame(shell, ui, (-1.0, -1.0), false);
+        };
+        let mut calls = Settings::new(Tab::Calls);
+        calls.add(Adding::Voice(0));
+        shell.modal = Some(Modal::Settings(Box::new(calls)));
+        fill(&mut shell, &mut ui, "  ");
+        assert_eq!(shell.config.voice.fish_key, None, "there is no key yet");
+        fill(&mut shell, &mut ui, "a key");
+        assert_eq!(shell.config.voice.fish_key.as_deref(), Some("a key"));
     }
 
     #[test]
@@ -5936,7 +5994,7 @@ mod tests {
         assert!(matches!(&actions[..], [Action::FollowUp { message, .. }] if message.text == "use pnpm"));
         assert!(!shell.threads[&session].stopping);
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
-        // The refresh icon starts it to ask anew.
+        // "Check again" starts it to ask anew.
         actions.clear();
         shell.read_anew(&account, &mut actions);
         assert_eq!(asked(&actions, true), 1);

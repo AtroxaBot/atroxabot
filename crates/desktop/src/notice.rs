@@ -11,8 +11,6 @@
 
 use atroxabot_core::Notifications;
 
-use crate::ui::icon;
-
 /// What the notifications the system still shows or lists lead to. Windows says that one was
 /// clicked, never which: only while all of them are about one session does a click open it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -76,14 +74,14 @@ impl Kind {
         }
     }
 
-    /// Its row in the settings: an icon, a title and a line about it.
-    pub fn row(self) -> (char, &'static str, &'static str) {
+    /// Its name in the settings.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Finished => (icon::CHECK, "A reply is finished", "The agent is done and waits for you."),
-            Self::Approval => (icon::SHIELD, "An agent asks for approval", "A tool call waits for your yes or no."),
-            Self::Question => (icon::QUESTION, "An agent asks a question", "It cannot go on without your answer."),
-            Self::Failed => (icon::ALERT, "A turn fails", "It stopped early with a problem."),
-            Self::Limit => (icon::GAUGE, "A usage limit stops a session", "Its account ran out for now."),
+            Self::Finished => "A reply is finished",
+            Self::Approval => "An agent asks for approval",
+            Self::Question => "An agent asks a question",
+            Self::Failed => "A turn fails",
+            Self::Limit => "A usage limit stops a session",
         }
     }
 

@@ -13,7 +13,7 @@ use winit::window::CursorIcon;
 use super::agent_form::{VOICES, autonomy_hint};
 use super::limits::OutOfLimits;
 use super::settings::{Settings, Tab};
-use super::widgets::{Scroll, chip, logo_badge, toggle, veiled};
+use super::widgets::{Scroll, chip, toggle, veiled};
 use super::{Account, AcpAccount, Cli, CodexAccount, INSTALLING, Modal, Models, Shell, folder_label};
 use crate::app::Action;
 use crate::editor::Editor;
@@ -37,6 +37,8 @@ pub(super) enum Menu {
     Provider,
     /// The branch checked out in the session's folder.
     Branch,
+    /// What can be done with the provider at this place among all of them, in the settings.
+    Provided(usize),
     /// The agent editor's provider.
     FormProvider,
     /// The agent editor's autonomy.
@@ -296,45 +298,6 @@ impl Shell {
             ConnectionKind::OpenAi if name.contains("ollama") || name.contains("localhost") => icon::SERVER,
             ConnectionKind::OpenAi => icon::PLUG,
         }
-    }
-
-    /// The colour a provider's mark wears: its platform's, when the app knows one.
-    pub(super) fn provider_tint(connection: &Connection) -> Option<Color> {
-        theme::provider_color(&icon_key(connection))
-    }
-
-    /// The icon the app draws for a provider.
-    pub(super) fn provider_glyph(connection: &Connection) -> char {
-        Self::preset_glyph(connection.kind, &icon_key(connection))
-    }
-
-    /// Draws what a provider is known by over the badge in `rect`: the
-    /// user's own picture of it (a file in the `icons` folder), or its
-    /// platform's mark. Returns whether there was either.
-    pub(super) fn provider_picture(&self, p: &mut Painter, connection: &Connection, rect: Rect) -> bool {
-        self.picture_of(p, &icon_key(connection), rect)
-    }
-
-    /// [`Shell::provider_picture`] for what is filed under `key` (`claude`, `codex`, …).
-    pub(super) fn picture_of(&self, p: &mut Painter, key: &str, rect: Rect) -> bool {
-        let Some(path) = self.icons.get(key) else {
-            // A mark that is a picture sits on the badge the way an outline does, in its own colours.
-            if let Some(picture) = Picture::named(key) {
-                let t = p.theme;
-                p.bordered(rect, t.surface, rect.w * 0.28, 1.0, t.border);
-                p.mark(picture, (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5), (rect.w * 0.6).round(), 1.0);
-                return true;
-            }
-            let logo = Logo::named(key);
-            if let Some(logo) = logo {
-                logo_badge(p, rect, logo, theme::provider_color(key));
-            }
-            return logo.is_some();
-        };
-        // Over whatever stood there, so a picture with clear parts shows no glyph through them.
-        let under = p.theme.surface;
-        p.rect(rect, under, rect.w * 0.28);
-        matches!(p.image(path, rect, rect.w * 0.22), Lookup::Ready(_))
     }
 
     /// Draws a provider's mark `size` across at `center`: the user's
@@ -776,6 +739,25 @@ impl Shell {
                 });
                 items
             }
+            Menu::Provided(index) => {
+                let all = self.config.all_connections();
+                let Some(connection) = all.get(index) else { return Vec::new() };
+                let account = connection.kind.is_account();
+                let item = |value: &str, glyph: char, label: &str, detail: &str| Item {
+                    value: value.to_owned(),
+                    glyph: Some(glyph),
+                    label: label.to_owned(),
+                    detail: detail.to_owned(),
+                    ..Item::default()
+                };
+                let mut items = vec![item("rename", icon::PEN, "Rename", "")];
+                if account {
+                    items.push(item("check", icon::REFRESH, "Check again", ""));
+                }
+                let kept = if account { "You stay signed in to it" } else { "Its key is forgotten" };
+                items.push(Item { apart: true, ..item("remove", icon::TRASH, "Remove from AtroxaBot", kept) });
+                items
+            }
             Menu::FormProvider => self.provider_items(form.map_or("", |form| form.connection.as_str())),
             Menu::Folder => {
                 let current = self.origin_in_use();
@@ -1019,6 +1001,12 @@ impl Shell {
         }
     }
 
+    /// What can be chosen from `menu`, for the tests.
+    #[cfg(test)]
+    pub(super) fn values_of(&self, menu: Menu) -> Vec<String> {
+        self.menu_items(menu, "").into_iter().map(|item| item.value).collect()
+    }
+
     /// The value of the default model of the provider `connection`, if its models are known.
     fn default_model(&self, connection: &str) -> Option<String> {
         let connection = self.config.connection(connection)?;
@@ -1050,6 +1038,21 @@ impl Shell {
                 self.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Providers))));
             }
             Menu::Provider => self.swap_provider(value, actions),
+            Menu::Provided(index) => {
+                let Some(connection) = self.config.all_connections().into_iter().nth(index) else { return };
+                match value {
+                    "rename" => {
+                        if let Some(Modal::Settings(settings)) = &mut self.modal {
+                            settings.rename(&connection.id, &connection.name);
+                        }
+                    }
+                    "check" => self.read_anew(&connection, actions),
+                    _ => {
+                        self.drop_provider(&connection);
+                        actions.push(Action::SaveConfig);
+                    }
+                }
+            }
             Menu::Folder if value == "choose" => actions.push(Action::PickFolder),
             Menu::Folder => self.set_folder(value, actions),
             Menu::FormProvider => {
@@ -1267,6 +1270,7 @@ impl Shell {
         let at_the_right = matches!(
             menu,
             Menu::Close
+                | Menu::Provided(_)
                 | Menu::WorktreeIdle
                 | Menu::OutOfLimits
                 | Menu::LeadAtOnce
@@ -1280,7 +1284,7 @@ impl Shell {
                 | Menu::SpeechHistory
                 | Menu::SpeechQuiet
         );
-        let start = if at_the_right { anchor.right() - width } else { anchor.x };
+        let start = if at_the_right { anchor.right() + 6.0 - width } else { anchor.x };
         let x = start.min(view.right() - width - 12.0).max(view.x + 12.0);
         let y = if menu.below() { anchor.bottom() + 6.0 } else { anchor.y - 8.0 - height };
         let rect = Rect::new(x, y, width, height);
@@ -1649,7 +1653,7 @@ mod tests {
         assert_eq!(icon_key(&api("https://api.OpenAI.com/v1")), "openai");
         assert_eq!(icon_key(&api("http://localhost:11434/v1")), "localhost");
         assert_eq!(icon_key(&api("")), "");
-        assert_eq!(Shell::provider_glyph(&api("https://openrouter.ai/api/v1")), icon::ROUTE);
+        assert_eq!(Shell::preset_glyph(ConnectionKind::OpenAi, "openrouter"), icon::ROUTE);
     }
 
     fn claude(value: &str, resolved: &str, description: &str) -> ClaudeModel {

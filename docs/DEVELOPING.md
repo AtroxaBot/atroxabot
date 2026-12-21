@@ -96,14 +96,15 @@ session and an API session the same way.
   work in a folder, and which files a turn edited), `lead_page.rs`
   (how its page shows its sessions: the board, the lines, the cards and the side panel's list),
   `question.rs`, `menu.rs`, `panel.rs`, `picture.rs`, `spotlight.rs`,
-  `stats.rs`, `agent_form.rs`, `settings.rs`, `skills.rs`, `worktrees.rs`, `update.rs` (the app's version
-  and its update button), `call.rs`, `widgets.rs`.
+  `stats.rs`, `agent_form.rs`, `settings.rs` (the settings' frame and its simpler pages), `group.rs` (the rows and
+  sheets every one of its pages is made of), `providers.rs`, `skills.rs`, `worktrees.rs`, `update.rs` (the
+  app's version and its update button), `call.rs`, `widgets.rs`.
 - `speech.rs`: what speaking needs done off the drawing thread: the process that hears, the downloads,
   the tidying, the paste. `elsewhere/`: dictating in other programs, per system (`windows.rs`, `macos.rs`,
   `linux.rs`): the keys that work everywhere (`chord.rs`), the paste, and the window of the bar; `pill.rs`
   draws that bar with the app's own painter, offscreen. `shell/speech.rs` is what happens when the user
   speaks, `shell/place.rs` which text box of the app they speak to, `heard.rs` how such a box shows it, and
-  `shell/voice.rs` the settings' Voice page with the models to choose from.
+  `shell/voice.rs` the settings' Dictation page with the models to choose from.
 - `app.rs`: events, threads, engines.
 
 `docs/`: the app's icon and the screenshots the README shows, made from the snapshot scenes
@@ -153,7 +154,7 @@ Everything lives in `~/.atroxabot/`:
 | `models.json` | The models each account offered the last time it said so, with their names and efforts: what a session's model is called until its account answers. |
 | `icons/` | Your own pictures of providers (see *Provider marks*). The app only reads it. |
 | `speech/` | The speech models you downloaded, a file each (and `<name>.part` while one comes down), unless you chose another folder for them. The app touches only the files of the models it knows. |
-| `speech.json` | What you dictated, for as long as the Voice page says, to copy again. |
+| `speech.json` | What you dictated, for as long as the Dictation page says, to copy again. |
 | `speech-pace.json` | How quick this computer was with the speech models that listened on it: one figure a model, from which a model's card says how long you wait. |
 | `speech-quiet.json` | Only while a dictation has other programs' sound lowered (Windows): which, and how loud each was. Gone when they are back; found at start, they are put back first. |
 | `attachments/` | Pictures you pasted into a message, one PNG each. |

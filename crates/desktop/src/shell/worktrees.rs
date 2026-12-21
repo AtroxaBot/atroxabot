@@ -1,7 +1,7 @@
 //! Sessions in a git worktree of their own: the choice in the folder menu,
 //! what the app knows of each worktree, when it has them cleaned up
 //! (`atroxabot_core::worktree` says what goes and what stays), and the
-//! settings page that lists what is on disk.
+//! part of the settings that lists what is on disk.
 
 #![expect(clippy::many_single_char_names, reason = "p, t, x, y and w are the drawing code's names everywhere")]
 
@@ -10,15 +10,14 @@ use std::time::{Duration, Instant};
 use atroxabot_core::Worktree;
 use atroxabot_core::worktree::{Job, Known, Report, State};
 
+use super::group::{Group, PAD, TALL, UNDER, caption, icon_at, note};
 use super::menu::{Menu, folder_name};
-use super::settings::Settings;
-use super::widgets::{dropdown, row};
 use super::{Modal, Shell};
 use crate::app::Action;
 use crate::log;
-use crate::paint::{Painter, Rect};
+use crate::paint::Painter;
 use crate::theme;
-use crate::ui::{ButtonStyle, Ui, button, icon, icon_button};
+use crate::ui::{Ui, icon};
 
 /// How often, at most, coming back to the window has the worktrees looked at.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
@@ -240,7 +239,7 @@ impl Shell {
                 if let Some(problem) = problem {
                     // Kept rather than lost: it is one of the folders the settings list from now on.
                     self.notify(format!(
-                        "The worktree {} was kept: {problem} It is listed under Settings, Worktrees.",
+                        "The worktree {} was kept: {problem} It is listed under Settings, Sessions.",
                         folder_name(&worktree.path)
                     ));
                     self.sweep_worktrees(actions);
@@ -296,11 +295,10 @@ impl Shell {
     }
 }
 
-/// The settings page: when unused worktrees go, and what is on disk now.
-/// `armed` is the folder whose remove button was clicked once. Returns
-/// where the page ends, and the session to go to when the arrow of its
-/// worktree was clicked.
-pub(super) fn page(
+/// The worktrees, on the settings' Sessions page: when an unused one goes, and those on this computer (the
+/// sessions' own, then folders left without a session). `armed` is the folder whose bin was clicked once.
+/// Returns where it ends, and the session of a worktree that was clicked.
+pub(super) fn section(
     p: &mut Painter,
     ui: &mut Ui,
     (x, y, w): (f32, f32, f32),
@@ -309,27 +307,16 @@ pub(super) fn page(
     actions: &mut Vec<Action>,
 ) -> (f32, Option<String>) {
     let t = p.theme;
-    let about = "A session can work in a git worktree of its own: a branch and a checkout apart from yours, chosen \
-                 from the folder menu in its top bar. They are cleaned up by themselves.";
-    let mut y = Settings::title(p, (x, y, w), "Worktrees", about);
-
-    p.label("Cleaning up", theme::LABEL, x, y, t.text);
-    y += 30.0;
+    let (y, _) = caption(p, ui, (x, y, w), "Git worktrees", None);
+    let mut group = Group::open(p, "worktrees", (x, y, w));
     let (_, label, detail) = idle_choice(shell.config.worktree_idle.as_deref());
-    let rect = Rect::new(x, y, w, 58.0);
-    row(p, rect, (icon::HISTORY, None), "Unused worktrees go", detail, 216.0);
-    let anchor = Rect::new(rect.right() - 212.0, rect.y + 9.0, 200.0, 40.0);
-    if dropdown(p, ui, anchor, None, label, shell.menu_open(Menu::WorktreeIdle)) {
-        shell.toggle_menu(Menu::WorktreeIdle, anchor);
-    }
-    y += 66.0;
-    let rules = "A worktree goes at once when its work is merged into the branch it came from (squashed too) or its \
-                 session is deleted, and is made again if the session is used after that. One with uncommitted \
-                 changes is never cleaned up by itself. A branch stays for as long as it holds commits that are \
-                 not merged.";
-    y = Settings::note(p, (x, y + 2.0, w), rules) + 30.0;
+    group.choice(p, ui, shell, ("Clean up unused ones", detail), (label, Menu::WorktreeIdle));
+    let y = group.close(p, ui);
+    let rules = "A worktree is a branch and a folder of a session's own: turn it on in the folder menu of its top \
+                 bar. It goes once its work is merged or its session is deleted, and never with changes that are \
+                 not committed.";
+    let y = note(p, (x, y + 12.0, w), rules) + UNDER;
 
-    // What is on disk: the sessions' worktrees, then folders left without a session.
     let listed: Vec<(String, String, String, String)> = shell
         .sessions
         .iter()
@@ -337,7 +324,7 @@ pub(super) fn page(
             let worktree = session.worktree.as_ref()?;
             let state = shell.worktrees.get(&session.id).filter(|state| state.exists)?;
             let title = if session.title.is_empty() { "New session".to_owned() } else { session.title.clone() };
-            let detail = format!("{} · {} · {}", worktree.repo_name(), worktree.branch, standing(state));
+            let detail = format!("{} · {}", worktree.repo_name(), standing(state));
             Some((session.id.clone(), worktree.path.clone(), title, detail))
         })
         .collect();
@@ -347,40 +334,29 @@ pub(super) fn page(
         .chain(shell.orphans.iter().map(|orphan| &orphan.path))
         .filter_map(|path| shell.sizes.get(path))
         .sum();
-    p.label("On this computer", theme::LABEL, x, y + 6.0, t.text);
-    let clean = Rect::new(x + w - 118.0, y, 118.0, 30.0);
-    if button(p, ui, clean, "Clean up now", ButtonStyle::Secondary, !shell.sweeping) {
+    let title = if total > 0 { format!("On this computer · {}", bytes(total)) } else { "On this computer".to_owned() };
+    let (y, clean) = caption(p, ui, (x, y, w), &title, Some(("Clean up now", !shell.sweeping)));
+    if clean {
         shell.sweep_worktrees(actions);
     }
-    if total > 0 {
-        let total = p.layout(&bytes(total), theme::SMALL, None);
-        p.text(&total, clean.x - 12.0 - total.width(), y + 7.0, t.text_muted);
-    }
-    y += 40.0;
+    let mut group = Group::open(p, "on-disk", (x, y, w));
     if listed.is_empty() && shell.orphans.is_empty() {
-        let none = if shell.sweeping { "Looking…" } else { "No worktrees on disk." };
-        p.label(none, theme::SMALL, x, y, t.text_faint);
-        return (y + 24.0, None);
+        group.quiet(p, if shell.sweeping { "Looking…" } else { "No worktrees." });
     }
+    let hides = shell.config.streamer;
     let mut open = None;
     for (session, path, title, detail) in &listed {
-        let rect = Rect::new(x, y, w, 58.0);
-        let (title, detail) =
-            if shell.config.streamer && !ui.hovered(rect) { UNNAMED } else { (title.as_str(), detail.as_str()) };
-        row(p, rect, (icon::BRANCH, None), title, detail, 130.0);
-        if let Some(size) = shell.sizes.get(path) {
-            let size = p.layout(&bytes(*size), theme::SMALL, None);
-            p.text(&size, rect.right() - 50.0 - size.width(), rect.y + 20.0, t.text_muted);
-        }
+        let row = group.peek(TALL);
+        let words = if hides && !ui.hovered(row) { UNNAMED } else { (title.as_str(), detail.as_str()) };
+        let size = shell.sizes.get(path).map(|size| bytes(*size)).unwrap_or_default();
         // To its session, where its work is merged or the session deleted.
-        if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::CHEVRON_RIGHT, true) {
+        if group.leads(p, ui, words, &size, None) {
             open = Some(session.clone());
         }
-        y += 66.0;
     }
     let mut remove = None;
     for orphan in &shell.orphans {
-        let rect = Rect::new(x, y, w, 58.0);
+        let row = group.peek(TALL);
         let confirming = armed.as_deref() == Some(orphan.path.as_str());
         let what = match (orphan.repo.is_empty(), orphan.changes) {
             (true, _) => "its repository is gone".to_owned(),
@@ -391,18 +367,16 @@ pub(super) fn page(
         } else {
             format!("No session · {what}")
         };
-        let (title, detail) = if shell.config.streamer && !confirming && !ui.hovered(rect) {
-            UNNAMED
-        } else {
-            (folder_name(&orphan.path), detail.as_str())
-        };
-        row(p, rect, (icon::FOLDER, None), title, detail, 130.0);
+        let words =
+            if hides && !confirming && !ui.hovered(row) { UNNAMED } else { (folder_name(&orphan.path), &*detail) };
+        let row = group.row(p, words, 130.0);
         if let Some(size) = shell.sizes.get(&orphan.path) {
-            let size = p.layout(&bytes(*size), theme::SMALL, None);
-            p.text(&size, rect.right() - 50.0 - size.width(), rect.y + 20.0, t.text_muted);
+            let size = p.layout(&bytes(*size), theme::ROW_NOTE, None);
+            let at = (row.right() - PAD - 32.0 - size.width(), row.y + (row.h - size.height()) * 0.5);
+            p.text(&size, at.0, at.1, t.text_muted);
         }
-        let bin = Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0);
-        if icon_button(p, ui, bin, icon::TRASH, true) {
+        let (bin, clicked) = icon_at(p, ui, row, 0, icon::TRASH);
+        if clicked {
             remove = Some(orphan.path.clone());
         } else if confirming && ui.released && !bin.contains(ui.mouse) {
             // A click anywhere else disarms it.
@@ -411,7 +385,6 @@ pub(super) fn page(
         if confirming {
             icon::draw(p, icon::TRASH, (bin.x + 14.0, bin.y + 14.0), 15.0, t.danger);
         }
-        y += 66.0;
     }
     if let Some(path) = remove {
         if armed.as_deref() == Some(path.as_str()) {
@@ -421,7 +394,7 @@ pub(super) fn page(
             *armed = Some(path);
         }
     }
-    (y - 8.0, open)
+    (group.close(p, ui), open)
 }
 
 #[cfg(test)]

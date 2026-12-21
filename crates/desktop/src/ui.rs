@@ -49,6 +49,8 @@ pub struct Ui {
     pub cursor: CursorIcon,
     /// An overlay covering this area swallows hover for widgets beneath it.
     pub blocker: Option<Rect>,
+    /// While set, only what is within this area answers the mouse: a page that scrolls under something.
+    pub within: Option<Rect>,
     /// Set when something is mid-animation and needs another frame.
     pub animating: bool,
     /// The system asks for less motion: what shows that something works holds still ([`Ui::motion`]).
@@ -145,7 +147,10 @@ impl Ui {
     /// Whether the mouse is over `rect` and not over an overlay.
     #[must_use]
     pub fn hovered(&self, rect: Rect) -> bool {
-        rect.contains(self.mouse) && !self.held && !self.blocker.is_some_and(|b| b.contains(self.mouse))
+        rect.contains(self.mouse)
+            && !self.held
+            && !self.blocker.is_some_and(|b| b.contains(self.mouse))
+            && self.within.is_none_or(|area| area.contains(self.mouse))
     }
 
     /// Whether `rect` was clicked (pressed and released inside) this frame.
@@ -326,6 +331,12 @@ pub mod icon {
     pub const BRAIN: char = '\u{e3c6}';
     /// A tick.
     pub const CHECK: char = '\u{e06c}';
+    /// Two chevrons, up and down: one of several, to change.
+    pub const CHEVRONS: char = '\u{e211}';
+    /// Three dots: what else can be done with it.
+    pub const MORE: char = '\u{e0b6}';
+    /// A palette: how the app looks.
+    pub const PALETTE: char = '\u{e1dd}';
     /// Chevron pointing down.
     pub const CHEVRON_DOWN: char = '\u{e06d}';
     /// Chevron pointing left: back.
@@ -404,8 +415,6 @@ pub mod icon {
     pub const ZAP: char = '\u{e1b4}';
     /// A plug: connections.
     pub const PLUG: char = '\u{e37f}';
-    /// Sound bars: voice.
-    pub const AUDIO: char = '\u{e55a}';
     /// A list.
     pub const LIST: char = '\u{e106}';
     /// A wrench: a tool.
@@ -430,18 +439,8 @@ pub mod icon {
     pub const BELL: char = '\u{e059}';
     /// A circled question mark: a question.
     pub const QUESTION: char = '\u{e082}';
-    /// A gauge: a limit.
-    pub const GAUGE: char = '\u{e1bf}';
-    /// A loudspeaker: sound.
-    pub const VOLUME: char = '\u{e1ab}';
     /// An hourglass: how long something takes.
     pub const HOURGLASS: char = '\u{e296}';
-    /// A window: the app's own.
-    pub const APP_WINDOW: char = '\u{e426}';
-    /// A cup of coffee: stay awake.
-    pub const COFFEE: char = '\u{e096}';
-    /// A screen: what is on it.
-    pub const MONITOR: char = '\u{e11d}';
     /// A pull request, open.
     pub const PULL: char = '\u{e0e5}';
     /// A pull request, a draft.
@@ -456,30 +455,8 @@ pub mod icon {
     pub const HEXAGON: char = '\u{e0f3}';
     /// A speech bubble: a session.
     pub const MESSAGE: char = '\u{e117}';
-    /// A keyboard: keys to press.
-    pub const KEYBOARD: char = '\u{e284}';
-    /// Two scripts: the language spoken.
-    pub const LANGUAGES: char = '\u{e0fe}';
-    /// A letter: what is typed.
-    pub const TYPE: char = '\u{e198}';
-    /// The space bar.
-    pub const SPACE: char = '\u{e3dd}';
-    /// An eraser: what is left out.
-    pub const ERASER: char = '\u{e28f}';
-    /// An arrow down and back to the left: a new line.
-    pub const NEW_LINE: char = '\u{e0a1}';
-    /// A speaker with one wave: sound that is lowered.
-    pub const VOLUME_LOW: char = '\u{e1aa}';
-    /// A stopwatch: for how long.
-    pub const TIMER: char = '\u{e1e0}';
-    /// A chip: the processor.
-    pub const CPU: char = '\u{e0a9}';
     /// Two bars: pause.
     pub const PAUSE: char = '\u{e12e}';
-    /// A padlock: held in place.
-    pub const LOCK: char = '\u{e10b}';
-    /// A book: words of one's own.
-    pub const BOOK: char = '\u{e05e}';
 }
 
 /// A square ghost button showing `glyph`, faint until hovered. Returns
@@ -504,6 +481,8 @@ pub enum ButtonStyle {
     Primary,
     /// Outlined neutral.
     Secondary,
+    /// Neutral without an outline, for what stands on a sheet.
+    Soft,
     /// Text only until hovered.
     Ghost,
     /// Outlined in the danger colour, for destructive actions.
@@ -519,7 +498,7 @@ pub fn button(p: &mut Painter, ui: &mut Ui, rect: Rect, label: &str, style: Butt
     let text_color = match style {
         _ if !enabled => t.text_faint,
         ButtonStyle::Primary => t.on_accent,
-        ButtonStyle::Secondary => t.text,
+        ButtonStyle::Secondary | ButtonStyle::Soft => t.text,
         ButtonStyle::Ghost => mix(t.text_muted, t.text, hover),
         ButtonStyle::Danger => t.danger,
     };
@@ -527,6 +506,9 @@ pub fn button(p: &mut Painter, ui: &mut Ui, rect: Rect, label: &str, style: Butt
         ButtonStyle::Primary if enabled => p.pressable(rect, t.accent, radius, hover),
         ButtonStyle::Primary => p.rect(rect, t.hover, radius),
         ButtonStyle::Secondary => p.bordered(rect, mix(t.surface, t.hover, hover), radius, 1.0, t.border_strong),
+        ButtonStyle::Soft => {
+            p.rect(rect, fade(t.text, (0.08 + 0.05 * hover) * if enabled { 1.0 } else { 0.5 }), radius);
+        }
         ButtonStyle::Ghost => p.rect(rect, fade(t.hover, hover), radius),
         ButtonStyle::Danger => {
             p.bordered(rect, fade(t.danger, 0.1 * hover), radius, 1.0, fade(t.danger, 0.45 + 0.3 * hover));
@@ -816,7 +798,6 @@ mod tests {
             icon::SHIELD,
             icon::ZAP,
             icon::PLUG,
-            icon::AUDIO,
             icon::LIST,
             icon::WRENCH,
             icon::ALERT,
@@ -829,14 +810,7 @@ mod tests {
             icon::FORK,
             icon::BELL,
             icon::QUESTION,
-            icon::GAUGE,
-            icon::VOLUME,
-            icon::NEW_LINE,
-            icon::VOLUME_LOW,
             icon::HOURGLASS,
-            icon::APP_WINDOW,
-            icon::COFFEE,
-            icon::MONITOR,
             icon::PULL,
             icon::PULL_DRAFT,
             icon::PULL_CLOSED,
@@ -844,16 +818,7 @@ mod tests {
             icon::ROUTE,
             icon::HEXAGON,
             icon::MESSAGE,
-            icon::KEYBOARD,
-            icon::LANGUAGES,
-            icon::TYPE,
-            icon::SPACE,
-            icon::ERASER,
-            icon::TIMER,
-            icon::CPU,
             icon::PAUSE,
-            icon::LOCK,
-            icon::BOOK,
             icon::LEAD,
             icon::SEND,
         ];

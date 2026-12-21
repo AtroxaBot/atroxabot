@@ -13,13 +13,13 @@ on it next: how it is put together, what was decided, and what is left.
 | A call's hearing | `crates/voice/src/call.rs` | `Hearing` in `CallOptions`: the call writes down what its own `Ears` hear rather than asking its provider. |
 | Off the drawing thread | `crates/desktop/src/speech.rs` | `Voice` runs what the shell asks (`Speak`) and tells what happened (`SpeechEvent`). |
 | Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste, what stands before the cursor (`before.rs`, not on Linux), the other programs' sound (`quiet.rs`, Windows) and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
-| What the user sees | `crates/desktop/src/shell/speech.rs`, `shell/voice.rs` | Speaking to the message box and elsewhere; the Voice page and the models to choose from. |
+| What the user sees | `crates/desktop/src/shell/speech.rs`, `shell/voice.rs` | Speaking to the message box and elsewhere; the Dictation page and the models to choose from. |
 | Every other text box | `crates/desktop/src/shell/place.rs`, `heard.rs` | `Shell::typing` says where the user types, `Shell::say_into` puts the words there. An `Editor` carries what it hears (`Editor::heard`), so whatever draws one shows it. |
 
 ## Decided
 
 - **Off until asked.** No model in the installer, nothing at start: no thread, no process, no hook before
-  a model is chosen. Keys in other programs are watched only once a model is chosen, for the keys the Voice page
+  a model is chosen. Keys in other programs are watched only once a model is chosen, for the keys the Dictation page
   shows: Ctrl+Space until the user chooses others, and not at all once they chose none.
 - **A dictation can always be left, and no press is lost** (`shell/speech.rs`, whose module comment has
   the rules). Esc is the app's from the keys going down until the words are there, also while they are
@@ -106,7 +106,7 @@ on it next: how it is put together, what was decided, and what is left.
   `elsewhere/windows/quiet.rs`, whose module comments are the rule book; Windows only). A microphone hears
   what the speakers play. For as long as it listens to a dictation (`Shell::quiets`), each program that
   plays as the user begins is put at a fifth of its own volume in the system's mixer, over a tenth of a
-  second, and brought back over a whole one: neither is a jolt. *Is paused* asks the system's media
+  second, and brought back over a whole one: neither is a jolt. *Paused* asks the system's media
   controls to pause what they play and to play it again after, and lowers the rest. The app's own sound
   is never touched (its clicks say when it listens), nor a program that is muted, and a volume somebody
   else moved meanwhile is theirs: it is left where they put it, as is something they started or stopped

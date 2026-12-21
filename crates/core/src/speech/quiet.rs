@@ -35,13 +35,13 @@ impl Quiet {
     /// All of them, in the order they are offered.
     pub const ALL: [Self; 3] = [Self::Stays, Self::Lower, Self::Pause];
 
-    /// What it is called, after "other sound".
+    /// What it is called, after "music and videos".
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::Stays => "Stays as it is",
-            Self::Lower => "Is lowered",
-            Self::Pause => "Is paused",
+            Self::Stays => "As they are",
+            Self::Lower => "Lowered",
+            Self::Pause => "Paused",
         }
     }
 }
