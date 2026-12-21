@@ -3,7 +3,7 @@
 //! branch; and, through the user's own `gh`, the pull request the branch is
 //! on. Every call blocks; run it off the UI thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::process::no_window;
@@ -309,12 +309,14 @@ fn parse_numstat(listing: &str) -> Vec<(String, u32, u32)> {
 /// # Errors
 /// What git complained about.
 pub fn diff(folder: &Path, file: &GitFile) -> Result<String, String> {
-    let tracked = git(folder, &["diff", "HEAD", "--", &file.path]).unwrap_or_default();
+    // Its path is from the top of the repository, which `folder` may be deep in.
+    let top = out(folder, &["rev-parse", "--show-toplevel"]).map_or_else(|| folder.to_path_buf(), PathBuf::from);
+    let tracked = git(&top, &["diff", "HEAD", "--", &file.path]).unwrap_or_default();
     let bytes = if tracked.is_empty() && file.change == Change::Added {
         // Not tracked yet (or no commit yet): the whole file is new. git
         // exits with 1 when the two differ, which here they always do.
         let mut command = Command::new("git");
-        command.args(["diff", "--no-index", "--", "/dev/null", &file.path]).current_dir(folder).stdin(Stdio::null());
+        command.args(["diff", "--no-index", "--", "/dev/null", &file.path]).current_dir(&top).stdin(Stdio::null());
         no_window(&mut command).output().map_err(|e| format!("cannot run git: {e}"))?.stdout
     } else {
         tracked
@@ -830,6 +832,14 @@ mod tests {
         let changed = status(&dir).expect("status");
         assert_eq!(changed.files, [GitFile { path: "a.txt".into(), change: Change::Modified, added: 2, removed: 1 }]);
         assert!(diff(&dir, &changed.files[0]).expect("diff").contains("-two"));
+        // A session may work in a folder of the repository: its files are the repository's all the same.
+        let deep = dir.join("src");
+        std::fs::create_dir_all(&deep).expect("folder");
+        std::fs::write(deep.join("b.txt"), "new\n").expect("write");
+        let seen = status(&deep).expect("status").files;
+        assert_eq!(seen.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt", "src/b.txt"]);
+        assert!(diff(&deep, &seen[0]).expect("diff").contains("-two"));
+        assert!(diff(&deep, &seen[1]).expect("diff").contains("+new"));
         commit(&dir, "second");
 
         git(&dir, &["branch", "side"]).expect("branch");
