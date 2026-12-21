@@ -566,19 +566,11 @@ impl Shell {
     }
 
     /// The account `connection` was just added and its sign-in opened: it is asked about when the
-    /// user comes back to the window ([`Shell::focused`]).
+    /// user comes back to the window ([`Shell::focused`]), which passes over a Claude or Codex account
+    /// that is being asked already. One nothing is known of shows as being checked.
     pub(super) fn signing_in(&mut self, connection: &Connection) {
-        match connection.kind {
-            ConnectionKind::Antigravity | ConnectionKind::Grok => {
-                self.acp.insert(connection.id.clone(), AcpAccount::Checking);
-            }
-            ConnectionKind::Codex => {
-                self.codex.insert(connection.id.clone(), CodexAccount::Checking);
-            }
-            ConnectionKind::ClaudeAgent => {
-                self.claude.insert(connection.id.clone(), Account::Checking);
-            }
-            ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => {}
+        if connection.kind.is_acp() {
+            self.acp.insert(connection.id.clone(), AcpAccount::Checking);
         }
     }
 
@@ -5493,6 +5485,23 @@ mod tests {
         actions.clear();
         shell.save_agent(edited, &mut actions);
         assert!(closed(&actions).contains(&other));
+    }
+
+    #[test]
+    fn an_account_added_is_asked_about_once_the_user_is_back_from_signing_in() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Providers))));
+        let added = [Connection::codex_account("Codex"), Connection::claude_account("More")].map(Result::unwrap);
+        for account in &added {
+            shell.signing_in(account);
+            shell.config.connections.push(account.clone());
+            assert_eq!(shell.provider_detail(account), "Checking…");
+        }
+        actions.clear();
+        shell.focused(&mut actions);
+        let [codex, claude] = &added;
+        assert!(actions.iter().any(|a| matches!(a, Action::ProbeCodex(asked) if asked.id == codex.id)));
+        assert!(actions.iter().any(|a| matches!(a, Action::ProbeClaude(asked) if asked.id == claude.id)));
     }
 
     #[test]
