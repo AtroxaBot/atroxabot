@@ -781,7 +781,7 @@ mod tests {
     fn live_plan_usage() {
         let options = Options { cwd: Some(std::env::temp_dir()), ..Options::default() };
         let path = find_cli().expect("no Claude Code binary installed");
-        println!("cli: {} version {}", path.display(), crate::cli_version(&path).unwrap());
+        println!("cli: {}", path.display());
         let usage = plan_usage(&options, Duration::from_secs(60)).expect("get_usage was not answered");
         println!("subscription {:?}, plan limits apply: {}", usage.subscription, usage.available);
         let limits = usage.limits.expect("no limits: an API key, or Anthropic's usage page did not answer");
@@ -1036,7 +1036,7 @@ mod tests {
             ..Options::default()
         };
         let path = find_cli().expect("no Claude Code binary installed");
-        println!("cli: {} version {}", path.display(), crate::cli_version(&path).unwrap());
+        println!("cli: {}", path.display());
         println!("args: {:?}", build_args(&options).unwrap());
         let session = Session::connect(&options, move |event| drop(sender.send(event))).unwrap();
         session.send("ping").unwrap();

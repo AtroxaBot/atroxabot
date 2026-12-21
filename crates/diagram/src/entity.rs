@@ -946,7 +946,7 @@ impl Chart for Entities {
                 // Inside a subgraph the plate is of the subgraph's ground, not the canvas's.
                 let grounds = placed.groups.iter().enumerate().map(|(nth, group)| (*group, look::group_ground(nth)));
                 let ground = look::ground(Rect::around(route.label, *plate), grounds);
-                look::on_line_over(&mut scene, route.label, *plate, &relation.text, ground);
+                look::on_line(&mut scene, route.label, *plate, &relation.text, ground);
             }
         }
         scene

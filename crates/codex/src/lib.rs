@@ -21,7 +21,7 @@ mod session;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use cli::{cli_version, find_cli};
+pub use cli::find_cli;
 pub use serde_json::Value;
 pub use session::{Session, info};
 
@@ -757,8 +757,6 @@ pub enum Error {
     /// [`Session::respond`] or [`Session::answer`] named a request that is not pending (unknown, already
     /// answered, or settled elsewhere) or that takes the other kind of answer.
     UnknownRequest(String),
-    /// The binary did not report a version; the text says what happened.
-    Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
 }
@@ -771,7 +769,7 @@ impl Error {
             atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
             atroxabot_cli::Error::Io(error) => Self::Io(error),
             atroxabot_cli::Error::Closed => Self::Closed,
-            atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
+            atroxabot_cli::Error::Timeout(_) => Self::Io(std::io::ErrorKind::TimedOut.into()),
         }
     }
 }
@@ -790,7 +788,6 @@ impl fmt::Display for Error {
             Self::Io(error) => write!(f, "failed to talk to the Codex binary: {error}"),
             Self::Closed => f.write_str("the session is closed"),
             Self::UnknownRequest(id) => write!(f, "no pending request {id}"),
-            Self::Version(why) => write!(f, "could not read the Codex version: {why}"),
             Self::NoInfo(why) => write!(f, "Codex did not report its models and account: {why}"),
         }
     }

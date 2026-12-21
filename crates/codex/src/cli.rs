@@ -5,16 +5,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
-use atroxabot_cli::{parse_version, preview, run, under};
+use atroxabot_cli::under;
 
 use crate::{Error, Options};
-
-/// How long `codex --version` may take; a cold start of the binary takes a second or two.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-/// How much of what `codex --version` prints is read, in bytes.
-const VERSION_OUTPUT: u64 = 4096;
 
 /// The platform packages npm installs the native binary in: operating system and architecture (as
 /// `std::env::consts` spell them), the package's name under `@openai`, and the folder under its `vendor`.
@@ -126,16 +120,6 @@ fn vendored(package: &Path, windows: bool, targets: &[Target]) -> Option<PathBuf
             .map(|root| root.join("vendor").join(triple).join("bin").join(name))
             .find(|path| path.is_file())
     })
-}
-
-/// Runs `codex --version` and returns the version number, e.g. `0.167.1`. Waits at most ten seconds.
-///
-/// # Errors
-/// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
-/// [`Error::Version`] when it does not answer in time or prints something else.
-pub fn cli_version(path: &Path) -> Result<String, Error> {
-    let output = run(path, &["--version"], &[], VERSION_TIMEOUT, VERSION_OUTPUT).map_err(Error::from_cli)?;
-    parse_version(&output).ok_or_else(|| Error::Version(format!("unexpected output {:?}", preview(&output))))
 }
 
 /// A `Command` for the binary at `path`, run directly and without a console window.
@@ -337,13 +321,6 @@ mod tests {
     #[test]
     fn batch_scripts_are_refused_on_windows() {
         assert!(matches!(command(Path::new("C:\\npm\\codex.cmd")), Err(Error::BatchScript(_))));
-        assert!(matches!(cli_version(Path::new("codex.bat")), Err(Error::BatchScript(_))));
         assert!(command(Path::new("C:\\bin\\codex.exe")).is_ok());
-    }
-
-    #[test]
-    fn a_missing_binary_is_a_spawn_error() {
-        let missing = env::temp_dir().join("atroxabot-no-such-dir").join("codex.exe");
-        assert!(matches!(cli_version(&missing), Err(Error::Spawn(_))));
     }
 }

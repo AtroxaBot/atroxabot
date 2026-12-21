@@ -1,7 +1,7 @@
 //! The transport that drives the user's installed Grok Build CLI (`grok`) through `grok agent stdio`.
 //!
 //! [`connect`] starts the Grok Build binary the user has installed, exactly as published, and talks to it in
-//! the Agent Client Protocol (the `atroxabot-acp` crate, whose types this crate passes on), with the `x.ai/`
+//! the Agent Client Protocol (the `atroxabot-acp` crate), with the `x.ai/`
 //! extensions Grok Build adds to it. This crate knows what is Grok Build's own: where the maker's installer puts
 //! `grok`, its command line, the folder of each account (`GROK_HOME`), and what `grok models` says.
 //!
@@ -18,11 +18,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub use atroxabot_acp::{
-    ApprovalRequest, Catalog, Decision, Diff, Effort, Error, Event, Info, Input, McpServer, McpTransport, Model,
-    PlanStatus, PlanStep, Question, QuestionRequest, Session, SlashCommand, TokenUsage, Tool, ToolKind, ToolStatus,
-    TurnStatus, Value,
-};
+pub use atroxabot_acp::{Catalog, Effort, Error, Event, Info, McpServer, Model, Session};
 use atroxabot_acp::{find_binary, under};
 
 /// How long `grok --version` and `grok models` may take.

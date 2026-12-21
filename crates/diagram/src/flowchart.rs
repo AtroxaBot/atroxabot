@@ -820,7 +820,7 @@ impl Chart for Flowchart {
         for ((edge, route), plate) in self.edges.iter().zip(&placed.edges).zip(&plates) {
             if edge.weight != Weight::Unseen && route.points.len() >= 2 {
                 let ground = look::ground(Rect::around(route.label, *plate), grounds.iter().copied());
-                look::on_line_over(&mut scene, route.label, *plate, &edge.text, ground);
+                look::on_line(&mut scene, route.label, *plate, &edge.text, ground);
             }
         }
         scene

@@ -34,7 +34,7 @@ pub fn input_devices() -> Vec<Device> {
 }
 
 /// The speakers of the system's audio host. Empty when they cannot be listed.
-#[must_use]
+#[cfg(test)]
 pub fn output_devices() -> Vec<Device> {
     list(false)
 }

@@ -61,15 +61,10 @@ pub fn plate(measure: &dyn Measure, text: &str) -> (f32, f32) {
     ((w + 2.0 * PLATE.0).ceil(), (h + 2.0 * PLATE.1).ceil())
 }
 
-/// The words on a line, centred on `at`, on a plate of the canvas's colour so that the line
-/// does not run through them. `room` is what [`plate`] said they take.
-pub fn on_line(scene: &mut Scene, at: Point, room: (f32, f32), text: &str) {
-    on_line_over(scene, at, room, text, Role::Canvas);
-}
-
-/// [`on_line`] where the words lie on something else than the canvas: the plate is of `ground`,
-/// what is under them, so that it does not show as a patch.
-pub fn on_line_over(scene: &mut Scene, at: Point, room: (f32, f32), text: &str, ground: impl Into<Paint>) {
+/// The words on a line, centred on `at`, on a plate so that the line does not run through them. The plate
+/// is of `ground`, what is under them, so that it does not show as a patch. `room` is what [`plate`] said
+/// they take.
+pub fn on_line(scene: &mut Scene, at: Point, room: (f32, f32), text: &str, ground: impl Into<Paint>) {
     if room.0 <= 0.0 {
         return;
     }

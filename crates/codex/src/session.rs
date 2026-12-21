@@ -209,15 +209,6 @@ impl Session {
         lock(&self.shared.machine).retune(model, effort);
     }
 
-    /// Has the conversation summarised to make room. It happens in a turn of its own, during which messages
-    /// wait.
-    ///
-    /// # Errors
-    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn compact(&self) -> Result<(), Error> {
-        self.shared.command(Command::Compact)
-    }
-
     /// Asks what the agent would answer `prompt` after the turn that ended last, on a copy of the
     /// conversation that Codex throws away: nothing of it lands in the thread, and it runs no tools. The
     /// answer is an [`Event::Sampled`]. It is one request to the model, most of it read from the
@@ -519,7 +510,7 @@ mod tests {
     fn live_options() -> Options {
         let path = std::env::var_os("ATROXABOT_CODEX_BIN").map(PathBuf::from).or_else(find_cli);
         let path = path.expect("no Codex binary installed; set ATROXABOT_CODEX_BIN");
-        println!("cli: {} version {}", path.display(), crate::cli_version(&path).unwrap());
+        println!("cli: {}", path.display());
         let home = std::env::var("CODEX_HOME").ok();
         Options {
             cli_path: Some(path),
@@ -664,24 +655,13 @@ mod tests {
         // A turn that is stopped ends as interrupted, also when it is stopped before Codex announced it.
         session.send(&[Input::Text("ping".into())], None).unwrap();
         session.interrupt().unwrap();
-        let ended = |events: &mpsc::Receiver<Event>, until_message: Option<&str>| loop {
+        let ended = loop {
             match events.recv_timeout(Duration::from_secs(120)).expect("nothing came of it") {
-                Event::TurnCompleted { status, .. } if until_message.is_none() => break Some(status),
-                Event::UserMessage { text, .. } if until_message == Some(text.as_str()) => break None,
+                Event::TurnCompleted { status, .. } => break status,
                 Event::Closed { exit_code, error } => panic!("closed early: {exit_code:?} {error:?}"),
                 other => println!("{other:?}"),
             }
         };
-        assert_eq!(ended(&events, None), Some(TurnStatus::Interrupted));
-
-        // A message sent while the conversation is summarised waits for that to end, then starts a turn.
-        session.compact().unwrap();
-        session.send(&[Input::Text("after".into())], None).unwrap();
-        let compacted = ended(&events, None);
-        println!("compaction ended {compacted:?}");
-        assert_ne!(compacted, Some(TurnStatus::Interrupted));
-        ended(&events, Some("after"));
-        session.interrupt().unwrap();
-        assert_eq!(ended(&events, None), Some(TurnStatus::Interrupted));
+        assert_eq!(ended, TurnStatus::Interrupted);
     }
 }

@@ -1,7 +1,7 @@
 //! The transport that drives the user's installed Antigravity CLI (`agy`) through `agy acp`.
 //!
 //! [`connect`] starts the Antigravity binary the user has installed, exactly as published, and talks to it in
-//! the Agent Client Protocol (the `atroxabot-acp` crate, whose types this crate passes on). This crate knows
+//! the Agent Client Protocol (the `atroxabot-acp` crate). This crate knows
 //! what is Antigravity's own: where Google's installer puts `agy`, its command line, and the folder of each
 //! account.
 //!
@@ -18,11 +18,7 @@ mod cli;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub use atroxabot_acp::{
-    ApprovalRequest, Catalog, Decision, Diff, Effort, Error, Event, Info, Input, McpServer, McpTransport, Model,
-    PlanStatus, PlanStep, Question, QuestionRequest, Session, SlashCommand, TokenUsage, Tool, ToolKind, ToolStatus,
-    TurnStatus, Value,
-};
+pub use atroxabot_acp::{Error, Event, Info, McpServer, McpTransport, Session};
 pub use cli::{find_cli, login_args, profile_env, update_args};
 
 /// How to launch the Antigravity binary. `Options::default()` is a plain session in the current directory.

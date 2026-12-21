@@ -809,7 +809,7 @@ impl Chart for ClassChart {
         }
         for ((relation, route), plate) in self.relations.iter().zip(&placed.edges).zip(&plates) {
             let at = route.label;
-            look::on_line_over(&mut scene, at, *plate, &relation.text, self.ground(relation));
+            look::on_line(&mut scene, at, *plate, &relation.text, self.ground(relation));
             if plate.0 > 0.0 {
                 taken.push(Rect::around(at, *plate));
             }

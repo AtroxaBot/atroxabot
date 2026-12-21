@@ -187,19 +187,12 @@ impl Agent {
     }
 
     /// The system prompt of a session working in `folder`: the agent's
-    /// instructions, where it works, and the notes it kept, its own and
-    /// those on that folder's project. The same for every request of a
-    /// session, so the provider's prompt cache keeps serving it.
+    /// instructions, where it works, and `memory`, what it is told of its
+    /// notes: [`Agent::memory_section`] as a session kept it
+    /// ([`crate::Session::memory`]), so the prompt a session is resumed with
+    /// is the one it began with and the provider's prompt cache keeps serving it.
     #[must_use]
-    pub fn system_prompt(&self, folder: &Path) -> String {
-        let memory = self.memory_section(&folder.display().to_string()).unwrap_or_default();
-        self.system_prompt_seeing(folder, &memory)
-    }
-
-    /// The same with `memory` for what it is told of its notes: [`Agent::memory_section`] as a session kept
-    /// it ([`crate::Session::memory`]), so the prompt a session is resumed with is the one it began with.
-    #[must_use]
-    pub fn system_prompt_seeing(&self, folder: &Path, memory: &str) -> String {
+    pub fn system_prompt(&self, folder: &Path, memory: &str) -> String {
         self.system_prompt_with(folder, "", memory)
     }
 
@@ -478,7 +471,7 @@ mod tests {
             memory: false,
             ..Agent::new("Scout")
         };
-        let prompt = agent.system_prompt(Path::new("/work"));
+        let prompt = agent.system_prompt(Path::new("/work"), "");
         assert!(prompt.starts_with("You are Scout. Finds bugs.\n\nBe brief."));
         assert!(prompt.contains("`/work`") && !prompt.contains("voice call"));
     }
@@ -499,7 +492,7 @@ mod tests {
         assert!(at("A worktree.") < at("# Your tools") && at("# Your tools") < at(PROJECT_HEADING.trim()));
         assert!(at("Top rules.") < at("Core rules."), "the nearest folder's come last");
         assert_eq!(prompt.matches("Top rules.").count(), 1, "the same text twice is given once");
-        assert!(agent.system_prompt(&deep).find("# Your tools").is_none(), "only API agents are told");
+        assert!(agent.system_prompt(&deep, "").find("# Your tools").is_none(), "only API agents are told");
         // Outside a repository, only the folder's own files count.
         fs::remove_dir_all(dir.join(".git")).unwrap();
         let alone = project_instructions(&deep);

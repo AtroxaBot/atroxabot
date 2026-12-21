@@ -925,7 +925,7 @@ impl Session {
         };
         // A lead is told how it works after all another session is.
         let lead = self.lead.map_or("", |_| crate::lead::PROMPT);
-        (format!("{}{}{lead}", agent.system_prompt_seeing(&self.folder(), &memory), self.worktree_note()), made)
+        (format!("{}{}{lead}", agent.system_prompt(&self.folder(), &memory), self.worktree_note()), made)
     }
 
     /// What was said so far, as plain text of at most about `budget` bytes

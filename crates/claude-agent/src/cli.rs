@@ -4,16 +4,8 @@ use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
-
-use atroxabot_cli::{preview, run};
 
 use crate::{Error, Options, SystemPrompt};
-
-/// How long `claude -v` may take; a cold start of the binary takes a second or two.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-/// How much of what `claude -v` prints is read, in bytes.
-const VERSION_OUTPUT: u64 = 4096;
 
 /// Finds the installed Claude Code binary: every `PATH` directory first, then the installers' usual locations.
 ///
@@ -43,24 +35,6 @@ pub fn find_cli() -> Option<PathBuf> {
     }
     // Relative PATH entries are skipped: they would probe whatever directory the process happens to be in.
     candidates.into_iter().find(|path| path.is_absolute() && path.is_file())
-}
-
-/// Runs `claude -v` and returns the version number, e.g. `2.1.322`. Waits at most ten seconds.
-///
-/// # Errors
-/// [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows, [`Error::Spawn`] when the binary cannot be started,
-/// [`Error::Version`] when it does not answer in time or prints something else.
-pub fn cli_version(path: &Path) -> Result<String, Error> {
-    let output = run(path, &["-v"], &[], VERSION_TIMEOUT, VERSION_OUTPUT).map_err(Error::from_cli)?;
-    parse_version(&output).ok_or_else(|| Error::Version(format!("unexpected output {:?}", preview(&output))))
-}
-
-/// The leading `major.minor.patch` of `claude -v` output such as `2.1.322 (Claude Code)`.
-fn parse_version(output: &str) -> Option<String> {
-    let token = output.trim().split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
-    let mut parts = token.split('.');
-    let (major, minor, patch) = (parts.next()?, parts.next()?, parts.next()?);
-    (!major.is_empty() && !minor.is_empty() && !patch.is_empty()).then(|| format!("{major}.{minor}.{patch}"))
 }
 
 /// A `Command` for the binary at `path`, run directly and without a console window.
@@ -309,23 +283,6 @@ mod tests {
         let options = Options { resume: Some("x&calc".into()), ..Options::default() };
         assert!(matches!(build_args(&options), Err(Error::InvalidOption(_))));
         assert!(matches!(command(Path::new("C:\\npm\\claude.cmd")), Err(Error::BatchScript(_))));
-        assert!(matches!(cli_version(Path::new("claude.bat")), Err(Error::BatchScript(_))));
         assert!(command(Path::new("C:\\bin\\claude.exe")).is_ok());
-    }
-
-    #[test]
-    fn versions_are_parsed_strictly() {
-        assert_eq!(parse_version("2.1.322 (Claude Code)\n").as_deref(), Some("2.1.322"));
-        assert_eq!(parse_version("10.0.1").as_deref(), Some("10.0.1"));
-        assert_eq!(parse_version("2.1.322.7").as_deref(), Some("2.1.322"));
-        for bad in ["", "claude", "2.1", "2..3", "v2.1.3", "Error: 2.1.3"] {
-            assert_eq!(parse_version(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_missing_binary_is_a_spawn_error() {
-        let missing = env::temp_dir().join("atroxabot-no-such-dir").join("claude.exe");
-        assert!(matches!(cli_version(&missing), Err(Error::Spawn(_))));
     }
 }

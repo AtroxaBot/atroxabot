@@ -23,11 +23,11 @@ mod wav;
 
 use std::fmt;
 
-pub use audio::{Device, input_devices, output_devices};
+pub use audio::{Device, input_devices};
 pub use call::{Call, CallEvent, CallOptions, CallState, Hearing};
 pub use cue::{Cue, play};
 pub use dictation::{Dictation, DictationEvent, Setup};
-pub use provider::{PLAYBACK_RATE, synthesize, transcribe};
+pub use provider::PLAYBACK_RATE;
 
 /// A speech provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

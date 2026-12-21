@@ -295,7 +295,6 @@ impl Inks {
                 Role::Group => tone(0.03),
                 Role::Canvas | Role::OnSolid => self.canvas,
                 Role::Solid => tone(0.88),
-                Role::Good => self.over(t.positive, t.positive[3]),
                 Role::Bad => self.over(t.danger, t.danger[3]),
                 Role::Part(nth) => self.part(nth),
                 Role::Soft(nth) => self.over(self.part(nth), SOFT),
@@ -518,7 +517,7 @@ mod tests {
 
     #[test]
     fn every_kind_an_agent_is_told_of_is_one_that_is_drawn() {
-        let prompt = atroxabot_core::Agent::new("Scout").system_prompt(std::path::Path::new(""));
+        let prompt = atroxabot_core::Agent::new("Scout").system_prompt(std::path::Path::new(""), "");
         let told = prompt.split_once("drawn as a diagram (").and_then(|(_, rest)| rest.split_once(')'));
         let kinds: Vec<&str> = told.map(|(kinds, _)| kinds.split(", ").collect()).unwrap_or_default();
         // The prompt names the kinds in plain words, which cost less than Mermaid's own: what

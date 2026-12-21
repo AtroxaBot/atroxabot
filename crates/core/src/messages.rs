@@ -511,7 +511,7 @@ mod tests {
                 call_id: "t1".into(),
                 output: "A picture.".into(),
                 is_error: false,
-                picture: Some(crate::Picture { media_type: "image/png".into(), data: "AAAA".into() }),
+                picture: Some(crate::responses::Picture { media_type: "image/png".into(), data: "AAAA".into() }),
             },
         ];
         let replay = ResponseRequest { model: "claude-opus-5-5", input: &input, web: true, ..request };

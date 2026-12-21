@@ -136,8 +136,6 @@ pub enum Role {
     Solid,
     /// Words on [`Role::Solid`].
     OnSolid,
-    /// Done, passed, added.
-    Good,
     /// Critical, failed, removed.
     Bad,
     /// The nth of several things side by side (a series, a slice, a lane, a branch, an actor),

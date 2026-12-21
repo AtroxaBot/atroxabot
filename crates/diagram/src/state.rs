@@ -800,7 +800,7 @@ impl Chart for StateChart {
         }
         for ((transition, route), plate) in self.transitions.iter().zip(&placed.edges).zip(&plates) {
             if route.points.len() >= 2 {
-                look::on_line_over(&mut scene, route.label, *plate, &transition.text, self.ground(transition));
+                look::on_line(&mut scene, route.label, *plate, &transition.text, self.ground(transition));
             }
         }
         scene
