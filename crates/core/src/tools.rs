@@ -1464,11 +1464,12 @@ fn plain(html: &str) -> String {
     out.push_str(rest);
     let out = out
         .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'");
+        .replace("&#39;", "'")
+        // Last: `&amp;lt;` is how a page writes "&lt;".
+        .replace("&amp;", "&");
     let mut text = String::with_capacity(out.len());
     let mut blank = 0;
     for line in out.lines() {
@@ -1880,8 +1881,8 @@ mod tests {
         assert_eq!(lines_of("a\nb\nc\n", vec![(4, 2), (0, 1)]), "lines 1, 3");
         assert_eq!(lines_of("a\nb\nc\n", vec![(2, 4)]), "lines 2-3");
         assert_eq!(lines_of("abc", vec![(9, 9)]), "line 1", "a span that is nowhere is no panic");
-        let page = plain("<html><style>p{}</style><p>One &amp; two</p><script>x<y</script><div>Three</div>");
-        assert_eq!(page.trim(), "One & two\n\nThree");
+        let page = plain("<html><style>p{}</style><p>One &amp; two</p><script>x<y</script><div>&amp;lt;</div>");
+        assert_eq!(page.trim(), "One & two\n\n&lt;");
         assert!(fetch("file:///etc/passwd").is_err());
     }
 }
