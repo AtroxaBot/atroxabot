@@ -188,8 +188,18 @@ const RELAYOUT_BUDGET: Duration = Duration::from_millis(2);
 
 /// Layout keys of what a subagent said and did start here, far from any entry's index.
 const SUB_KEYS: usize = 1 << 62;
-/// The layout key, within a subagent, of what it was asked.
-const BRIEF_KEY: usize = usize::MAX / 2;
+/// The layout key, within a subagent, of what it was asked: no block's, and neither of the two a block's row has.
+const BRIEF_KEY: usize = usize::MAX / 4;
+
+/// The layout key of what went in and out of the tool call that is block `block`.
+fn detail_key(block: usize) -> usize {
+    usize::MAX - block
+}
+
+/// The layout key of the lines that call changed.
+fn diff_key(block: usize) -> usize {
+    usize::MAX / 2 - block
+}
 
 /// Whether `call` started a subagent. Not every call with news of a task
 /// did: a command or a monitor sent to the background has some too (saved
@@ -485,7 +495,7 @@ pub(super) struct Thread {
     fresh: bool,
     /// Whether the view stays at the newest message as it grows.
     pub follow: bool,
-    /// Layouts by (entry, block); block `usize::MAX` is a tool's detail.
+    /// Layouts by (entry, block), and by [`detail_key`], [`diff_key`] and [`BRIEF_KEY`] in the block's place.
     cache: HashMap<(usize, usize), Cached>,
     /// What each tool call's row shows, by (entry, block).
     rows: HashMap<(usize, usize), Row>,
@@ -2673,7 +2683,7 @@ impl Thread {
         let top = y;
         y += 28.0;
         if open && changed.is_some() {
-            let lines = (key.0, usize::MAX / 2 - key.1);
+            let lines = (key.0, diff_key(key.1));
             let height = self.diff(p, lines, call, width - 46.0).height;
             let frame = Rect::new(x + 22.0, y + 2.0, width - 22.0, height + 20.0);
             p.bordered(frame, t.code_bg, theme::RADIUS_SM, 1.0, t.border);
@@ -2687,7 +2697,7 @@ impl Thread {
             // An edit that said nothing has nothing to show here.
             let nothing = changed.is_some() && call.output.as_deref().is_none_or(str::is_empty);
             if !nothing {
-                let said = (key.0, usize::MAX - key.1);
+                let said = (key.0, detail_key(key.1));
                 let height = self.detail(p, said, call, changed.is_some(), width - 46.0).height;
                 let frame = Rect::new(x + 22.0, y + 2.0, width - 22.0, height + 20.0);
                 p.bordered(frame, t.code_bg, theme::RADIUS_SM, 1.0, t.border);
@@ -2863,6 +2873,14 @@ mod tests {
         assert!(matches!(&opened[..], [Action::OpenLink(link)] if link == "https://example.com"));
         let copied = click(1, "```\nls\n```", (580.0, 42.0));
         assert!(matches!(&copied[..], [Action::Copy(code)] if code.trim() == "ls"));
+    }
+
+    #[test]
+    fn a_subagents_brief_never_shares_a_layout_with_what_it_did() {
+        // An edit as the first thing it did had the brief's key: each threw the other's layout away.
+        for block in 0..10_000 {
+            assert!(![block, detail_key(block), diff_key(block)].contains(&BRIEF_KEY), "{block}");
+        }
     }
 
     #[test]
