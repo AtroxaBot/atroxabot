@@ -10,7 +10,10 @@
 //! A digit picks the option with that number, and the number after the last
 //! option puts the caret in the line for an answer of the user's own, as a
 //! click there does. In that line a digit is a digit: an answer can start
-//! with one.
+//! with one. It wraps and grows with what is written there (Shift+Enter
+//! starts a new line), and takes what the user says to it (`place.rs`):
+//! Enter and Esc are about that while they speak, as the foot of the card
+//! says, and an option they pick instead takes the words' place.
 
 use std::path::{Path, PathBuf};
 
@@ -21,17 +24,23 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
-use super::widgets::line_field;
+use super::widgets::Scroll;
 use crate::doc::Doc;
 use crate::editor::Editor;
+use crate::heard;
 use crate::paint::{Painter, Rect, fade, mix};
+use crate::text::TextLayout;
 use crate::theme;
-use crate::ui::{ButtonStyle, Ui, button, edit_key, edit_secret, icon, id};
+use crate::ui::{ButtonStyle, DRAG_SCROLL, Ui, button, edit_key, edit_secret, icon, id, move_line, past};
 
 /// The tool whose calls are questions.
 pub(super) const TOOL: &str = "AskUserQuestion";
 /// Most questions of one card, and most options of one question, that are shown.
 const MOST: usize = 8;
+/// How tall the line for an answer of the user's own is with one line in it, and how many of them show at
+/// most: from there on it scrolls.
+const LINE_H: f32 = 38.0;
+const MAX_LINES: usize = 6;
 
 /// One question.
 struct Question {
@@ -77,6 +86,8 @@ pub(super) fn first(input: &str) -> String {
 pub(super) struct QuestionForm {
     /// The approval (the call) these answer.
     pub ask: String,
+    /// The session whose agent asks: another session's may ask under the same id.
+    pub session: String,
     questions: Vec<Question>,
     /// The question shown.
     step: usize,
@@ -92,6 +103,20 @@ pub(super) struct QuestionForm {
     folder: PathBuf,
     /// The words of a question as they were laid out, and which question's.
     asked: Option<(usize, Doc)>,
+    /// The answer of the user's own as it was drawn.
+    line: OwnLine,
+}
+
+/// How the answer of the user's own was drawn, and how far it is scrolled.
+#[derive(Default)]
+struct OwnLine {
+    /// Of which question, and its text laid out.
+    layout: Option<(usize, TextLayout)>,
+    scroll: Scroll,
+    /// Which question, caret and length the view last followed.
+    followed: Option<(usize, usize, usize)>,
+    /// The mouse went down in it and marks what it goes over.
+    marking: bool,
 }
 
 /// What a frame of the card came to.
@@ -102,6 +127,11 @@ pub(super) struct Drawn {
     pub verdict: Option<Verdict>,
     /// A link in the question's words that was clicked.
     pub link: Option<String>,
+    /// The button that sends was clicked while the user speaks to the card: the answer goes once it is
+    /// written, as with Enter.
+    pub goes: bool,
+    /// The user picked an option in the place of what they were saying.
+    pub unsays: bool,
 }
 
 /// A radio button or a checkbox at `center`, `on` or not.
@@ -130,6 +160,7 @@ impl QuestionForm {
         }
         Some(Self {
             ask: ask.id.clone(),
+            session: String::new(),
             step: 0,
             picks: questions.iter().map(|question| vec![false; question.options.len()]).collect(),
             others: questions.iter().map(|_| Editor::default()).collect(),
@@ -137,7 +168,39 @@ impl QuestionForm {
             writing: false,
             folder: folder.to_owned(),
             asked: None,
+            line: OwnLine::default(),
         })
+    }
+
+    /// These, asked in `session`.
+    pub fn asked_in(mut self, session: &str) -> Self {
+        session.clone_into(&mut self.session);
+        self
+    }
+
+    /// Whether these answer the approval `ask` of `session`.
+    pub fn is_of(&self, session: &str, ask: &str) -> bool {
+        self.session == session && self.ask == ask
+    }
+
+    /// Which question shows.
+    pub fn step(&self) -> usize {
+        self.step
+    }
+
+    /// Whether the answer to the question shown is kept off the screen as it is typed.
+    pub fn hides(&self) -> bool {
+        self.questions.get(self.step).is_some_and(|question| question.secret)
+    }
+
+    /// The line for an answer of the user's own to question `step`.
+    pub fn own_answer(&mut self, step: usize) -> Option<&mut Editor> {
+        self.others.get_mut(step)
+    }
+
+    /// The user said an answer of their own to question `step`: it is in its line.
+    pub fn said(&mut self, step: usize) {
+        self.typed_in(step);
     }
 
     /// Has the question's words laid out again: they show differently now
@@ -150,7 +213,8 @@ impl QuestionForm {
     /// own, so that what is typed is written there, a digit too: the user
     /// went there, something is written there, or there is nothing to pick.
     fn writes(&self) -> bool {
-        self.writing || self.writes_only() || self.others.get(self.step).is_some_and(|other| !other.text().is_empty())
+        let own = |other: &Editor| !other.text().is_empty() || other.heard.is_some();
+        self.writing || self.writes_only() || self.others.get(self.step).is_some_and(own)
     }
 
     /// Whether the question shown has nothing to pick: its answer is only written.
@@ -229,7 +293,7 @@ impl QuestionForm {
 
     /// Enter, or the button: on to the next open question, or, with every
     /// one answered, the answers to send.
-    fn advance(&mut self, input: &str) -> Option<Verdict> {
+    pub fn advance(&mut self, input: &str) -> Option<Verdict> {
         self.answer(self.step)?;
         if self.complete() {
             return Some(self.verdict(input));
@@ -278,14 +342,19 @@ impl QuestionForm {
     /// The user typed an answer of their own: the caret is in its line, and
     /// where one option is picked, it gives way.
     fn typed(&mut self) {
-        let single = self.questions.get(self.step).is_some_and(|question| !question.multi);
-        let own = self.others.get(self.step).is_some_and(|other| !other.text().trim().is_empty());
-        if self.others.get(self.step).is_some_and(|other| !other.text().is_empty()) {
+        self.typed_in(self.step);
+    }
+
+    /// The same in the line of question `step`.
+    fn typed_in(&mut self, step: usize) {
+        let single = self.questions.get(step).is_some_and(|question| !question.multi);
+        let own = self.others.get(step).is_some_and(|other| !other.text().trim().is_empty());
+        if step == self.step && self.others.get(step).is_some_and(|other| !other.text().is_empty()) {
             self.writing = true;
         }
         if single
             && own
-            && let Some(picks) = self.picks.get_mut(self.step)
+            && let Some(picks) = self.picks.get_mut(step)
         {
             picks.fill(false);
         }
@@ -308,7 +377,19 @@ impl QuestionForm {
         let alone = !(mods.control_key() || mods.alt_key() || mods.super_key());
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => return Some(Verdict::Deny(DISMISSED.to_owned())),
+            Key::Named(NamedKey::Enter) if mods.shift_key() && !self.hides() && self.writes() => {
+                self.insert("\n");
+            }
             Key::Named(NamedKey::Enter) => return self.advance(input),
+            // Between the lines of a longer answer.
+            Key::Named(key @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) if self.writes() => {
+                if let Some((of, layout)) = &self.line.layout
+                    && *of == self.step
+                    && let Some(own) = self.others.get_mut(self.step).filter(|own| own.heard.is_none())
+                {
+                    move_line(own, layout, *key == NamedKey::ArrowUp, mods.shift_key());
+                }
+            }
             Key::Named(NamedKey::Tab) => {
                 self.turn_to((self.step + if mods.shift_key() { count - 1 } else { 1 }) % count);
             }
@@ -344,7 +425,9 @@ impl QuestionForm {
         self.step = self.step.min(self.questions.len().saturating_sub(1));
         let step = self.step;
         let writes = self.writes();
-        let Some(question) = self.questions.get(step) else { return Drawn { top: bottom, verdict: None, link: None } };
+        let Some(question) = self.questions.get(step) else {
+            return Drawn { top: bottom, verdict: None, link: None, goes: false, unsays: false };
+        };
         // The question's words, laid out once: again for another question, width or scale.
         let room = width - 40.0;
         if self.asked.as_ref().is_none_or(|(of, words)| *of != step || !words.fits(room, p.scale)) {
@@ -357,7 +440,21 @@ impl QuestionForm {
         // Their line goes under the head, and the questions move down for it.
         let said = said.trim();
         let lead = if said.is_empty() || question.text.starts_with(said) { 0.0 } else { 18.0 };
-        let height = 50.0 + lead + asked_h + 14.0 + options_h + 42.0 + 60.0;
+        // The answer of the user's own takes as many lines as it needs. The sound of what they say has its
+        // room at the end whether they speak or not, so that no word moves as they begin.
+        // A secret one shows as stars, as an API key does in the settings: the text itself is only what is sent.
+        let own_line = self.others.get(step).map(|own| {
+            let room = Some(width - 24.0 - 56.0 - heard::ROOM);
+            if question.secret {
+                own.masked().lay_out(p, theme::SMALL, room)
+            } else {
+                own.lay_out(p, theme::SMALL, room)
+            }
+        });
+        let more_h = own_line
+            .as_ref()
+            .map_or(0.0, |line| (line.line_count().clamp(1, MAX_LINES) - 1) as f32 * line.line_height());
+        let height = 50.0 + lead + asked_h + 14.0 + options_h + LINE_H + more_h + 4.0 + 60.0;
         let card = Rect::new(x, bottom - height, width, height);
         let appear = ui.appear(id(("question", &self.ask)));
         p.shadow(
@@ -449,7 +546,9 @@ impl QuestionForm {
         }
         // An answer of the user's own: typing anything writes here, and a click or the line's
         // number puts the caret here, where a digit is written too.
-        let other = Rect::new(card.x + 12.0, y, width - 24.0, 38.0);
+        let other = Rect::new(card.x + 12.0, y, width - 24.0, LINE_H + more_h);
+        let hears = self.others.get(step).is_some_and(|own| own.heard.is_some());
+        let hears_words = self.others.get(step).is_some_and(Editor::hears_words);
         let own = self.others.get(step).is_some_and(|other| !other.text().trim().is_empty());
         let caret = ui.anim(id(("question-line", &self.ask, step)), f32::from(u8::from(own || writes)));
         p.bordered(other, t.bg, theme::RADIUS, 1.0, mix(t.border, t.border_focus, caret));
@@ -462,22 +561,26 @@ impl QuestionForm {
             ui.cursor = CursorIcon::Text;
             entered = ui.pressed;
         }
-        if let Some(editor) = self.others.get_mut(step) {
+        if let (Some(editor), Some(layout)) = (self.others.get_mut(step), own_line) {
             let field = Rect::new(other.x + 44.0, other.y, other.w - 56.0, other.h);
+            if self.line.followed.is_some_and(|(of, ..)| of != step) {
+                self.line = OwnLine::default();
+            }
             // With nothing to pick, or with the caret here, the answer is only typed.
             let hint = if writes { "Type your answer" } else { "Something else: just type" };
             if question.secret {
-                // Stars, as an API key is in the settings: the text itself is only what is sent.
                 let mut shown = editor.masked();
-                line_field(p, ui, field, &mut shown, (hint, theme::SMALL), writes);
+                self.line.draw(p, ui, field, (step, &mut shown), layout, hint, writes);
                 editor.follow(&shown);
             } else {
-                line_field(p, ui, field, editor, (hint, theme::SMALL), writes);
+                self.line.draw(p, ui, field, (step, editor), layout, hint, writes);
             }
         }
 
         let foot = card.bottom() - 46.0;
-        let keys = if writes || question.options.len() < 2 {
+        let keys = if hears {
+            "↵ to go on, esc to cancel"
+        } else if writes || question.options.len() < 2 {
             "↵ to go on, esc to dismiss"
         } else {
             "1 to pick, ↵ to go on, esc to dismiss"
@@ -486,16 +589,20 @@ impl QuestionForm {
         let answered = self.answer(step).is_some();
         let sends = answered && self.complete();
         let go = Rect::new(card.right() - 16.0 - 124.0, foot, 124.0, 32.0);
-        let mut verdict = None;
+        let (mut verdict, mut goes, mut unsays) = (None, false, false);
         if button(
             p,
             ui,
             go,
             if sends || self.questions.len() == 1 { "Send answer  ↵" } else { "Next  ↵" },
             ButtonStyle::Primary,
-            answered,
+            answered || hears_words,
         ) {
-            verdict = self.advance(input);
+            if hears {
+                goes = true;
+            } else {
+                verdict = self.advance(input);
+            }
         }
         if button(p, ui, Rect::new(go.x - 92.0, foot, 84.0, 32.0), "Dismiss", ButtonStyle::Ghost, true) {
             verdict = Some(Verdict::Deny(DISMISSED.to_owned()));
@@ -508,9 +615,90 @@ impl QuestionForm {
             self.turn_to(index);
         }
         if let Some(option) = picked {
+            // One answer, not two: with one to pick, the words they were saying give way to it.
+            unsays = hears && !self.questions.get(step).is_some_and(|question| question.multi);
             self.pick(option);
         }
-        Drawn { top: card.y - 6.0, verdict, link }
+        Drawn { top: card.y - 6.0, verdict, link, goes, unsays }
+    }
+}
+
+impl OwnLine {
+    /// Draws what `editor` holds, which is `layout`, in `field`: the answer of the user's own to question
+    /// `step`. The mouse places the caret and marks, and the view follows the caret in one taller than shows.
+    #[allow(clippy::too_many_arguments, reason = "where, what and how; a struct would only rename them")]
+    fn draw(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        field: Rect,
+        (step, editor): (usize, &mut Editor),
+        layout: TextLayout,
+        hint: &str,
+        focused: bool,
+    ) {
+        let t = p.theme;
+        let line_h = layout.line_height();
+        let above = (LINE_H - line_h) * 0.5;
+        let text = Rect::new(field.x, field.y + above, field.w - heard::ROOM, field.h - 2.0 * above);
+        // The view goes along with the caret, wherever the keys, the mouse or the words took it.
+        self.scroll.finish(ui, layout.height(), text.h);
+        let caret = layout.caret(editor.shown_caret());
+        let now = Some((step, editor.shown_caret(), editor.shown().len()));
+        if self.followed != now {
+            self.followed = now;
+            self.scroll.reveal(caret.1, caret.1 + line_h, text.h);
+            self.scroll.settle();
+        }
+        let origin = (text.x, text.y - self.scroll.update(ui, ui.hovered(field)));
+
+        // While the user speaks to it, its caret is where the words go.
+        if ui.pressed && ui.hovered(field) && editor.heard.is_none() {
+            self.marking = true;
+        } else if !ui.down {
+            self.marking = false;
+        }
+        if self.marking && ui.clicks < 2 {
+            let beyond = past(ui.mouse.1, text.y, text.bottom());
+            if !ui.pressed && beyond != 0.0 {
+                self.scroll.nudge(beyond * ui.dt * DRAG_SCROLL);
+                ui.animating = true;
+            }
+        }
+        if self.marking && (ui.pressed || ui.clicks < 2) {
+            let at = layout.hit(ui.mouse.0 - origin.0, ui.mouse.1.clamp(text.y, text.bottom() - 1.0) - origin.1);
+            editor.set_cursor(at, !ui.pressed || ui.mods.shift_key());
+            if ui.pressed && ui.clicks == 2 {
+                editor.select_word();
+            }
+            if ui.pressed {
+                ui.last_edit = ui.time;
+            }
+        }
+
+        let clip = p.push_clip(Rect::new(field.x - 2.0, text.y, field.w + 2.0, text.h));
+        if editor.shown().is_empty() {
+            let hint = editor.heard.as_ref().map_or(hint, |heard| heard.hint);
+            p.label(hint, theme::SMALL, origin.0, origin.1, t.text_faint);
+        }
+        let selection = editor.selection();
+        if focused && !selection.is_empty() && !editor.hears_words() {
+            for (x0, x1, y) in layout.selection_spans(selection.start, selection.end, false) {
+                p.rect(Rect::new(origin.0 + x0, origin.1 + y, x1 - x0, line_h), t.selection, 2.0);
+            }
+        }
+        editor.draw_text(p, &layout, origin);
+        if focused && ui.caret_visible() {
+            let (x, y) = layout.caret(editor.shown_caret());
+            p.rect(Rect::new(origin.0 + x, origin.1 + y + line_h * 0.5 - 8.0, 1.5, 16.0), t.accent, 0.0);
+        }
+        p.set_clip(clip);
+        self.scroll.bar(p, ui, Rect::new(field.x, text.y, field.w + 8.0, text.h), layout.height());
+        if let Some(heard) = &editor.heard {
+            let w = heard::ROOM - 10.0;
+            heard.draw(p, ui, Rect::new(field.right() - w, field.bottom() - LINE_H * 0.5 - 13.0, w, 26.0));
+        }
+        self.layout = Some((step, layout));
     }
 }
 
@@ -640,6 +828,59 @@ mod tests {
         form.pick(1);
         let (picked, _) = frame(&mut form, &mut ui, &input);
         assert!(!form.writes() && picked != writing);
+    }
+
+    #[test]
+    fn a_longer_answer_wraps_and_the_card_grows_with_it() {
+        let input = json!({ "questions": [{ "question": "Which?", "options": [{ "label": "This" }] }] });
+        let mut form = QuestionForm::new(&ask(&input), Path::new("")).expect("a question");
+        let mut ui = Ui::default();
+        let empty = frame(&mut form, &mut ui, &input).1.top;
+        form.insert("One line.");
+        assert_eq!(frame(&mut form, &mut ui, &input).1.top.to_bits(), empty.to_bits(), "one line takes no more room");
+        form.insert("\nAnd a second.");
+        let two = frame(&mut form, &mut ui, &input).1.top;
+        assert!(two < empty, "the card grows upwards");
+        // Many lines: it stops growing, and the view is at the caret.
+        form.insert(&"\nOne more.".repeat(30));
+        let many = frame(&mut form, &mut ui, &input).1.top;
+        let line = empty - two;
+        assert!((empty - many - line * (MAX_LINES - 1) as f32).abs() < 0.01);
+        assert!(form.line.scroll.at_end());
+        form.others[0].set_cursor(0, false);
+        frame(&mut form, &mut ui, &input);
+        assert!(!form.line.scroll.at_end(), "back at the start with the caret");
+        assert_eq!(form.answer(0).map(|own| own.lines().count()), Some(32), "and all of it is the answer");
+    }
+
+    #[test]
+    fn while_the_user_speaks_the_button_sends_what_they_say_and_an_option_takes_its_place() {
+        let one = json!({ "question": "Which?", "options": [{ "label": "This" }] });
+        let mut many = one.clone();
+        many["multiSelect"] = json!(true);
+        for (question, gives_way) in [(one, true), (many, false)] {
+            let input = json!({ "questions": [question] });
+            let mut form = QuestionForm::new(&ask(&input), Path::new("")).expect("a question");
+            let hearing = heard::Heard { sure: "Neither".into(), listening: true, ..heard::Heard::default() };
+            form.others[0].heard = Some(hearing);
+            let mut ui = Ui::default();
+            // A click is a press and letting go, on the same spot. The card is 600 wide from 100, and ends at 500.
+            let mut click = |form: &mut QuestionForm, at: (f32, f32)| {
+                ui.mouse = at;
+                ui.press(ui.time + 10.0);
+                frame(form, &mut ui, &input);
+                (ui.down, ui.pressed, ui.released) = (false, false, true);
+                let drawn = frame(form, &mut ui, &input).1;
+                ui.released = false;
+                drawn
+            };
+            let sent = click(&mut form, (100.0 + 600.0 - 60.0, 500.0 - 30.0));
+            assert!(sent.goes && sent.verdict.is_none() && !sent.unsays, "it goes once it is written");
+            // The option is the row above the line: 43 further up.
+            let picked = click(&mut form, (400.0, 500.0 - 85.0 - 43.0));
+            assert_eq!((picked.unsays, picked.goes), (gives_way, false));
+            assert_eq!(form.answer(0).as_deref(), Some("This"));
+        }
     }
 
     #[test]

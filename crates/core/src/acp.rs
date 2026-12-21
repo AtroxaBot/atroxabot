@@ -383,7 +383,7 @@ impl AcpAgent {
     /// # Errors
     /// The process has ended.
     pub fn follow_up(&self, message: FollowUp) -> Result<(), sdk::Error> {
-        let (id, input) = (message.id.clone(), input(&message.text, &message.files));
+        let (id, input) = (message.id.clone(), input(&message.told(), &message.files));
         lock(&self.shared).follow_ups.insert(id.clone(), message);
         self.session.steer(&input, &id)
     }
@@ -431,7 +431,7 @@ impl AcpAgent {
             (Some(_), _) => self.session.answer(id, None),
             (None, Verdict::Allow | Verdict::Answer(_)) => self.session.respond(id, sdk::Decision::Accept),
             (None, Verdict::AllowAlways) => self.session.respond(id, sdk::Decision::AcceptForSession),
-            (None, Verdict::Deny(_)) => self.session.respond(id, sdk::Decision::Decline),
+            (None, Verdict::Deny(_) | Verdict::Refuse(_)) => self.session.respond(id, sdk::Decision::Decline),
         };
     }
 
@@ -727,9 +727,9 @@ impl Mapper {
             // A message handed over during the turn is taken in: the model reads it here.
             sdk::Event::UserMessage { client_id: Some(id) } => {
                 let taken = lock(&self.shared).follow_ups.remove(&id);
-                if let Some(FollowUp { id, text, files }) = taken {
+                if let Some(message) = taken {
                     self.text_of = None;
-                    out.push(AgentEvent::FollowUp { id, text, note: String::new(), files });
+                    out.push(message.taken());
                 }
             }
             sdk::Event::TextDelta { message_id, text } => {
@@ -1088,7 +1088,7 @@ mod tests {
         );
 
         mapper.map(sdk::Event::TurnStarted);
-        let follow_up = FollowUp { id: "f1".into(), text: "Also the docs".into(), files: Vec::new() };
+        let follow_up = FollowUp { id: "f1".into(), text: "Also the docs".into(), ..FollowUp::default() };
         lock(&mapper.shared).follow_ups.insert("f1".into(), follow_up);
         let taken = mapper.map(sdk::Event::UserMessage { client_id: Some("f1".into()) });
         assert!(matches!(&taken[..], [AgentEvent::FollowUp { id, text, .. }] if id == "f1" && text == "Also the docs"));

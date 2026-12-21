@@ -194,6 +194,15 @@ impl Session {
         self.shared.reply(|machine| machine.answer(request_id, answers))
     }
 
+    /// Answers the [`Event::HostCall`] with this `request_id`: what the tool `said`, or why it `failed`.
+    ///
+    /// # Errors
+    /// [`Error::UnknownRequest`] when no such call is pending, [`Error::Closed`] after the session closed,
+    /// [`Error::Io`] when the write fails.
+    pub fn host_answer(&self, request_id: &str, said: &str, failed: bool) -> Result<(), Error> {
+        self.shared.reply(|machine| machine.host_answer(request_id, said, failed))
+    }
+
     /// Changes the model and the effort the following turns are started with; `None` leaves the choice to
     /// Codex. A message that already waits for its turn goes with them too.
     pub fn retune(&self, model: Option<String>, effort: Option<String>) {

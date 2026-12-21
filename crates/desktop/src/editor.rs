@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use crate::font::{is_emoji_joiner, is_regional_indicator};
+use crate::heard::Heard;
 
 /// An editable string with a caret and an optional selection.
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,8 @@ pub struct Editor {
     /// How far a field that shows it on one line slid it to the left, as last drawn: kept, so that the
     /// text moves only as far as the caret needs and not under a click.
     slide: f32,
+    /// What the user says to it right now, which shows at the caret and is not in the text yet.
+    pub heard: Option<Heard>,
 }
 
 /// How many changes can be taken back.
@@ -309,6 +312,8 @@ impl Editor {
             filter: self.filter,
             past: Past::default(),
             slide: self.slide,
+            // Nobody speaks to a field that hides its text.
+            heard: None,
         }
     }
 

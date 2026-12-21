@@ -72,6 +72,15 @@ fn pixel_size() -> (u32, u32) {
 #[test]
 #[ignore = "draws on the GPU; run by hand to look at the design"]
 fn snapshots() {
+    // Every scene is an app of its own, all of them at once: more than the stack of a test's thread holds.
+    let drawn = std::thread::Builder::new().stack_size(64 << 20).spawn(draw_scenes).expect("a thread").join();
+    if let Err(why) = drawn {
+        std::panic::resume_unwind(why);
+    }
+}
+
+/// Draws every scene of the app.
+fn draw_scenes() {
     let Some(dir) = std::env::var_os("ATROXABOT_SNAPSHOTS").map(PathBuf::from) else { return };
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
@@ -480,8 +489,8 @@ fn snapshots() {
             .to_string(),
             ..Ask::default()
         });
-        if let Some(ask) = own.thread().and_then(|thread| thread.asks.first()).cloned()
-            && own.asks_question(&ask)
+        if let Some((session, ask)) = own.facing_ask()
+            && own.asks_question(&session, &ask)
             && let Some(form) = &mut own.question
         {
             form.insert("2, as the style guide says");
@@ -638,7 +647,12 @@ fn snapshots() {
             let reply = |blocks, model: &str, usage, cost| {
                 Entry::from(Reply { blocks, model: model.into(), usage, cost, at: unix_now(), ..Reply::default() })
             };
-            let asked = |text: &str| Entry::User { text: text.into(), note: String::new(), files: Vec::new() };
+            let asked = |text: &str| Entry::User {
+                text: text.into(),
+                note: String::new(),
+                files: Vec::new(),
+                by: atroxabot_core::Sender::default(),
+            };
             thread.session.entries.extend([
                 asked("Fill in the form in docs/"),
                 reply(blocks, "claude-opus-5-5", usage(412_000, 9_600, 361_000, 38_000), 1.42),
@@ -821,10 +835,10 @@ fn snapshots() {
             shell
         };
         let mut speech_language = speaks(false);
-        speech_language.open_menu(Menu::SpeechLanguage, Rect::new(905.0, 404.0, 240.0, 40.0));
+        speech_language.open_menu(Menu::SpeechLanguage, Rect::new(905.0, 330.0, 240.0, 40.0));
         // What becomes of the other programs' sound while the user speaks.
         let mut speech_quiet = written(false);
-        speech_quiet.open_menu(Menu::SpeechQuiet, Rect::new(905.0, 294.0, 240.0, 40.0));
+        speech_quiet.open_menu(Menu::SpeechQuiet, Rect::new(905.0, 274.0, 240.0, 40.0));
         // The user speaks to the message box: what is heard so far, what may still change, and the row
         // that ends it; then the same while it is written down and tidied.
         let speaking = |heard: (&str, &str), phase: u8| {
@@ -1426,11 +1440,7 @@ fn snapshots() {
         ];
         let screens = screens.into_iter().map(|(name, shell)| (name, shell, (-1.0, -1.0))).chain(hovered);
         for (name, mut shell, mouse) in screens {
-            settle(&mut shell);
-            let pixels = frame(&mut gpu, &fonts, scheme, mouse, &mut |p, ui, view| {
-                shell.draw(p, ui, view, scheme, &mut Vec::new());
-            });
-            write_png(&dir.join(format!("{name}-{}.png", scheme.key())), pixel_size(), &pixels);
+            save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, mouse);
         }
         // The pill over other programs: listening with words, without, working, words that take their time,
         // and what became of it.
@@ -1483,6 +1493,52 @@ fn snapshots() {
         let pixels = draw(&mut scrolled);
         write_png(&dir.join(format!("panel-scrolled-{}.png", scheme.key())), pixel_size(), &pixels);
     }
+}
+
+/// The scenes of an agent's lead, which `lead_scenes.rs` makes.
+#[test]
+#[ignore = "draws on the GPU; run by hand to look at the design"]
+fn snapshots_of_the_lead() {
+    let Some(dir) = std::env::var_os("ATROXABOT_SNAPSHOTS").map(PathBuf::from) else { return };
+    let Some(mut gpu) = Offscreen::new() else { return };
+    std::fs::create_dir_all(&dir).expect("snapshot folder");
+    let fonts = Fonts::load();
+    for scheme in Scheme::ALL {
+        for (name, mut shell, mouse) in super::lead_scenes::scenes() {
+            save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, mouse);
+        }
+    }
+}
+
+/// The user speaks to a text box that is not the message box: `place_scenes.rs` makes the scenes.
+#[test]
+#[ignore = "draws on the GPU; run by hand to look at the design"]
+fn snapshots_of_speaking() {
+    let Some(dir) = std::env::var_os("ATROXABOT_SNAPSHOTS").map(PathBuf::from) else { return };
+    let Some(mut gpu) = Offscreen::new() else { return };
+    std::fs::create_dir_all(&dir).expect("snapshot folder");
+    let fonts = Fonts::load();
+    for scheme in Scheme::ALL {
+        for (name, mut shell) in super::place_scenes::scenes() {
+            save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, (-1.0, -1.0));
+        }
+    }
+}
+
+/// Draws the scene `name` with the mouse at `mouse`, and saves it in `dir`.
+fn save(
+    gpu: &mut Offscreen,
+    fonts: &Fonts,
+    scheme: Scheme,
+    (dir, name): (&Path, &str),
+    shell: &mut Shell,
+    mouse: (f32, f32),
+) {
+    settle(shell);
+    let pixels = frame(gpu, fonts, scheme, mouse, &mut |p, ui, view| {
+        shell.draw(p, ui, view, scheme, &mut Vec::new());
+    });
+    write_png(&dir.join(format!("{name}-{}.png", scheme.key())), pixel_size(), &pixels);
 }
 
 /// A diff as git prints it.

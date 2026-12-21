@@ -40,11 +40,12 @@ use crate::agent::{Autonomy, FOLLOW_UP};
 use crate::attach;
 use crate::client::{Client, Model};
 use crate::error::Error;
+use crate::lead;
 use crate::mcp::{McpHub, McpTool};
 use crate::responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,
 };
-use crate::session::{Block, ContextPart, Entry, Reply, Session, Spending, Spent, ToolUse};
+use crate::session::{Block, ContextPart, Entry, Reply, Sender, Session, Spending, Spent, ToolUse};
 use crate::tools::{self, Risk, Workspace};
 
 /// Most model requests one turn may make before it is stopped.
@@ -224,6 +225,16 @@ pub enum AgentEvent {
     },
     /// Everything before the latest prompt was summarised to this.
     Summarized(String),
+    /// The agent's lead calls one of the app's own tools ([`crate::lead`]): the app does it, and
+    /// answers under the call's `id` with [`Verdict::Answer`], or [`Verdict::Refuse`] for a call that failed.
+    Host {
+        /// What the answer refers to.
+        id: String,
+        /// The tool, by its own name ([`crate::lead::NAMES`]).
+        name: String,
+        /// Its arguments as JSON text.
+        input: String,
+    },
     /// A tool call needs the user's approval: answer with a [`Verdict`].
     Permission(Ask),
     /// A pending approval is no longer needed.
@@ -275,6 +286,8 @@ pub enum AgentEvent {
         note: String,
         /// The files that go with it.
         files: Vec<String>,
+        /// Who wrote it.
+        by: Sender,
     },
     /// How many messages the user sent during the turn are still to be
     /// answered, in turns of their own that follow at once. Comes just
@@ -350,6 +363,28 @@ pub struct FollowUp {
     pub text: String,
     /// The files that go with it.
     pub files: Vec<String>,
+    /// Who wrote it, when that is not the user.
+    pub by: Sender,
+}
+
+impl FollowUp {
+    /// What the model is told before a message that is not the user's; empty for one that is, which
+    /// each engine introduces in its own way.
+    pub(crate) fn note(&self) -> &'static str {
+        if self.by == Sender::Lead { lead::FROM_LEAD_MEANWHILE } else { "" }
+    }
+
+    /// That a turn took it in, of an engine that introduces the user's messages itself.
+    pub(crate) fn taken(self) -> AgentEvent {
+        let note = self.note().to_owned();
+        let Self { id, text, files, by } = self;
+        AgentEvent::FollowUp { id, text, note, files, by }
+    }
+
+    /// The words as an engine takes them that is sent nothing else beside them.
+    pub(crate) fn told(&self) -> String {
+        if self.note().is_empty() { self.text.clone() } else { format!("{}\n\n{}", self.note(), self.text) }
+    }
 }
 
 /// Where an account's plan limits stand, as its provider reports them.
@@ -428,6 +463,9 @@ pub enum Verdict {
     Answer(String),
     /// Do not run it; the text is why, in the user's words (or [`DISMISSED`]), for the model to read.
     Deny(String),
+    /// Do not run it; the text is all the model reads: the agent's lead said no, or a call of the
+    /// lead's own tools ([`AgentEvent::Host`]) failed.
+    Refuse(String),
 }
 
 impl Session {
@@ -578,8 +616,9 @@ impl Session {
                 call.denied = true;
             }
             AgentEvent::Model(model) => self.model.clone_from(model),
-            AgentEvent::FollowUp { text, note, files, .. } => {
-                self.entries.push(Entry::User { text: text.clone(), note: note.clone(), files: files.clone() });
+            AgentEvent::FollowUp { text, note, files, by, .. } => {
+                let (text, note, files) = (text.clone(), note.clone(), files.clone());
+                self.entries.push(Entry::User { text, note, files, by: *by });
             }
             AgentEvent::Queued(_)
             | AgentEvent::Commands(_)
@@ -591,6 +630,7 @@ impl Session {
             | AgentEvent::Aside { .. }
             | AgentEvent::Warning(_)
             | AgentEvent::Working
+            | AgentEvent::Host { .. }
             | AgentEvent::Permission(_)
             | AgentEvent::PermissionGone(_)
             | AgentEvent::Status(_)
@@ -645,7 +685,12 @@ impl Session {
             let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
             self.title = line.chars().take(60).collect();
         }
-        self.entries.push(Entry::User { text: text.to_owned(), note: note.to_owned(), files: Vec::new() });
+        self.told(Sender::User, text, note);
+    }
+
+    /// Adds a message that may be another's than the user's: such a one names no session.
+    pub fn told(&mut self, by: Sender, text: &str, note: &str) {
+        self.entries.push(Entry::User { text: text.to_owned(), note: note.to_owned(), files: Vec::new(), by });
         self.updated = crate::session::unix_now();
     }
 }
@@ -943,6 +988,10 @@ impl ApiEngine {
         // A provider's own web search comes last: what stands before it is every session's.
         if self.client.searches() {
             definitions.push(crate::deepseek::search_tool());
+        }
+        // And a lead's after everything another session has.
+        if session.lead.is_some() {
+            definitions.extend(lead::definitions());
         }
         Offered {
             definitions,
@@ -1372,9 +1421,10 @@ impl ApiEngine {
             return false;
         }
         let taken = inbox.take_follow_ups();
-        for FollowUp { id, text, files } in &taken {
-            let (id, text, files) = (id.clone(), text.clone(), files.clone());
-            emit(session, AgentEvent::FollowUp { id, text, note: FOLLOW_UP.to_owned(), files });
+        for message in &taken {
+            let note = if message.note().is_empty() { FOLLOW_UP } else { message.note() }.to_owned();
+            let FollowUp { id, text, files, by } = message.clone();
+            emit(session, AgentEvent::FollowUp { id, text, note, files, by });
         }
         !taken.is_empty()
     }
@@ -1532,6 +1582,14 @@ impl ApiEngine {
                 _ => Err("The subagent could not be started.".to_owned()),
             };
         }
+        if theirs.is_none() && lead::tool(&call.name).is_some() {
+            if nested {
+                return Err("Only the lead itself has the tools for its sessions: do the work and answer.".to_owned());
+            }
+            if session.lead.is_some() {
+                return Self::host(call, inbox, session, emit);
+            }
+        }
         let risk = if theirs.is_some() { Risk::Ask } else { tools::risk(&call.name, &input, &self.workspace) };
         let approved = || self.approved.lock().is_ok_and(|approved| approved.contains(&call.name));
         let allowed = match (risk, self.autonomy) {
@@ -1579,6 +1637,23 @@ impl ApiEngine {
         }
     }
 
+    /// Has the app do what a lead's `call` of one of its tools asks, and returns what it says.
+    fn host(
+        call: &ToolCall,
+        inbox: &Inbox,
+        session: &mut Session,
+        emit: &mut dyn FnMut(&mut Session, AgentEvent),
+    ) -> Result<String, String> {
+        let (id, name, input) = (call.call_id.clone(), call.name.clone(), call.arguments.clone());
+        emit(session, AgentEvent::Host { id, name, input });
+        match inbox.verdict(&call.call_id) {
+            Some(Verdict::Answer(said)) => Ok(said),
+            Some(Verdict::Deny(why) | Verdict::Refuse(why)) => Err(why),
+            Some(Verdict::Allow | Verdict::AllowAlways) => Ok("Done.".to_owned()),
+            None => Err("Stopped by the user before it was done.".to_owned()),
+        }
+    }
+
     /// Asks the user the questions of an `ask` call, on the card the app
     /// shows for them, and returns their answers. `Err` when they dismissed
     /// it or the turn was stopped.
@@ -1602,8 +1677,10 @@ impl ApiEngine {
         emit(session, AgentEvent::PermissionGone(call.call_id.clone()));
         match verdict {
             Some(Verdict::Answer(updated)) => Ok(answers(&asked, &updated)),
-            Some(Verdict::Deny(why)) if !why.trim().is_empty() => Err(why.trim().to_owned()),
-            Some(Verdict::Deny(_) | Verdict::Allow | Verdict::AllowAlways) => Err(DISMISSED.to_owned()),
+            Some(Verdict::Deny(why) | Verdict::Refuse(why)) if !why.trim().is_empty() => Err(why.trim().to_owned()),
+            Some(Verdict::Deny(_) | Verdict::Refuse(_) | Verdict::Allow | Verdict::AllowAlways) => {
+                Err(DISMISSED.to_owned())
+            }
             None => Err("Stopped by the user before they answered.".to_owned()),
         }
     }
@@ -1640,6 +1717,7 @@ impl ApiEngine {
             }
             Some(Verdict::Deny(why)) if why.trim().is_empty() => Err("The user declined this.".to_owned()),
             Some(Verdict::Deny(why)) => Err(format!("The user declined this: {}", why.trim())),
+            Some(Verdict::Refuse(why)) => Err(why),
             None => Err("Stopped by the user before it ran.".to_owned()),
         }
     }
@@ -1990,7 +2068,7 @@ fn history(entries: &[Entry], sent_to: Option<(Wire, &str)>, blind: bool) -> Vec
                 }
                 input.push(InputItem::text(Role::User, said));
             }
-            Entry::User { text, note, files } => {
+            Entry::User { text, note, files, .. } => {
                 // Pictures first, then the words (and the paths of whatever is no picture).
                 let (images, named) =
                     if blind { (Vec::new(), files.iter().map(String::as_str).collect()) } else { attach::split(files) };
@@ -2214,9 +2292,9 @@ mod tests {
             json!({ "type": "tool_use", "id": "t1", "name": "read", "input": {} }),
         ];
         let entries = vec![
-            Entry::User { text: "old".into(), note: String::new(), files: Vec::new() },
+            Entry::User { text: "old".into(), note: String::new(), files: Vec::new(), by: Sender::default() },
             Entry::Summary { text: "Earlier.".into() },
-            Entry::User { text: "hi".into(), note: "(on a call)".into(), files: Vec::new() },
+            Entry::User { text: "hi".into(), note: "(on a call)".into(), files: Vec::new(), by: Sender::default() },
             Entry::from(Reply {
                 blocks: vec![Block::Text { text: "Looking.".into() }, tool("server-1", Some("x")), tool("t1", None)],
                 raw: raw.clone(),
@@ -2254,7 +2332,7 @@ mod tests {
         };
         let chat = json!({ "role": "assistant", "content": null, "reasoning_content": "Hm.", "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "read", "arguments": "{}" } }] });
         let entries = [
-            Entry::User { text: "go".into(), note: String::new(), files: Vec::new() },
+            Entry::User { text: "go".into(), note: String::new(), files: Vec::new(), by: Sender::default() },
             reply(Wire::Chat, "deepseek-reasoner", chat.clone()),
         ];
         let same = history(&entries, Some((Wire::Chat, "deepseek-reasoner")), false);
@@ -2271,7 +2349,7 @@ mod tests {
         }
         let item = json!({ "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" });
         let entries = [
-            Entry::User { text: "go".into(), note: String::new(), files: Vec::new() },
+            Entry::User { text: "go".into(), note: String::new(), files: Vec::new(), by: Sender::default() },
             reply(Wire::Responses, "gpt-5.6", item),
         ];
         let responses = history(&entries, Some((Wire::Responses, "gpt-5.6")), false);
@@ -2439,7 +2517,7 @@ mod tests {
         session.apply(&AgentEvent::ReplyStarted);
         session.apply(&AgentEvent::ToolCall(ToolUse { id: "t1".into(), name: "read".into(), ..ToolUse::default() }));
         // Handed over while the tool runs.
-        control.follow_up(FollowUp { id: "f1".into(), text: "Also check the tests.".into(), files: Vec::new() });
+        control.follow_up(FollowUp { id: "f1".into(), text: "Also check the tests.".into(), ..FollowUp::default() });
         session.apply(&AgentEvent::ToolResult { id: "t1".into(), output: "fn main".into(), is_error: false });
         let mut seen = Vec::new();
         let mut emit = |session: &mut Session, event: AgentEvent| {
@@ -2646,7 +2724,12 @@ mod tests {
         let asks = |files: &[&str]| {
             let mut session = Session::new("a");
             let files = files.iter().map(|&file| file.to_owned()).collect();
-            session.entries.push(Entry::User { text: "What is this?".into(), note: String::new(), files });
+            session.entries.push(Entry::User {
+                text: "What is this?".into(),
+                note: String::new(),
+                files,
+                by: Sender::default(),
+            });
             session
         };
         // As the request is made: the picture itself, or for a model that takes none its path and why.
@@ -3148,7 +3231,7 @@ mod tests {
         };
         let silent = Reply { blocks: vec![Block::Thinking { text: "Hm.".into() }], ..Reply::default() };
         let entries = [
-            Entry::User { text: "go".into(), note: String::new(), files: Vec::new() },
+            Entry::User { text: "go".into(), note: String::new(), files: Vec::new(), by: Sender::default() },
             Entry::from(whole),
             Entry::from(cut),
             Entry::from(silent),
@@ -3227,6 +3310,60 @@ mod tests {
             turn(refusal(529, "x-should-retry: false\r\nrequest-id: req_1\r\n")),
             (1, Some("Busy (HTTP 529, request req_1)".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_lead_has_the_app_answer_its_tools_and_no_other_session_has_them() {
+        let address = fake_provider(|request| {
+            let offered = request["tools"].as_array().cloned().unwrap_or_default();
+            let has = |name: &str| offered.iter().any(|tool| tool["function"]["name"] == name);
+            if !crate::lead::NAMES.into_iter().all(has) {
+                assert!(!crate::lead::NAMES.into_iter().any(has), "all of them or none");
+                return says("I have no such tools.");
+            }
+            let messages = request["messages"].as_array().cloned().unwrap_or_default();
+            if let Some(answer) = messages.last().filter(|message| message["role"] == "tool") {
+                return says(answer["content"].as_str().unwrap_or_default());
+            }
+            let call = json!({ "index": 0, "id": "h1", "function": { "name": "list_sessions", "arguments": "{}" } });
+            vec![
+                json!({ "choices": [{ "delta": { "tool_calls": [call] } }] }),
+                json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
+            ]
+        });
+        let dir = std::env::temp_dir().join(format!("atroxabot-lead-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = engine_in(&dir, Client::new(&address, None), Autonomy::Ask);
+        let last = |session: &Session| match session.entries.last() {
+            Some(Entry::Reply(reply)) => reply.blocks.iter().rev().find_map(|block| match block {
+                Block::Text { text } => Some(text.clone()),
+                _ => None,
+            }),
+            _ => None,
+        };
+
+        let (control, inbox) = Control::new();
+        let mut session = Session::new("a");
+        session.lead = Some(crate::Lead::default());
+        session.prompt("What goes on?", "");
+        let mut asked = false;
+        engine.run(&mut session, &inbox, &mut |event| match event {
+            AgentEvent::Host { id, name, .. } => {
+                assert_eq!((id.as_str(), name.as_str()), ("h1", "list_sessions"));
+                control.decide(&id, Verdict::Answer("Two sessions, both done.".into()));
+            }
+            AgentEvent::Permission(_) => asked = true,
+            _ => {}
+        });
+        assert_eq!(last(&session).as_deref(), Some("Two sessions, both done."));
+        assert!(!asked, "what its tools do is held to the app's rules: the user is not asked about a call");
+
+        let (_control, inbox) = Control::new();
+        let mut session = Session::new("a");
+        session.prompt("What goes on?", "");
+        engine.run(&mut session, &inbox, &mut |_| {});
+        assert_eq!(last(&session).as_deref(), Some("I have no such tools."));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

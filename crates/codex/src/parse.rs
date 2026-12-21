@@ -6,8 +6,8 @@
 use serde_json::Value;
 
 use crate::{
-    Account, ApprovalKind, ApprovalRequest, ChangeKind, Event, FileChange, Item, ItemStatus, Model, PlanStatus,
-    PlanStep, Question, QuestionRequest, RateLimits, RateWindow, ReviewStatus, TokenUsage, TurnStatus,
+    Account, ApprovalKind, ApprovalRequest, ChangeKind, Event, FileChange, HostCall, Item, ItemStatus, Model,
+    PlanStatus, PlanStep, Question, QuestionRequest, RateLimits, RateWindow, ReviewStatus, TokenUsage, TurnStatus,
 };
 
 /// What a line of output is.
@@ -60,6 +60,8 @@ pub(crate) enum Reply {
     Review,
     /// With answers to questions.
     Answers,
+    /// With what a tool of the caller's said.
+    Tool,
 }
 
 /// What a request of the binary amounts to.
@@ -69,9 +71,11 @@ pub(crate) enum Asked {
     Approval(ApprovalRequest, Reply),
     /// The user answers.
     Question(QuestionRequest),
+    /// A tool of the caller's is called, by the thread with this id.
+    Tool(HostCall, String),
     /// An MCP server wants input from the user, which this client does not show: declined at once.
     Elicitation,
-    /// Something this client does not do (its own tools, tokens, attestation): refused at once.
+    /// Something this client does not do (tokens, attestation): refused at once.
     Unsupported,
 }
 
@@ -500,6 +504,10 @@ pub(crate) fn request(request_id: String, method: &str, params: Value) -> Asked 
                 })
                 .collect(),
         }),
+        "item/tool/call" => {
+            let call = HostCall { request_id, tool: text(&params, "tool"), input: field(&params, "arguments").clone() };
+            Asked::Tool(call, text(&params, "threadId"))
+        }
         "mcpServer/elicitation/request" => Asked::Elicitation,
         _ => Asked::Unsupported,
     }

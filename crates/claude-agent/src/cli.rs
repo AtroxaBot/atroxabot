@@ -197,6 +197,7 @@ mod tests {
             answer_elicitations: true,
             forward_subagent_text: true,
             stop_tasks: true,
+            host: None,
             env: Vec::new(),
             extra_args: vec![
                 ("debug".into(), None),

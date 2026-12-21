@@ -16,6 +16,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use super::menu::Menu;
+use super::place::{Line, Place, Typing};
 use super::skills::SkillsPage;
 use super::tools::Tool;
 use super::voice::SpeechPage;
@@ -297,6 +298,33 @@ impl Settings {
         }
     }
 
+    /// Where what the user types goes.
+    pub(super) fn typing(&self) -> Typing {
+        let place = |line: Line| Typing::Place(Place::Settings(line));
+        if self.renaming.is_some() {
+            return place(Line::Rename);
+        }
+        if self.tab == Tab::Skills {
+            return self.skills.line().map_or(Typing::Nowhere, place);
+        }
+        match self.fields.focused() {
+            index if !self.visible().contains(&index) => Typing::Nowhere,
+            // An API key, and variables that mostly hold one.
+            KEY | VARS => Typing::Hidden,
+            index => place(Line::Field(index)),
+        }
+    }
+
+    /// The text box `line`, while it is on screen.
+    pub(super) fn editor(&mut self, line: Line) -> Option<&mut Editor> {
+        match line {
+            Line::Rename => self.renaming.as_mut().map(|(_, editor)| editor),
+            Line::Address | Line::Filter if self.tab != Tab::Skills || self.skills.line() != Some(line) => None,
+            Line::Address | Line::Filter => Some(self.skills.editor(line == Line::Filter)),
+            Line::Field(index) => self.visible().contains(&index).then(|| self.fields.editor(index)),
+        }
+    }
+
     /// Where the caret is, for the input method's window.
     pub fn caret(&self) -> Option<Rect> {
         if self.tab == Tab::Skills {
@@ -557,6 +585,18 @@ impl Settings {
         let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
         if dropdown(p, ui, anchor, None, closing.label(), shell.menu_open(Menu::Close)) {
             shell.toggle_menu(Menu::Close, anchor);
+        }
+        y += 58.0 + 34.0;
+
+        // An agent's lead: how much it puts to work at once.
+        p.label("Lead", theme::LABEL, x, y, t.text);
+        y += 30.0;
+        let rect = Rect::new(x, y, w, 58.0);
+        let about = "How many sessions your lead has at work at the same time.";
+        row(p, rect, (icon::LEAD, None), "Sessions at once", about, 146.0);
+        let anchor = Rect::new(rect.right() - 142.0, rect.y + 9.0, 130.0, 40.0);
+        if dropdown(p, ui, anchor, None, &shell.at_once().to_string(), shell.menu_open(Menu::LeadAtOnce)) {
+            shell.toggle_menu(Menu::LeadAtOnce, anchor);
         }
         y += 58.0 + 34.0;
 

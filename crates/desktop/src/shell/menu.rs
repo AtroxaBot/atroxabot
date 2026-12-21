@@ -49,6 +49,8 @@ pub(super) enum Menu {
     WorktreeIdle,
     /// What happens when an account's usage limit stops a turn, in the settings.
     OutOfLimits,
+    /// How many sessions a lead has at work at once, in the settings.
+    LeadAtOnce,
     /// When the system shows a notification, in the settings.
     NotifyWhen,
     /// Which turns are too short for a notification, in the settings.
@@ -76,7 +78,7 @@ impl Menu {
     }
 
     /// Whether what is typed narrows it (and may name a choice of its own).
-    fn typed(self) -> bool {
+    pub(super) fn typed(self) -> bool {
         self == Self::Model
     }
 }
@@ -104,6 +106,16 @@ pub(super) struct MenuState {
 }
 
 impl MenuState {
+    /// What is typed to narrow it.
+    pub(super) fn query(&mut self) -> &mut Editor {
+        &mut self.query
+    }
+
+    /// Something else narrows it now: it shows from its top.
+    pub(super) fn narrowed(&mut self) {
+        self.scroll.reset();
+    }
+
     /// Whether `at` is on the list, or on the choices beside it, as they were drawn last.
     fn holds(&self, at: (f32, f32)) -> bool {
         self.rect.contains(at) || self.flyout.is_some_and(|choices| choices.contains(at))
@@ -565,6 +577,15 @@ impl Shell {
         choices
     }
 
+    /// The models `connection` offers, or what it offered the last time while it has not said.
+    pub(super) fn offered(&self, connection: &Connection) -> Vec<ModelChoice> {
+        let choices = self.model_choices(connection);
+        if !choices.is_empty() {
+            return choices;
+        }
+        self.known_models.get(&connection.id).into_iter().flatten().map(ModelChoice::from).collect()
+    }
+
     /// The model `chosen` stands for on `connection`: the one named, or the
     /// provider's default when none is. While an account has not said what it
     /// offers, what it offered the last time says it ([`Shell::known_models`]).
@@ -575,10 +596,7 @@ impl Shell {
     /// looked for as a value, then as the full name one stands for, and an alias
     /// that is not listed is the newest model of that family.
     pub(super) fn model_in_use(&self, connection: &Connection, chosen: &str) -> ModelChoice {
-        let mut choices = self.model_choices(connection);
-        if choices.is_empty() {
-            choices = self.known_models.get(&connection.id).into_iter().flatten().map(ModelChoice::from).collect();
-        }
+        let mut choices = self.offered(connection);
         let claude = matches!(connection.kind, ConnectionKind::ClaudeAgent | ConnectionKind::ClaudeApi);
         let at = if chosen.is_empty() {
             (!choices.is_empty()).then_some(0)
@@ -788,6 +806,10 @@ impl Shell {
                     (None, true) => "A branch and a checkout of its own, cleaned up once merged".to_owned(),
                     (None, false) => "Chosen when a session starts".to_owned(),
                 };
+                // A lead changes nothing itself: the sessions it starts get the worktrees.
+                if self.on_lead() {
+                    return items;
+                }
                 items.push(Item {
                     value: "worktree".to_owned(),
                     glyph: Some(icon::BRANCH),
@@ -875,6 +897,16 @@ impl Shell {
                     ..Item::default()
                 };
                 When::ALL.into_iter().map(choice).collect()
+            }
+            Menu::LeadAtOnce => {
+                let current = self.at_once();
+                let choice = |count: u32| Item {
+                    value: count.to_string(),
+                    label: count.to_string(),
+                    selected: count == current,
+                    ..Item::default()
+                };
+                (1..=super::lead::MOST_AT_ONCE).map(choice).collect()
             }
             Menu::NotifyLonger => {
                 let current = self.config.notifications.longer_than;
@@ -1061,6 +1093,14 @@ impl Shell {
                     actions.push(Action::SaveConfig);
                 }
             }
+            Menu::LeadAtOnce => {
+                if let Ok(count) = value.parse::<u32>()
+                    && self.at_once() != count
+                {
+                    self.config.lead_at_once = Some(count);
+                    actions.push(Action::SaveConfig);
+                }
+            }
             Menu::NotifyLonger => {
                 if let Ok(seconds) = value.parse::<u32>()
                     && self.config.notifications.longer_than != seconds
@@ -1192,7 +1232,7 @@ impl Shell {
         let mut flyout_rect: Option<Rect> = None;
         let items = self.menu_items(menu, state.query.text());
         let listed: usize = items.iter().map(|item| 1 + item.more.len()).sum();
-        let searchable = menu.typed() && (listed > 7 || !state.query.text().is_empty());
+        let searchable = menu.typed() && (listed > 7 || !state.query.text().is_empty() || state.query.heard.is_some());
         // The composer's model list also sets the effort, at its foot.
         let thinking = match (menu, self.agent_in_use()) {
             (Menu::Model, Some(agent)) => self.connection(&agent).map(|connection| {
@@ -1229,6 +1269,7 @@ impl Shell {
             Menu::Close
                 | Menu::WorktreeIdle
                 | Menu::OutOfLimits
+                | Menu::LeadAtOnce
                 | Menu::NotifyWhen
                 | Menu::NotifyLonger
                 | Menu::SpeechLanguage
@@ -1251,14 +1292,21 @@ impl Shell {
         if searchable {
             let field = Rect::new(rect.x + 6.0, rect.y + 6.0, rect.w - 12.0, 32.0);
             icon::draw(p, icon::SEARCH, (field.x + 16.0, field.y + 16.0), 14.0, t.text_faint);
-            let query = state.query.text();
-            if query.is_empty() {
-                p.label("Search, or type a model id", theme::SMALL, field.x + 32.0, field.y + 7.0, t.text_faint);
+            let query = &state.query;
+            if query.shown().is_empty() {
+                let hint = query.heard.as_ref().map_or("Search, or type a model id", |heard| heard.hint);
+                p.label(hint, theme::SMALL, field.x + 32.0, field.y + 7.0, t.text_faint);
             } else {
-                let w = p.label(query, theme::SMALL, field.x + 32.0, field.y + 7.0, t.text);
+                let words = query.lay_out(p, theme::SMALL, None);
+                query.draw_text(p, &words, (field.x + 32.0, field.y + 7.0));
                 if ui.caret_visible() {
+                    let w = words.width();
                     p.rect(Rect::new(field.x + 33.0 + w, field.y + 8.0, 1.5, 16.0), t.accent, 0.0);
                 }
+            }
+            if let Some(heard) = &query.heard {
+                let w = crate::heard::ROOM - 10.0;
+                heard.draw(p, ui, Rect::new(field.right() - w - 6.0, field.y + 3.0, w, 26.0));
             }
             p.rect(Rect::new(rect.x, field.bottom() + 5.0, rect.w, 1.0), t.border, 0.0);
         }
@@ -1427,7 +1475,7 @@ impl Shell {
             }
             _ if menu.typed() => {
                 edit_key(&mut state.query, event, mods, clipboard);
-                state.scroll.reset();
+                state.narrowed();
             }
             _ => {}
         }

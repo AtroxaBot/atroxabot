@@ -5,6 +5,7 @@
 use winit::window::CursorIcon;
 
 use crate::editor::Editor;
+use crate::heard;
 use crate::logo::Logo;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
@@ -269,16 +270,22 @@ pub(super) fn line_field(
 ) {
     let t = p.theme;
     let mid = rect.y + rect.h * 0.5;
-    if editor.text().is_empty() {
+    // While the user speaks to it, the sound takes its end, and its caret is where the words go.
+    let hears = editor.heard.is_some();
+    let whole = rect;
+    let rect = Rect::new(rect.x, rect.y, rect.w - if hears { heard::ROOM } else { 0.0 }, rect.h);
+    if editor.shown().is_empty() {
+        let placeholder = editor.heard.as_ref().map_or(placeholder, |heard| heard.hint);
         let hint = p.layout(placeholder, style, None);
         let clip = p.push_clip(rect);
         p.text(&hint, rect.x, mid - hint.height() * 0.5, t.text_faint);
         p.set_clip(clip);
     }
-    let layout = p.layout(editor.text(), style, None);
+    let layout = editor.lay_out(p, style, None);
     // Room for the caret after the last letter; the text is as wide as its end, blanks there too.
-    let (shown, width) = (rect.w - 2.0, layout.caret(editor.text().len()).0.max(layout.width()));
-    let marking = !ui.pressed && ui.down && ui.clicks < 2 && rect.contains(ui.press_pos) && ui.mouse != ui.press_pos;
+    let (shown, width) = (rect.w - 2.0, layout.caret(editor.shown().len()).0.max(layout.width()));
+    let marking =
+        !hears && !ui.pressed && ui.down && ui.clicks < 2 && rect.contains(ui.press_pos) && ui.mouse != ui.press_pos;
     // Held past either end of the box, the text slides on under the mouse.
     let beyond = past(ui.mouse.0, rect.x, rect.x + shown);
     if marking && beyond != 0.0 {
@@ -287,7 +294,7 @@ pub(super) fn line_field(
     }
     // Where the mouse is in the text as it was last drawn: at the box's edge when it is past it.
     let under = layout.hit(ui.mouse.0.clamp(rect.x, rect.x + shown) - rect.x + editor.slide(), 0.0);
-    if ui.pressed && ui.hovered(rect) {
+    if ui.pressed && ui.hovered(rect) && !hears {
         editor.set_cursor(under, ui.mods.shift_key());
         if ui.clicks == 2 {
             editor.select_word();
@@ -296,20 +303,24 @@ pub(super) fn line_field(
     } else if marking {
         editor.set_cursor(under, true);
     }
-    let caret = layout.caret(editor.cursor()).0;
+    let caret = layout.caret(editor.shown_caret()).0;
     let slide = editor.slide_to(caret, width, shown);
     let clip = p.push_clip(rect);
     let x = rect.x - slide;
     let selection = editor.selection();
-    if focused && !selection.is_empty() {
+    if focused && !selection.is_empty() && !editor.hears_words() {
         let (from, to) = (layout.caret(selection.start).0, layout.caret(selection.end).0);
         p.rect(Rect::new(x + from, mid - 9.0, to - from, 18.0), t.selection, 2.0);
     }
-    p.text(&layout, x, mid - layout.height() * 0.5, t.text);
+    editor.draw_text(p, &layout, (x, mid - layout.height() * 0.5));
     if focused && ui.caret_visible() {
         p.rect(Rect::new(x + caret, mid - 8.0, 1.5, 16.0), t.accent, 0.0);
     }
     p.set_clip(clip);
+    if let Some(heard) = &editor.heard {
+        let w = heard::ROOM - 10.0;
+        heard.draw(p, ui, Rect::new(whole.right() - w, mid - 13.0, w, 26.0));
+    }
 }
 
 /// A small caption over a control, with an icon before it.

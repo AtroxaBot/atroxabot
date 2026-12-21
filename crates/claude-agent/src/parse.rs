@@ -42,7 +42,16 @@ pub(crate) fn answer(line: &str) -> Option<(String, Option<String>)> {
 pub(crate) enum Parsed {
     /// Something for the caller (a permission request also needs the session's bookkeeping).
     Event(Event),
-    /// A control request this crate does not serve (hooks, in-process MCP, ...); it must be refused so the
+    /// A message of MCP to a server that runs in this process ([`crate::HostTools`]).
+    Host {
+        /// The control request it came in.
+        request_id: String,
+        /// The server it is for.
+        server: String,
+        /// The message.
+        message: Value,
+    },
+    /// A control request this crate does not serve (hooks, ...); it must be refused so the
     /// binary does not wait for an answer.
     Unsupported {
         /// The request to refuse.
@@ -75,15 +84,15 @@ impl Init {
     }
 }
 
-fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+pub(crate) fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&NULL)
 }
 
-fn opt_text(value: &Value, key: &str) -> Option<String> {
+pub(crate) fn opt_text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn text(value: &Value, key: &str) -> String {
+pub(crate) fn text(value: &Value, key: &str) -> String {
     opt_text(value, key).unwrap_or_default()
 }
 
@@ -532,6 +541,10 @@ fn control_request(data: &Value) -> Parsed {
             url,
             order,
         }));
+    }
+    if subtype == "mcp_message" {
+        let (server, message) = (text(request, "server_name"), field(request, "message").clone());
+        return Parsed::Host { request_id, server, message };
     }
     if subtype != "can_use_tool" {
         return Parsed::Unsupported { request_id, subtype };
@@ -1104,8 +1117,10 @@ mod tests {
         let hook =
             r#"{"type":"control_request","request_id":"r1","request":{"subtype":"hook_callback","callback_id":"h"}}"#;
         assert_eq!(parse_line(hook), Parsed::Unsupported { request_id: "r1".into(), subtype: "hook_callback".into() });
+        // One for a server of the caller's is passed to it, whatever it holds.
         let mcp = r#"{"type":"control_request","request_id":"r2","request":{"subtype":"mcp_message"}}"#;
-        assert_eq!(parse_line(mcp), Parsed::Unsupported { request_id: "r2".into(), subtype: "mcp_message".into() });
+        let nothing = Parsed::Host { request_id: "r2".into(), server: String::new(), message: Value::Null };
+        assert_eq!(parse_line(mcp), nothing);
         let empty = Parsed::Unsupported { request_id: String::new(), subtype: String::new() };
         assert_eq!(parse_line(r#"{"type":"control_request"}"#), empty);
     }

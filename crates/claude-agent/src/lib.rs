@@ -13,6 +13,7 @@
 //! transports of the installed CLIs share).
 
 mod cli;
+mod host;
 mod parse;
 mod session;
 
@@ -20,6 +21,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use cli::{cli_version, find_cli};
+pub use host::{HostCall, HostTool, HostTools};
 pub use serde_json::Value;
 pub use session::{Decision, Session, info, mcp_servers, plan_usage};
 
@@ -31,6 +33,9 @@ pub(crate) fn initialize_request(options: &Options) -> Value {
     }
     if options.stop_tasks {
         request["perTaskStopAffordance"] = true.into();
+    }
+    if let Some(host) = &options.host {
+        request["sdkMcpServers"] = serde_json::json!([host.server]);
     }
     request
 }
@@ -91,6 +96,10 @@ pub struct Options {
     /// said in `initialize`). [`Session::interrupt`] then ends only the turn, and subagents and commands
     /// running in the background go on; without it the binary stops them all with the turn.
     pub stop_tasks: bool,
+    /// Tools the caller itself answers (`sdkMcpServers`, said in `initialize`): each call arrives as an
+    /// [`Event::HostCall`] and waits for [`Session::host_answer`]. Name them in [`Options::allowed_tools`]
+    /// too, or the binary asks whether each may run.
+    pub host: Option<HostTools>,
     /// Environment variables added to the inherited environment.
     pub env: Vec<(String, String)>,
     /// Further flags, without the leading `--`, each with an optional value. `bare` is refused: it disables
@@ -381,6 +390,9 @@ pub enum Event {
         /// Whether this is one of the caller's messages, replayed (`isReplay`).
         replay: bool,
     },
+    /// The model called one of the caller's own tools ([`Options::host`]). Answer with
+    /// [`Session::host_answer`].
+    HostCall(HostCall),
     /// The binary asks whether a tool may run (`can_use_tool`). Answer with [`Session::respond`].
     Permission(PermissionRequest),
     /// The binary withdrew a pending [`Event::Permission`] or [`Event::Elicitation`]; it can no longer be

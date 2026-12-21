@@ -108,8 +108,8 @@ cargo fmt --all --check
   earlier turns of a request; add a note to the newest user message instead (see `CALL_STARTED`).
 - **Secrets:** never log an API key. Config files are written atomically, `0600` on Unix. A key is only
   sent to the address it was saved for. Agents' file tools never reach `~/.atroxabot` (`tools::risk`),
-  except to read the installed skills (`library/skills/`) and to work in the sessions' worktrees
-  (`worktrees/`).
+  except to read the installed skills (`library/skills/`), to work in the sessions' worktrees
+  (`worktrees/`) and in the leads' empty `desk/`.
 - **Worktrees clean up after themselves** (`core/src/worktree.rs`, whose module comment is the rule book).
   Never leave one behind: whatever makes a worktree records it on its session, whatever removes a session
   removes its worktree, and nothing is removed while a `worktree::Lease` is held or while it has
@@ -120,6 +120,24 @@ cargo fmt --all --check
   of its own project's only, at most 12 KB of notes ride along, and nothing is removed by itself: an
   agent's notes go with the agent, a project's with the agent's last session in that folder
   (`Shell::alone_in_project`, from `SessionSummary::folder`), and the armed delete button says so.
+- **An agent's lead** (`core/src/lead.rs` and `shell/lead.rs`, whose module comments are the rule book) is the
+  one session that reaches others, and only its own agent's. It has no folder, and nothing asks for one or shows
+  git for it: it starts in the empty `lead::desk`, reads where its sessions work (`Session::reach`) and names a folder
+  for each session it starts; one the user never worked in is always theirs to approve (`Place::New`). It reads
+  all of them; it steers one it started or the user gave it, and the moment the user writes in one or releases it,
+  that one is theirs (`Led::held`). It settles one request at
+  a time and never for good; what an MCP server asks and any page to open is the user's
+  (`lead::only_the_users`), and no request ever waits for a lead that is not going to answer it
+  (`Shell::leave_unsettled`). It is woken by news, never polls, stays stopped once the user stopped it, and never
+  runs on or writes to a hands-on provider. What it or the app writes is never passed off as the user's
+  (`Sender`: a new way to send a message says who it is from). It names a provider, model and effort for a session
+  (`lead_models.rs`): a name that fits none or several is answered with what there is, never guessed at, and a provider
+  paid by use where its own is not is always the user's yes. Two sessions in one folder are never forbidden: the app
+  gives it the facts (`lead_apart.rs`: who else is at work there, which files a turn edited and who else edited them),
+  and every answer names the session by title and folder. Its tools and prompt are part of what a provider
+  caches: every lead has the same, in the same order, held to a size by a test. Its page shows a session one way everywhere
+  (`lead_page.rs`'s `session_row`: the provider's mark, title, what it does, model, folder, state), once per
+  conversation on the board, and what it does with one as a line: never a card or a row more for the same thing.
 - **Speaking instead of typing is off until asked** (`core/src/speech/`, whose module comments are the rule
   book; `docs/VOICE.md` says how it is put together). Before the user chose a speech model nothing of it is
   downloaded, loaded or listening: no thread, no process, no hook; from then on other programs' keys are
@@ -136,7 +154,9 @@ cargo fmt --all --check
   (`Pressed::Written`); of what another program holds only the few characters before the cursor are asked,
   as words are put there, to know whether a space is missing and whether a sentence goes on (`elsewhere::before`: never of a field typed
   blind or a terminal, and they are not kept), and a line break that was said is never put into a terminal, where it would run what stands there (`Before::Prompt`); what a platform cannot do it says (`Elsewhere::trouble`, `Pasted::Copied`). With the app in front the keys are the
-  microphone of the message box, and its own window hears them too (`Shell::own_speech_key`). A dictation
+  microphone of whatever text box is typed in (`shell/place.rs`: a new box needs a `Place`, and one that holds a
+  key or a secret is `Typing::Hidden` and takes none), which shows what it hears itself (`heard.rs`) and is never
+  pasted into, and the app's own window hears them too (`Shell::own_speech_key`). A dictation
   can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
   dropped without a word. What other programs play is lowered or paused only while the microphone listens to
   a dictation, and is as it was whatever ends it (`elsewhere/quiet.rs`: what is lowered is written down first,
@@ -249,7 +269,7 @@ which platform a provider is. Never use one as the app's own branding.
 - What the agent needs from the user rides on a card over the message box: an approval (`draw_ask`) or a
   question (`shell/question.rs`: its words are laid out as a reply's, `Doc::inline_in`, so a file it names
   that is there is a link, and in the line for the user's own answer a digit is written, never a pick:
-  `QuestionForm::writes`). What the user sends while the agent works waits in a tray just above the
+  `QuestionForm::writes`; that line wraps and grows, and is spoken to like the message box). What the user sends while the agent works waits in a tray just above the
   message box until the agent reads it at its next step (`shell/queue.rs`); it is never a separate list or
   window. A session an account's usage limit stopped says in that tray when it goes on by itself
   (`shell/limits.rs`); it only does while the user leaves it be, and never writes in the user's name. A subagent is a card in the conversation and a row in the side

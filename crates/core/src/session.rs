@@ -131,7 +131,7 @@ use crate::worktree::Worktree;
 const INDEX_FILE: &str = ".index.json";
 /// The index's format: one written in another is made again from the
 /// session files, so every summary holds what this version keeps in it.
-const INDEX_VERSION: u32 = 3;
+const INDEX_VERSION: u32 = 4;
 
 /// One conversation with an agent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -254,6 +254,17 @@ pub struct Session {
     /// (and in a session older than this), when there is nothing to tell a change from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_with: Option<Choice>,
+    /// Set on the agent's lead: the session that has the others at hand ([`crate::lead`]). It is one
+    /// from its first moment or never, as its tools and what it is told of them stay the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lead: Option<Lead>,
+    /// A lead's: the folders its sessions work in, which it reads without asking, as they were when its
+    /// turn began. Never saved.
+    #[serde(skip)]
+    pub reach: Vec<String>,
+    /// Set on a session the agent's lead steers. A fork of one is the user's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub led: Option<Led>,
     /// What was said and done, oldest first.
     pub entries: Vec<Entry>,
 }
@@ -268,6 +279,61 @@ pub struct Choice {
     pub model: String,
     /// The effort; empty for the model's usual one.
     pub effort: String,
+}
+
+/// What the user allows the agent's lead in its own session ([`Session::lead`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lead {
+    /// It starts sessions without asking first.
+    pub free: bool,
+}
+
+/// How the agent's lead has a session ([`Session::led`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Led {
+    /// The lead's session.
+    pub by: String,
+    /// The user wrote in it themselves: the lead leaves it be until it is given back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// What the lead said that waits for room among the sessions at work; empty when nothing does.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub waiting: String,
+    /// The start of what the lead asked of it last ([`crate::lead::asked_line`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+}
+
+/// Who a message of a conversation is from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sender {
+    /// The user wrote or said it.
+    #[default]
+    User,
+    /// The agent's lead did, from its own session ([`crate::lead`]).
+    Lead,
+    /// The app did: news of the sessions a lead has.
+    App,
+}
+
+impl Sender {
+    /// Whether the user wrote it: such a message is not marked in the file.
+    #[must_use]
+    pub fn is_user(&self) -> bool {
+        *self == Self::User
+    }
+
+    /// Who that is, for a model that reads the conversation.
+    pub(crate) fn told(self) -> &'static str {
+        match self {
+            Self::User => "The user",
+            Self::Lead => "The lead",
+            Self::App => "The app",
+        }
+    }
 }
 
 /// What an account's engine is asked when a session forked from another sends its first message:
@@ -325,9 +391,9 @@ impl ContextPart {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Entry {
-    /// What the user wrote or said.
+    /// What the user wrote or said, or what came in their place ([`Sender`]).
     User {
-        /// Their words.
+        /// The words.
         text: String,
         /// Context the app adds before their words for the model only
         /// (that a voice call began or ended); never shown.
@@ -337,6 +403,9 @@ pub enum Entry {
         /// the rest are named to it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
+        /// Who it is from.
+        #[serde(default, skip_serializing_if = "Sender::is_user")]
+        by: Sender,
     },
     /// One response of the model: text, reasoning and tool calls with
     /// results. Shared, so that a copy of a session copies no reply: change
@@ -689,7 +758,8 @@ impl Session {
         // The cut is named by its mark, so that what this session says after the fork was made is
         // not copied with it; a mark of another conversation than the engine holds names nothing.
         let marked = !mark.is_empty() && kept.is_some_and(|last| last >= self.marks_from);
-        let native = copies && !self.remote.is_empty() && !entries.is_empty() && (all || marked);
+        // A lead's engine keeps the conversation of the desk it sits at; its fork works elsewhere.
+        let native = copies && self.lead.is_none() && !self.remote.is_empty() && !entries.is_empty() && (all || marked);
         let fork = native.then(|| Fork { at: if marked { mark.to_owned() } else { String::new() } });
         let taken = entries.iter().filter(|entry| matches!(entry, Entry::Reply(_))).count();
         if !entries.is_empty() {
@@ -722,10 +792,11 @@ impl Session {
             model: self.model.clone(),
             effort: self.effort.clone(),
             context: if all { self.context.clone() } else { Vec::new() },
-            // In a worktree of its own it works in another folder: its prompt is made anew.
-            system: if apart { String::new() } else { self.system.clone() },
+            // In a worktree of its own it works in another folder, and the fork of a lead is no lead: its
+            // prompt is made anew.
+            system: if apart || self.lead.is_some() { String::new() } else { self.system.clone() },
             memory: self.memory.clone(),
-            cached_until: if all && !apart { self.cached_until } else { 0 },
+            cached_until: if all && !apart && self.lead.is_none() { self.cached_until } else { 0 },
             blind: self.blind,
             unthinking: self.unthinking,
             entries,
@@ -781,9 +852,13 @@ impl Session {
         last.map_or(&[], |last| &self.entries[last + 1..])
     }
 
-    /// The folder it works in: its own, or the home directory.
+    /// The folder it works in: its own, or the home directory. A lead has none, and sits at its
+    /// [`crate::lead::desk`].
     #[must_use]
     pub fn folder(&self) -> PathBuf {
+        if self.lead.is_some() {
+            return crate::lead::desk();
+        }
         let chosen = self.workdir.trim();
         if chosen.is_empty() {
             std::env::home_dir().filter(|p| !p.as_os_str().is_empty()).unwrap_or_default()
@@ -848,7 +923,9 @@ impl Session {
             (Some(kept), Some(_)) => (kept.clone(), None),
             (None, Some(now)) => (now.clone(), Some(now)),
         };
-        (format!("{}{}", agent.system_prompt_seeing(&self.folder(), &memory), self.worktree_note()), made)
+        // A lead is told how it works after all another session is.
+        let lead = self.lead.map_or("", |_| crate::lead::PROMPT);
+        (format!("{}{}{lead}", agent.system_prompt_seeing(&self.folder(), &memory), self.worktree_note()), made)
     }
 
     /// What was said so far, as plain text of at most about `budget` bytes
@@ -876,7 +953,8 @@ impl Session {
         let mut used = 0;
         for entry in entries.iter().rev() {
             let line = match entry {
-                Entry::User { text, .. } => format!("User: {}", text.trim()),
+                Entry::User { text, by: Sender::User, .. } => format!("User: {}", text.trim()),
+                Entry::User { text, by, .. } => format!("{}: {}", by.told(), text.trim()),
                 Entry::Summary { text } => format!("Earlier, in summary: {}", text.trim()),
                 Entry::Note { .. } => continue,
                 Entry::Reply(reply) => {
@@ -973,7 +1051,8 @@ impl Session {
     #[must_use]
     pub fn preview(&self) -> String {
         let text = self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::User { text, .. } => Some(text.as_str()),
+            // News of other sessions is not what was said in this one.
+            Entry::User { text, by, .. } => (*by != Sender::App).then_some(text.as_str()),
             Entry::Reply(reply) => reply.blocks.iter().rev().find_map(|b| match b {
                 Block::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
                 _ => None,
@@ -987,8 +1066,8 @@ impl Session {
     fn lines(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().flat_map(|entry| -> Vec<&str> {
             match entry {
+                Entry::Note { .. } | Entry::User { by: Sender::App, .. } => Vec::new(),
                 Entry::User { text, .. } | Entry::Summary { text } => text.lines().collect(),
-                Entry::Note { .. } => Vec::new(),
                 Entry::Reply(reply) => reply
                     .blocks
                     .iter()
@@ -1017,6 +1096,8 @@ impl Session {
             model: self.model.clone(),
             effort: self.effort.clone(),
             forked: self.forked,
+            lead: self.lead.is_some(),
+            led: self.led.clone(),
         }
     }
 }
@@ -1061,6 +1142,12 @@ pub struct SessionSummary {
     /// It began as a fork of another session ([`Session::forked`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub forked: bool,
+    /// It is its agent's lead ([`Session::lead`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lead: bool,
+    /// Its agent's lead steers it ([`Session::led`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub led: Option<Led>,
 }
 
 /// A session whose messages contain the search text.
@@ -1443,6 +1530,14 @@ impl SessionStore {
         }
         // What is held from here on is in this version's shape, and is saved as such.
         found.session.version = Session::VERSION;
+        let session = &mut found.session;
+        if session.lead.is_some() && !session.workdir.is_empty() {
+            // One from when a lead had a folder. Its engine's conversation is that folder's: it is told anew.
+            for text in [&mut session.workdir, &mut session.project, &mut session.remote, &mut session.system] {
+                text.clear();
+            }
+            (session.worktree, session.memory) = (None, None);
+        }
         Ok(found)
     }
 
@@ -1790,7 +1885,12 @@ mod tests {
         let so_far =
             |context, input| crate::AgentEvent::Spending { context: Usage::new(context, 5), turn: vec![spent(input)] };
         let mut session = Session::new("scout");
-        session.entries.push(Entry::User { text: "go".into(), note: String::new(), files: Vec::new() });
+        session.entries.push(Entry::User {
+            text: "go".into(),
+            note: String::new(),
+            files: Vec::new(),
+            by: Sender::default(),
+        });
         session.apply(&crate::AgentEvent::ReplyStarted);
         assert_eq!((session.context_tokens(), session.tokens()), (0, 0));
         // Its first request shows at once, though the turn has long to go.
@@ -1798,8 +1898,13 @@ mod tests {
         assert_eq!((session.context_tokens(), session.tokens()), (4_005, 4_010));
         // A message taken in while it works starts another reply: the turn is still counted once.
         session.apply(&crate::AgentEvent::Text("One.".into()));
-        let more =
-            crate::AgentEvent::FollowUp { id: "f".into(), text: "and".into(), note: String::new(), files: Vec::new() };
+        let more = crate::AgentEvent::FollowUp {
+            id: "f".into(),
+            text: "and".into(),
+            note: String::new(),
+            files: Vec::new(),
+            by: Sender::User,
+        };
         session.apply(&more);
         session.apply(&crate::AgentEvent::Text("Two.".into()));
         session.apply(&so_far(6_000, 10_000));
@@ -1823,7 +1928,12 @@ mod tests {
     fn a_turn_keeps_what_its_requests_used_and_the_session_what_was_counted() {
         let spent = |input, cost| Spent { model: "opus".into(), usage: Usage::new(input, 10), cost };
         let mut session = Session::new("scout");
-        session.entries.push(Entry::User { text: "go".into(), note: String::new(), files: Vec::new() });
+        session.entries.push(Entry::User {
+            text: "go".into(),
+            note: String::new(),
+            files: Vec::new(),
+            by: Sender::default(),
+        });
         // Saved without either while no engine says them: an older file reads the same.
         let plain = serde_json::to_string(&session).unwrap();
         assert!(!plain.contains("spent") && !plain.contains("metered"));
@@ -1898,7 +2008,12 @@ mod tests {
 
     fn session(agent: &str, prompt: &str, answer: &str) -> Session {
         let mut session = Session::new(agent);
-        session.entries.push(Entry::User { text: prompt.into(), note: String::new(), files: Vec::new() });
+        session.entries.push(Entry::User {
+            text: prompt.into(),
+            note: String::new(),
+            files: Vec::new(),
+            by: Sender::default(),
+        });
         session.entries.push(Entry::from(Reply {
             blocks: vec![
                 Block::Thinking { text: "hm".into() },
@@ -2158,6 +2273,7 @@ mod tests {
                         text: format!("and {step}"),
                         note: String::new(),
                         files: Vec::new(),
+                        by: Sender::User,
                     }),
                     _ => {
                         if let Some(id) = any(&mut dice, &calls) {
@@ -2608,7 +2724,12 @@ mod tests {
                 return;
             }
             let (id, text) = (format!("call-{}", session.entries.len() / 2), format!("turn {number}"));
-            session.entries.push(Entry::User { text: text.clone(), note: String::new(), files: Vec::new() });
+            session.entries.push(Entry::User {
+                text: text.clone(),
+                note: String::new(),
+                files: Vec::new(),
+                by: Sender::default(),
+            });
             session.entries.push(Entry::from(Reply {
                 blocks: vec![Block::Tool(call(&id, 100, 2_000)), Block::Text { text }],
                 ..Reply::default()
@@ -2756,6 +2877,36 @@ mod tests {
         let mut started = fork.clone();
         started.apply(&AgentEvent::Remote("mine".into()));
         assert_eq!((started.remote.as_str(), started.fork), ("mine", None));
+    }
+
+    #[test]
+    fn a_fork_of_a_lead_is_no_lead_and_is_not_told_it_is() {
+        let mut source = Session::new("scout");
+        source.told(Sender::User, "Fix it", "");
+        (source.system, source.cached_until) = ("You are Scout.".into(), 50);
+        assert_eq!(source.fork_at(usize::MAX, false).system, source.system);
+        source.lead = Some(Lead::default());
+        let fork = source.fork_at(usize::MAX, false);
+        assert!(fork.lead.is_none() && fork.system.is_empty() && fork.cached_until == 0);
+        // Its engine's conversation is of the desk: the fork, which works elsewhere, is told what was said.
+        source.remote = "theirs".into();
+        assert!(source.fork_at(usize::MAX, true).remote.is_empty());
+    }
+
+    #[test]
+    fn a_lead_has_no_folder_and_loses_one_it_was_given() {
+        let mut store = store("lead-folder");
+        let mut lead = Session { workdir: "/work".into(), remote: "theirs".into(), ..Session::new("scout") };
+        lead.told(Sender::User, "Fix it", "");
+        store.save(&lead).unwrap();
+        let plain = store.load(&lead.id).unwrap();
+        assert_eq!((plain.workdir.as_str(), plain.remote.as_str()), ("/work", "theirs"), "any other keeps it");
+        (lead.lead, lead.reach) = (Some(Lead::default()), vec!["/work".into()]);
+        assert_eq!(lead.folder(), crate::lead::desk());
+        store.save(&lead).unwrap();
+        let lead = store.load(&lead.id).unwrap();
+        assert!(lead.workdir.is_empty() && lead.remote.is_empty() && lead.reach.is_empty());
+        assert!(lead.project().is_empty() && lead.origin().is_empty() && lead.entries.len() == 1);
     }
 
     #[test]

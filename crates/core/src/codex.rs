@@ -22,6 +22,7 @@ use crate::attach;
 use crate::claude::TerminalCommand;
 use crate::config::{Connection, McpServer};
 use crate::engine::{AgentEvent, Ask, FollowUp, LimitWindow, Limits, Verdict};
+use crate::lead;
 use crate::responses::Usage;
 use crate::session::{Session, Spent, ToolUse};
 
@@ -314,7 +315,7 @@ impl CodexAgent {
     /// # Errors
     /// The process has ended.
     pub fn follow_up(&self, message: FollowUp) -> Result<(), sdk::Error> {
-        let (id, input) = (message.id.clone(), input(&message.text, &message.files));
+        let (id, input) = (message.id.clone(), input(&message.told(), &message.files));
         lock(&self.shared).follow_ups.insert(id.clone(), message);
         self.session.steer(&input, &id)
     }
@@ -349,6 +350,13 @@ impl CodexAgent {
 
     /// Answers the approval or the question `id`.
     pub fn decide(&self, id: &str, verdict: Verdict) {
+        // A call of the app's own tools is answered with what it says.
+        if let Verdict::Answer(said) | Verdict::Refuse(said) = &verdict {
+            let answered = self.session.host_answer(id, said, matches!(verdict, Verdict::Refuse(_)));
+            if !matches!(answered, Err(sdk::Error::UnknownRequest(_))) {
+                return;
+            }
+        }
         let asked = {
             let mut shared = lock(&self.shared);
             let scope = shared.scopes.remove(id);
@@ -374,7 +382,7 @@ impl CodexAgent {
             (Some(_), _) => self.session.answer(id, &[]),
             (None, Verdict::Allow | Verdict::Answer(_)) => self.session.respond(id, sdk::Decision::Accept),
             (None, Verdict::AllowAlways) => self.session.respond(id, sdk::Decision::AcceptForSession),
-            (None, Verdict::Deny(_)) => self.session.respond(id, sdk::Decision::Decline),
+            (None, Verdict::Deny(_) | Verdict::Refuse(_)) => self.session.respond(id, sdk::Decision::Decline),
         };
     }
 
@@ -520,6 +528,12 @@ fn options(
         approval,
         reviewer,
         sandbox,
+        host_tools: session.lead.map_or_else(Vec::new, |_| {
+            lead::definitions()
+                .into_iter()
+                .map(|(name, about, schema)| sdk::HostTool { name: name.into(), description: about.into(), schema })
+                .collect()
+        }),
         windows_sandbox: cfg!(windows),
         // Another account keeps its own conversations: only the one that has this one can resume it.
         resume: some(&session.remote).filter(|_| session.account == connection.id),
@@ -1020,9 +1034,9 @@ impl Mapper {
             // A message handed over during the turn is taken in: the model reads it here.
             sdk::Event::UserMessage { client_id: Some(id), .. } => {
                 let taken = lock(&self.shared).follow_ups.remove(&id);
-                if let Some(FollowUp { id, text, files }) = taken {
+                if let Some(message) = taken {
                     self.text_of = None;
-                    out.push(AgentEvent::FollowUp { id, text, note: String::new(), files });
+                    out.push(message.taken());
                 }
             }
             sdk::Event::TextDelta { item_id, text } => {
@@ -1149,6 +1163,10 @@ impl Mapper {
                     summary,
                     ..Ask::default()
                 }));
+            }
+            sdk::Event::HostCall(call) => {
+                let (id, name, input) = (call.request_id, call.tool, call.input.to_string());
+                out.push(AgentEvent::Host { id, name, input });
             }
             sdk::Event::RequestResolved { request_id } => {
                 let mut shared = lock(&self.shared);
@@ -1466,7 +1484,7 @@ mod tests {
     fn follow_ups_questions_and_failures() {
         let mut mapper = Mapper::default();
         mapper.map(sdk::Event::TurnStarted { turn_id: "t".into() });
-        let follow_up = FollowUp { id: "f1".into(), text: "Also the docs".into(), files: Vec::new() };
+        let follow_up = FollowUp { id: "f1".into(), text: "Also the docs".into(), ..FollowUp::default() };
         lock(&mapper.shared).follow_ups.insert("f1".into(), follow_up);
         let taken = mapper.map(sdk::Event::UserMessage { client_id: Some("f1".into()), text: "Also the docs".into() });
         assert!(matches!(&taken[..], [AgentEvent::FollowUp { id, text, .. }] if id == "f1" && text == "Also the docs"));

@@ -21,10 +21,11 @@ use crate::attach;
 use crate::config::Connection;
 use crate::elicit::Form;
 use crate::engine::{AgentEvent, Ask, FollowUp, LimitWindow, Limits, QUESTION_TOOL, Verdict, headline};
+use crate::lead;
 use crate::responses::Usage;
 #[cfg(test)]
 use crate::session::TodoState;
-use crate::session::{ContextPart, Session, Spending, Spent, ToolUse};
+use crate::session::{ContextPart, Sender, Session, Spending, Spent, ToolUse};
 use crate::tools;
 
 /// Where the user's Claude Code binary is, if it is installed.
@@ -231,6 +232,15 @@ pub(crate) fn account_env(connection: &Connection) -> Vec<(String, String)> {
     }
 }
 
+/// A follow-up Claude Code was handed and has not taken in yet.
+#[derive(Debug)]
+struct Handed {
+    message: FollowUp,
+    /// The turn was stopped with what waited: no turn comes for it. Should it be taken in all the same, as
+    /// the stop came too late for it, the conversation still says so.
+    dropped: bool,
+}
+
 /// A running Claude Agent session.
 pub struct ClaudeAgent {
     session: sdk::Session,
@@ -238,7 +248,7 @@ pub struct ClaudeAgent {
     /// the permission rules the binary suggested for it.
     suggestions: Arc<Mutex<HashMap<String, Vec<Value>>>>,
     /// The follow-ups sent and not taken in yet, by the id they were sent under.
-    follow_ups: Arc<Mutex<HashMap<String, FollowUp>>>,
+    follow_ups: Arc<Mutex<HashMap<String, Handed>>>,
     /// The model and effort it answers with: what it was started with, or
     /// took since ([`ClaudeAgent::retune`]).
     tuned: Arc<Mutex<(String, String)>>,
@@ -350,13 +360,14 @@ impl ClaudeAgent {
         })
     }
 
-    /// Sends the user's message with the `files` that go with it (pictures
-    /// as content, the rest named by path); the reply arrives as events.
+    /// Sends a message with the `files` that go with it (pictures as
+    /// content, the rest named by path); the reply arrives as events. One
+    /// that is not the user's own is not passed off as typed by a person.
     ///
     /// # Errors
     /// The process has ended.
-    pub fn send(&self, text: &str, files: &[String]) -> Result<(), sdk::Error> {
-        self.session.send_content(&content(text, files))
+    pub fn send(&self, text: &str, files: &[String], by: Sender) -> Result<(), sdk::Error> {
+        self.session.send_message(&content(text, files), None, by.is_user())
     }
 
     /// Sends a message the user wrote while the turn runs. Claude Code
@@ -368,16 +379,19 @@ impl ClaudeAgent {
     /// The process has ended.
     pub fn follow_up(&self, message: FollowUp) -> Result<(), sdk::Error> {
         let uuid = wire_uuid(&message.id);
-        let content = content(&message.text, &message.files);
+        let (content, typed) = (content(&message.told(), &message.files), message.by.is_user());
         if let Ok(mut waiting) = self.follow_ups.lock() {
-            waiting.insert(uuid.clone(), message);
+            waiting.insert(uuid.clone(), Handed { message, dropped: false });
         }
-        self.session.send_message(&content, Some(&uuid))
+        self.session.send_message(&content, Some(&uuid), typed)
     }
 
     /// Stops the turn in progress; the session stays usable. Follow-ups not
     /// taken in yet are dropped when `cancel_queued`, and answered next otherwise.
     pub fn interrupt(&self, cancel_queued: bool) {
+        if cancel_queued && let Ok(mut waiting) = self.follow_ups.lock() {
+            waiting.values_mut().for_each(|handed| handed.dropped = true);
+        }
         // Fails only if the process is gone, which ends the turn anyway.
         let _ = self.session.interrupt(cancel_queued);
     }
@@ -395,6 +409,13 @@ impl ClaudeAgent {
 
     /// Answers the approval `id`.
     pub fn decide(&self, id: &str, verdict: Verdict) {
+        // A call of the app's own tools is answered with what it says.
+        if let Verdict::Answer(said) | Verdict::Refuse(said) = &verdict {
+            let answered = self.session.host_answer(id, said, matches!(verdict, Verdict::Refuse(_)));
+            if !matches!(answered, Err(sdk::Error::UnknownRequest(_))) {
+                return;
+            }
+        }
         let asked = self.elicitations.lock().ok().and_then(|mut asked| asked.remove(id));
         if let Some(form) = asked {
             let answer = match (verdict, form) {
@@ -427,6 +448,7 @@ impl ClaudeAgent {
             Verdict::Deny(why) if why == crate::engine::DISMISSED => {
                 sdk::Decision::Deny { message: why, interrupt: false }
             }
+            Verdict::Refuse(why) => sdk::Decision::Deny { message: why, interrupt: false },
             Verdict::Deny(why) => {
                 sdk::Decision::Deny { message: format!("The user declined this: {}", why.trim()), interrupt: false }
             }
@@ -496,6 +518,7 @@ fn options(agent: &Agent, connection: &Connection, session: &Session, prompt: &s
         Autonomy::ReadOnly => (sdk::PermissionMode::DontAsk, false),
     };
     let folder = session.folder();
+    let led = || session.lead.map(|_| lead::allowed()).into_iter();
     // Another account keeps its own history: only the one that has this
     // session's context can resume it.
     let resume = some(&session.remote).filter(|_| session.account == connection.id);
@@ -512,7 +535,8 @@ fn options(agent: &Agent, connection: &Connection, session: &Session, prompt: &s
         fork_session: resume.is_some() && session.fork.is_some(),
         resume_at: resume.as_ref().and(session.fork.as_ref()).map(|fork| fork.at.clone()).filter(|at| !at.is_empty()),
         resume,
-        add_dirs: agent.memory_dir().into_iter().collect(),
+        // A lead reads what its sessions did, in their folders and their worktrees.
+        add_dirs: agent.memory_dir().into_iter().chain(lead::reach(session)).collect(),
         // The skills every agent has, for this session only: nothing is put in the account's folder.
         plugin_dirs: crate::skills::Library::open().ok().and_then(|library| library.plugin_dir()).into_iter().collect(),
         include_partial_messages: true,
@@ -524,7 +548,14 @@ fn options(agent: &Agent, connection: &Connection, session: &Session, prompt: &s
         // A subagent or a command in the background is stopped from its row, so Stop ends only the turn.
         stop_tasks: true,
         // Claude Code gives a session an app starts its task list tools only when they are named here.
-        allowed_tools: TASK_TOOLS.map(str::to_owned).into(),
+        allowed_tools: TASK_TOOLS.map(str::to_owned).into_iter().chain(led().flatten()).collect(),
+        host: session.lead.map(|_| sdk::HostTools {
+            server: lead::SERVER.to_owned(),
+            tools: lead::definitions()
+                .into_iter()
+                .map(|(name, about, schema)| sdk::HostTool { name: name.into(), description: about.into(), schema })
+                .collect(),
+        }),
         env: account_env(connection),
         extra_args: vec![
             // Show a summary of the reasoning rather than nothing.
@@ -751,7 +782,7 @@ struct Mapper {
     agents: HashSet<String>,
     /// The follow-ups sent and not taken in yet, by the id they were sent
     /// under; shared with [`ClaudeAgent::follow_up`].
-    follow_ups: Arc<Mutex<HashMap<String, FollowUp>>>,
+    follow_ups: Arc<Mutex<HashMap<String, Handed>>>,
     /// "Thinking…" is the status, until the reasoning or an answer arrives:
     /// summarised reasoning comes whole, once it is done.
     thinking: bool,
@@ -1230,10 +1261,11 @@ impl Mapper {
             // A follow-up the turn takes in now: the model reads it after the tool results before it.
             sdk::Event::User { replay: true, uuid, parent_tool_use_id: None, .. } => {
                 let taken = self.follow_ups.lock().ok().and_then(|mut waiting| waiting.remove(&uuid));
+                let taken = taken.map(|handed| handed.message);
                 // Claude Code says itself that it came while the agent worked. Its answer is a
                 // reply after it, or (when the turn it was sent in had ended) a turn of its own.
-                if let Some(FollowUp { id, text, files }) = taken {
-                    out.push(AgentEvent::FollowUp { id, text, note: String::new(), files });
+                if let Some(message) = taken {
+                    out.push(message.taken());
                 }
             }
             // Tool results carry ids of their own, a subagent's too.
@@ -1263,6 +1295,10 @@ impl Mapper {
                     always,
                     ..Ask::default()
                 }));
+            }
+            sdk::Event::HostCall(call) => {
+                let (id, name, input) = (call.request_id, call.tool, call.input.to_string());
+                out.push(AgentEvent::Host { id, name, input });
             }
             sdk::Event::PermissionCancelled { request_id } => {
                 if let Ok(mut asked) = self.elicitations.lock() {
@@ -1357,8 +1393,14 @@ impl Mapper {
                     out.push(AgentEvent::Window(result.context_window));
                 }
                 out.push(AgentEvent::Status(String::new()));
-                if result.queued_turn_count > 0 {
-                    out.push(AgentEvent::Queued(result.queued_turn_count));
+                // Claude Code counts what a person typed; what else waits is known here.
+                let others = |waiting: &HashMap<String, Handed>| {
+                    waiting.values().filter(|handed| !handed.dropped && !handed.message.by.is_user()).count() as u64
+                };
+                let others = self.follow_ups.lock().map_or(0, |waiting| others(&waiting));
+                let queued = result.queued_turn_count.saturating_add(others);
+                if queued > 0 {
+                    out.push(AgentEvent::Queued(queued));
                 }
                 out.push(AgentEvent::TurnEnded { problem });
                 (self.replying, self.shown, self.streamed) = (false, false, false);
@@ -2546,15 +2588,29 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_to_come_is_told_only_of_what_still_waits() {
+        let queued = |dropped: bool, by: Sender| {
+            let mut mapper = Mapper::default();
+            let message = FollowUp { id: "18e6a58ab5fe8230".into(), text: "Go on".into(), by, ..FollowUp::default() };
+            mapper.follow_ups.lock().unwrap().insert(wire_uuid(&message.id), Handed { message, dropped });
+            let told = mapper.map(result(false, Some("Built."), 0.0));
+            told.iter().any(|event| matches!(event, AgentEvent::Queued(1)))
+        };
+        // Claude Code counts only what a person typed; the lead's is counted here, unless a stop dropped it.
+        assert!(queued(false, Sender::Lead));
+        assert!(!queued(true, Sender::Lead) && !queued(false, Sender::User));
+    }
+
+    #[test]
     fn follow_ups_are_reported_when_claude_code_takes_them_in() {
         // As Claude Code 2.1.322 does it: the replay comes right after the tool results it follows.
         let mut mapper = Mapper::default();
-        let follow_up = |id: &str, text: &str| FollowUp { id: id.into(), text: text.into(), files: Vec::new() };
+        let follow_up = |id: &str, text: &str| FollowUp { id: id.into(), text: text.into(), ..FollowUp::default() };
         for message in
             [follow_up("18e6a58ab5fe8230", "Also run the tests."), follow_up("18e6a58ab5fe8231", "Then stop.")]
         {
             let uuid = wire_uuid(&message.id);
-            mapper.follow_ups.lock().unwrap().insert(uuid, message);
+            mapper.follow_ups.lock().unwrap().insert(uuid, Handed { message, dropped: false });
         }
         let replayed = |uuid: &str, text: &str| sdk::Event::User {
             blocks: vec![sdk::Block::Text(text.into())],
@@ -2572,7 +2628,8 @@ mod tests {
                 id: "18e6a58ab5fe8230".into(),
                 text: "Also run the tests.".into(),
                 note: String::new(),
-                files: Vec::new()
+                files: Vec::new(),
+                by: Sender::User,
             }]
         );
         assert!(mapper.map(replayed(&wire_uuid("18e6a58ab5fe8230"), "Also run the tests.")).is_empty(), "once");
@@ -2836,7 +2893,7 @@ mod live {
         assert!(!info.models.is_empty() && !info.version.is_empty(), "the binary says what it offers");
         let live =
             ClaudeAgent::connect(&agent, &own, &session, None, false, move |event| drop(events.send(event))).unwrap();
-        live.send("ping", &[]).unwrap();
+        live.send("ping", &[], Sender::User).unwrap();
         let (mut said, mut remote, mut ended) = (String::new(), String::new(), None);
         let (mut spent, mut counted, mut context) = (Vec::new(), Vec::new(), Usage::default());
         while ended.is_none() {
@@ -2878,7 +2935,7 @@ mod live {
             ClaudeAgent::connect(&agent, &own, &session, None, false, move |event| drop(events.send(event))).unwrap();
         let ask = "With your task tools, make two tasks, 'Read the file' and 'Fix the bug', and mark the first \
             one completed. Do nothing else, then say done.";
-        live.send(ask, &[]).unwrap();
+        live.send(ask, &[], Sender::User).unwrap();
         loop {
             let event = inbox.recv_timeout(Duration::from_secs(180)).expect("the turn ends in time");
             session.apply(&event);

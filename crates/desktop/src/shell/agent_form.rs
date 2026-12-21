@@ -24,9 +24,9 @@ use crate::ui::{ButtonStyle, Ui, button, icon, icon_button, id};
 /// The modal's size.
 const SIZE: (f32, f32) = (660.0, 660.0);
 /// The form's text fields, by index.
-const NAME: usize = 0;
+pub(super) const NAME: usize = 0;
 const TAGLINE: usize = 1;
-const INSTRUCTIONS: usize = 2;
+pub(super) const INSTRUCTIONS: usize = 2;
 const VOICE: usize = 3;
 
 /// The voice providers on offer: what is stored, and what the list says.
@@ -144,6 +144,22 @@ impl AgentForm {
             }
         }
         false
+    }
+
+    /// The field that has the keyboard; none while a colour is picked.
+    pub fn line(&self) -> Option<usize> {
+        self.picker.is_none().then(|| self.fields.focused())
+    }
+
+    /// Gives field `index` the keyboard.
+    #[cfg(test)]
+    pub fn type_in(&mut self, index: usize) {
+        self.fields.focus(index);
+    }
+
+    /// Its field `index`.
+    pub fn editor(&mut self, index: usize) -> &mut Editor {
+        self.fields.editor(index)
     }
 
     /// Text committed by an input method.

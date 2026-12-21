@@ -49,6 +49,9 @@ pub struct Options {
     /// [`Options::sandbox`] says: every edit and every command is then asked about. What the account's
     /// configuration does name is left as it is, and nothing is written to it.
     pub windows_sandbox: bool,
+    /// Tools the caller itself answers, given with a new thread (`dynamicTools`, experimental); Codex keeps
+    /// them with it. Each call arrives as an [`Event::HostCall`] and waits for [`Session::host_answer`].
+    pub host_tools: Vec<HostTool>,
     /// Instructions for the agent, sent as the thread's `developerInstructions`.
     pub instructions: Option<String>,
     /// A thread id to continue (`thread/resume`); `None` starts a new thread. When the thread cannot be
@@ -59,6 +62,28 @@ pub struct Options {
     pub config: Vec<(String, String)>,
     /// The caller's version, reported to Codex as `clientInfo.version`; empty reports this crate's.
     pub client_version: String,
+}
+
+/// A tool the caller itself answers ([`Options::host_tools`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostTool {
+    /// Its name.
+    pub name: String,
+    /// What it does, for the model.
+    pub description: String,
+    /// The JSON Schema of its arguments.
+    pub schema: Value,
+}
+
+/// A call of one of the caller's tools, from [`Event::HostCall`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostCall {
+    /// What the answer refers to ([`Session::host_answer`]).
+    pub request_id: String,
+    /// The tool's name.
+    pub tool: String,
+    /// What it was called with.
+    pub input: Value,
 }
 
 /// When Codex asks for approval before running something.
@@ -314,6 +339,9 @@ pub enum Event {
     },
     /// The agent asks the user something. Answer with [`Session::answer`].
     Question(QuestionRequest),
+    /// The agent called one of the caller's own tools ([`Options::host_tools`]). Answer with
+    /// [`Session::host_answer`].
+    HostCall(HostCall),
     /// A request to the client was settled: answered here or elsewhere, or withdrawn. It may name a request
     /// this crate answered by itself and never reported.
     RequestResolved {

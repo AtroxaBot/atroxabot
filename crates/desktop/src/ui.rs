@@ -277,6 +277,10 @@ pub mod icon {
     pub const FIT: char = '\u{e257}';
     /// A globe: the web.
     pub const GLOBE: char = '\u{e0e8}';
+    /// A box over two others: the lead, and what it steers.
+    pub const LEAD: char = '\u{e125}';
+    /// A paper plane: a message on its way.
+    pub const SEND: char = '\u{e152}';
     /// A plus: new.
     pub const PLUS: char = '\u{e13d}';
     /// A magnifier: search.
@@ -730,6 +734,8 @@ mod tests {
             icon::LOCK,
             icon::BOOK,
             icon::WALLET,
+            icon::LEAD,
+            icon::SEND,
         ];
         for glyph in all {
             assert_eq!(fonts.resolve(FontId::ICON, glyph, None).0, FontId::ICON, "{:x}", u32::from(glyph));

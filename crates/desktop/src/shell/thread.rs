@@ -15,15 +15,20 @@ use std::time::{Duration, Instant};
 
 use atroxabot_core::attach::media_type;
 use atroxabot_core::git::{PullRequest, PullState};
+use atroxabot_core::lead::{self, Work};
 use atroxabot_core::pull::{self, PullEvent};
 use atroxabot_core::skills::Loaded;
 use atroxabot_core::stats::{Calls, Ledger, Tally};
-use atroxabot_core::{AgentEvent, Ask, Block, Entry, Reply, Session, SessionSummary, Todo, TodoState, ToolUse, tools};
+use atroxabot_core::{
+    AgentEvent, Ask, Block, Entry, Lead, Reply, Sender, Session, SessionSummary, Todo, TodoState, ToolUse, tools,
+};
 use serde_json::Value;
 use winit::window::CursorIcon;
 
 use super::change;
 use super::find::Find;
+use super::lead::{Desk, Worker};
+use super::lead_page::{MarkOf, Told};
 use super::limits::Resume;
 use super::menu::folder_name;
 use super::queue::Waiting;
@@ -46,6 +51,21 @@ pub enum Cut {
     Before(usize),
 }
 
+/// What the conversation is drawn with that is not its own.
+#[derive(Clone, Copy)]
+pub(super) struct Around<'a> {
+    /// The colour the agent wears.
+    pub color: Color,
+    /// How another session stands, by its id: for what a lead's conversation says of it.
+    pub worker: &'a dyn Fn(&str) -> Option<Worker>,
+    /// Draws the mark of a provider: what that session runs on.
+    pub mark: MarkOf<'a>,
+}
+
+/// What a call of a lead's is about, read once from it, after the lengths of the input and the answer it
+/// was read from.
+type WorkCard = ((usize, Option<usize>), Rc<Work>);
+
 /// A file a run of replies changed: its path, the lines added to it and the lines removed from it.
 type FileCount = (String, u32, u32);
 /// The files a run of replies changed, after the weight of the calls they were gathered from.
@@ -53,15 +73,17 @@ type Gathered = (usize, Vec<FileCount>);
 
 /// What a tool call's row shows, worked out once from its input rather than at every frame.
 #[derive(Default)]
-struct Row {
+pub(super) struct Row {
     /// The length of the input it was worked out from; `None` before it was.
     of: Option<usize>,
     /// The icon of its kind of tool.
-    icon: char,
+    pub icon: char,
     /// What it was called on, in a line.
-    about: String,
+    pub about: String,
+    /// The session a call of the lead's is on, by its id: its title goes before that.
+    pub session: String,
     /// The lines it added to a file and removed from it, when it is one that changes a file.
-    changed: Option<(u32, u32)>,
+    pub changed: Option<(u32, u32)>,
 }
 
 /// Where the pieces being drawn stand: the first half of their layout keys, and the entries of
@@ -134,6 +156,8 @@ fn guess(entry: &Entry) -> f32 {
     }
 }
 
+/// How much of a long brief of the lead's shows until it is opened.
+const BRIEF_FOLD: f32 = 168.0;
 /// Widest the user's bubble gets, as a share of the column.
 const BUBBLE_SHARE: f32 = 0.78;
 /// Most files a run of replies changed that are listed under it by name.
@@ -157,7 +181,7 @@ const BRIEF_KEY: usize = usize::MAX / 2;
 /// Whether `call` started a subagent. Not every call with news of a task
 /// did: a command or a monitor sent to the background has some too (saved
 /// sessions still hold such news), and none of a subagent's own messages.
-fn is_agent(call: &ToolUse) -> bool {
+pub(super) fn is_agent(call: &ToolUse) -> bool {
     // `agent` is an API agent's.
     matches!(call.name.as_str(), "Agent" | "Task" | "agent") || !call.sub.is_empty()
 }
@@ -282,7 +306,7 @@ fn drag_past(ui: &Ui, area: Rect) -> f32 {
 }
 
 /// A dot circling `at`: still running. Held at the top for less motion.
-fn spinner(p: &mut Painter, ui: &Ui, at: (f32, f32), color: Color) {
+pub(super) fn spinner(p: &mut Painter, ui: &Ui, at: (f32, f32), color: Color) {
     let angle = ui.motion().map_or(-std::f32::consts::FRAC_PI_2, |time| time * 5.0);
     let dot = (at.0 + angle.cos() * 5.0, at.1 + angle.sin() * 5.0);
     p.rect(Rect::new(dot.0 - 2.0, dot.1 - 2.0, 4.0, 4.0), color, 2.0);
@@ -447,7 +471,7 @@ pub(super) struct Thread {
     /// Not drawn yet: its first frame only measures, so it opens at its end.
     fresh: bool,
     /// Whether the view stays at the newest message as it grows.
-    follow: bool,
+    pub follow: bool,
     /// Layouts by (entry, block); block `usize::MAX` is a tool's detail.
     cache: HashMap<(usize, usize), Cached>,
     /// What each tool call's row shows, by (entry, block).
@@ -468,7 +492,7 @@ pub(super) struct Thread {
     /// What its replies used told apart, as last worked out.
     spread: RefCell<Summed<Rc<Spread>>>,
     /// Reasoning and tool rows the user opened.
-    open: HashSet<(usize, usize)>,
+    pub open: HashSet<(usize, usize)>,
     /// The code block last copied and when, to show "Copied" for a moment.
     copied: Option<((usize, usize), usize, f32)>,
     /// Text marked with the mouse.
@@ -513,6 +537,10 @@ pub(super) struct Thread {
     pub clicked_fork: Option<Cut>,
     /// What each tool call that came into view did to a pull request ([`Thread::pull`]).
     pulls: HashMap<(usize, usize), PullCard>,
+    /// What each call of a lead's that came into view is about ([`Thread::work`]).
+    works: HashMap<(usize, usize), WorkCard>,
+    /// A session a lead's conversation names that was just clicked, for the shell to open.
+    pub clicked_session: Option<String>,
     /// What GitHub was asked about for a card ([`PullEvent::ask`]), each once, with what it
     /// answered: a card that is read again (the entries moved) takes it from here.
     asked_pulls: HashMap<String, Option<PullRequest>>,
@@ -533,6 +561,8 @@ pub(super) struct Thread {
     pub suggestion: Option<String>,
     /// The provider the last message went to, which its turn runs on; empty before the first.
     pub sent_on: String,
+    /// Where in the conversation the last turn began: what the user sent meanwhile is part of it.
+    pub began: usize,
     /// The account's usage limit stopped the running turn, as its agent said.
     pub limited: bool,
     /// The account was refused during the running turn (it may still have
@@ -555,6 +585,11 @@ pub(super) struct Thread {
     /// folder (its project's own among them), each a name and a line on
     /// it; `None` until a process of it has said.
     pub commands: Option<Vec<(String, String)>>,
+    /// What goes on between it and the sessions it leads, or is led by (`lead.rs`).
+    pub desk: Desk,
+    /// What the running tool call is on, in words ([`Thread::doing_now`]): of the call with this id, when
+    /// its input was this long.
+    call_said: RefCell<Option<(String, usize, String)>>,
 }
 
 impl Thread {
@@ -610,6 +645,8 @@ impl Thread {
             clicked_change: None,
             clicked_fork: None,
             pulls: HashMap::new(),
+            works: HashMap::new(),
+            clicked_session: None,
             asked_pulls: HashMap::new(),
             wanted_pulls: Vec::new(),
             guessing: None,
@@ -617,6 +654,7 @@ impl Thread {
             left: 0,
             suggestion: None,
             sent_on: String::new(),
+            began: usize::MAX,
             limited: false,
             refused: false,
             resume: None,
@@ -624,6 +662,8 @@ impl Thread {
             background: Vec::new(),
             working: None,
             commands: None,
+            desk: Desk::default(),
+            call_said: RefCell::default(),
         }
     }
 
@@ -638,10 +678,49 @@ impl Thread {
             provider: known.provider.clone(),
             model: known.model.clone(),
             effort: known.effort.clone(),
+            lead: known.lead.then(Lead::default),
+            led: known.led.clone(),
             ..Session::default()
         });
         thread.loaded = false;
         thread
+    }
+
+    /// What its agent is doing, in a few words: what the engine says, the task in hand, or the tool that
+    /// runs. Empty when nothing says it.
+    pub fn doing_now(&self) -> String {
+        if !self.status.is_empty() {
+            return self.status.clone();
+        }
+        let todos = self.todos();
+        if let Some(todo) = todos.iter().find(|todo| todo.state == TodoState::Active) {
+            return if todo.doing.is_empty() { todo.subject.clone() } else { todo.doing.clone() };
+        }
+        let Some(Entry::Reply(reply)) = self.session.entries.last() else { return String::new() };
+        let running = reply.blocks.iter().rev().find_map(|block| match block {
+            Block::Tool(call) if call.output.is_none() => Some(call),
+            _ => None,
+        });
+        let Some(call) = running else { return String::new() };
+        // Shown on every frame while it runs, and read from the call once: more of its input is another reading.
+        let read = (call.id.as_str(), call.input.len());
+        if let Some((id, len, words)) = &*self.call_said.borrow()
+            && (id.as_str(), *len) == read
+        {
+            return words.clone();
+        }
+        let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
+        let words = one_line(&tools::doing(&call.name, &input), 120).into_owned();
+        *self.call_said.borrow_mut() = Some((call.id.clone(), call.input.len(), words.clone()));
+        words
+    }
+
+    /// Why its last turn failed; empty when it did not, or while its messages are being read.
+    pub fn trouble(&self) -> &str {
+        match self.session.entries.last() {
+            Some(Entry::Reply(reply)) => reply.trouble(),
+            _ => "",
+        }
     }
 
     /// Whether a tool call of the agent's own is running (or waits for the
@@ -725,6 +804,8 @@ impl Thread {
         self.suggestion = None;
         (self.stopping, self.stop_asked) = (false, None);
         (self.limited, self.refused) = (false, false);
+        // Whom a stop was of is said of the turn it stopped, and of none after it.
+        self.desk.stopped_by_lead = false;
         // Whatever started it, the session is not waiting to go on any more.
         self.resume = None;
         self.follow = true;
@@ -912,6 +993,7 @@ impl Thread {
         self.cache.retain(|&(entry, _), _| entry < gone);
         self.rows.retain(|&(entry, _), _| entry < gone);
         self.pulls.retain(|&(entry, _), _| entry < gone);
+        self.works.retain(|&(entry, _), _| entry < gone);
         self.touched.retain(|&entry, _| entry < gone);
         self.open.retain(|&(entry, _)| entry < gone);
         self.seen.truncate(gone);
@@ -929,6 +1011,7 @@ impl Thread {
         self.cache.clear();
         self.rows.clear();
         self.pulls.clear();
+        self.works.clear();
         self.touched.clear();
         self.seen.clear();
         self.open.clear();
@@ -953,6 +1036,11 @@ impl Thread {
     /// the app shows, whole over the screen); one to nothing that is there
     /// said by the shell.
     pub(super) fn open_link(&mut self, link: String, actions: &mut Vec<Action>) {
+        // A session the lead names ([`lead::link`]) opens here.
+        if let Some(session) = link.strip_prefix("session:") {
+            self.clicked_session = Some(session.to_owned());
+            return;
+        }
         if ["https://", "http://", "mailto:"].iter().any(|scheme| link.starts_with(scheme)) {
             actions.push(Action::OpenLink(link));
             return;
@@ -1014,18 +1102,34 @@ impl Thread {
     /// it was called on, and how many lines it added to a file and removed
     /// from it when it is one that changes a file (`change.rs`). Its input
     /// is read once for that, not at every frame.
-    fn row(&mut self, key: (usize, usize), call: &ToolUse) -> &Row {
+    pub(super) fn row(&mut self, key: (usize, usize), call: &ToolUse) -> &Row {
         let known = self.rows.entry(key).or_default();
         if known.of != Some(call.input.len()) {
             let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
+            let (session, about) =
+                lead::about(&call.name, &input).unwrap_or_else(|| (String::new(), tools::summary(&input)));
             *known = Row {
                 of: Some(call.input.len()),
                 icon: tool_icon(&call.name),
-                about: tools::summary(&input),
+                about,
+                session,
                 changed: change::of(&call.name, &input).map(|change| (change.added, change.removed)),
             };
         }
         known
+    }
+
+    /// What the lead's call `call` at `key` is about, when it is one that has to do with one session: read
+    /// from the call when it came and once it has answered, not at every frame.
+    pub(super) fn work(&mut self, key: (usize, usize), call: &ToolUse) -> Option<Rc<Work>> {
+        lead::tool(&call.name)?;
+        let of = (call.input.len(), call.output.as_ref().map(String::len));
+        if let Some((_, work)) = self.works.get(&key).filter(|(known, _)| *known == of) {
+            return Some(Rc::clone(work));
+        }
+        let work = Rc::new(lead::work(call)?);
+        self.works.insert(key, (of, Rc::clone(&work)));
+        Some(work)
     }
 
     /// What the tool call `call` at `key` did to a pull request, if it says which one: read from
@@ -1035,7 +1139,7 @@ impl Thread {
     /// conversation's entries before its reply, and that reply's blocks before the call), or else
     /// by having GitHub asked ([`Thread::wanted_pulls`]). A subagent's calls are not the
     /// conversation's and have no `earlier`: only GitHub can say more of them.
-    fn pull(
+    pub(super) fn pull(
         &mut self,
         key: (usize, usize),
         call: &ToolUse,
@@ -1240,7 +1344,7 @@ impl Thread {
     /// Draws the conversation in `area` and handles scrolling and clicks:
     /// the whole of it, or the subagent that is open in its place. `agent`
     /// is the agent's name and colour.
-    pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, area: Rect, agent: (&str, Color), actions: &mut Vec<Action>) {
+    pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, area: Rect, agent: Around, actions: &mut Vec<Action>) {
         let t = p.theme;
         if !self.loaded {
             p.label_centered("Opening…", theme::SMALL, area, t.text_faint);
@@ -1446,7 +1550,7 @@ impl Thread {
         ui: &mut Ui,
         area: Rect,
         call: &ToolUse,
-        agent: (&str, Color),
+        agent: Around,
         actions: &mut Vec<Action>,
     ) {
         let t = p.theme;
@@ -1474,12 +1578,12 @@ impl Thread {
         let (_, _, brief) = agent_brief(call);
         let mut y = top;
         if !brief.trim().is_empty() {
-            y = self.draw_prompt(p, ui, ((base, BRIEF_KEY), &brief, &[]), (x, y, width));
+            y = self.draw_prompt(p, ui, ((base, BRIEF_KEY), &brief, &[], Sender::User), (x, y, width), actions);
         }
         let live = self.running(call, self.busy);
         y = self.draw_blocks(p, ui, ((base, None), &call.sub, live), (x, y, width), agent, actions);
         if live && call.sub.is_empty() {
-            y = self.draw_working(p, ui, (x, y), agent.1);
+            y = self.draw_working(p, ui, (x, y), agent.color);
         }
         if !call.activity.is_empty() {
             let ink = if call.is_error { t.danger } else { t.text_faint };
@@ -1517,7 +1621,7 @@ impl Thread {
         ui: &mut Ui,
         area: Rect,
         entries: &[Entry],
-        agent: (&str, Color),
+        agent: Around,
         actions: &mut Vec<Action>,
     ) {
         let width = theme::COLUMN_WIDTH.min(area.w - 48.0);
@@ -1583,8 +1687,11 @@ impl Thread {
             let clip = unseen.then(|| p.push_clip(nowhere));
             let (start, first) = (y, self.drawn);
             match entry {
-                Entry::User { text, files, .. } => {
-                    y = self.draw_prompt(p, ui, ((index, 0), text, files), (x, y, width));
+                Entry::User { text, by: Sender::App, .. } => {
+                    y = self.draw_news(p, ui, (index, text), (x, y, width));
+                }
+                Entry::User { text, files, by, .. } => {
+                    y = self.draw_prompt(p, ui, ((index, 0), text, files, *by), (x, y, width), actions);
                 }
                 Entry::Reply(reply) => {
                     // Under the last reply of a run that is over: the files the run changed.
@@ -1631,7 +1738,7 @@ impl Thread {
         }
         // A turn that has not written anything yet still shows it is alive.
         if self.busy && !matches!(entries.last(), Some(Entry::Reply(reply)) if !reply.blocks.is_empty()) {
-            y = self.draw_working(p, ui, (x, y), agent.1);
+            y = self.draw_working(p, ui, (x, y), agent.color);
         }
 
         if let Some(clip) = hidden {
@@ -1673,11 +1780,20 @@ impl Thread {
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (key, text, files): ((usize, usize), &str, &[String]),
+        (key, text, files, by): ((usize, usize), &str, &[String], Sender),
         (x, mut y, width): (f32, f32, f32),
+        actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
         let right = x + width;
+        // The lead's words are not the user's: it is said over them, and they stand in an outline.
+        let from_lead = by == Sender::Lead;
+        if from_lead {
+            let who = p.layout("Your lead", theme::TINY, None);
+            p.text(&who, right - who.width() - 4.0, y, t.text_faint);
+            icon::draw(p, icon::LEAD, (right - who.width() - 15.0, y + who.height() * 0.5), 12.0, t.text_faint);
+            y += who.height() + 5.0;
+        }
         let (pictures, others): (Vec<&String>, Vec<&String>) =
             files.iter().partition(|file| media_type(file).is_some());
         let (wide, tall, gap) = (136.0, 98.0, 8.0);
@@ -1717,15 +1833,46 @@ impl Thread {
         }
         let pad = (14.0, 10.0);
         let max = (width * BUBBLE_SHARE - 2.0 * pad.0).round();
-        let doc = self.plain(p, key, text, theme::BODY, max);
-        let (text_w, height) = (doc.texts.first().map_or(0.0, |piece| piece.layout.width()), doc.height);
-        let bubble = Rect::new(right - text_w - 2.0 * pad.0, y, text_w + 2.0 * pad.0, height + 2.0 * pad.1);
+        // The user's words are shown as they typed them; an agent's, as in its replies.
+        let doc = if from_lead {
+            self.markdown(p, key, text, max, INK_TEXT)
+        } else {
+            self.plain(p, key, text, theme::BODY, max)
+        };
+        // A bubble is as wide as its words; one that holds more than words, as wide as it may be.
+        let words = doc.texts.iter().map(|piece| piece.x + piece.layout.width()).fold(0.0, f32::max);
+        let (text_w, height) = (if doc.decos.is_empty() { words.min(max) } else { max }, doc.height);
+        // A brief is long, and written for the agent: it shows its start until it is opened.
+        let folds = from_lead && height > BRIEF_FOLD + 60.0;
+        let folded = folds && !self.open.contains(&key) && self.find.is_none();
+        let (height, foot) = (if folded { BRIEF_FOLD } else { height }, if folds { 26.0 } else { 0.0 });
+        let bubble = Rect::new(right - text_w - 2.0 * pad.0, y, text_w + 2.0 * pad.0, height + 2.0 * pad.1 + foot);
         // On a light canvas the surface is the canvas: the panel sets the bubble apart.
-        p.rect(bubble, if t.is_light() { t.panel } else { t.surface }, theme::RADIUS_LG);
+        let fill = if t.is_light() { t.panel } else { t.surface };
+        if from_lead {
+            p.bordered(bubble, fade(fill, 0.35), theme::RADIUS_LG, 1.0, t.border_strong);
+        } else {
+            p.rect(bubble, fill, theme::RADIUS_LG);
+        }
         let origin = (bubble.x + pad.0, bubble.y + pad.1);
+        let clip = folded.then(|| p.push_clip(Rect::new(bubble.x, origin.1 - 2.0, bubble.w, height + 2.0)));
         self.select(p, ui, key, origin, (text_w, height));
-        if let Some(cached) = self.cache.get_mut(&key) {
-            cached.doc.draw(p, ui, origin, t.text, false, None);
+        self.draw_doc(p, ui, key, origin, actions);
+        if let Some(clip) = clip {
+            p.set_clip(clip);
+        }
+        if folds {
+            let words = p.layout(if folded { "Show all of it" } else { "Show less" }, theme::TINY, None);
+            let at = Rect::new(bubble.x, bubble.bottom() - 34.0, bubble.w, 34.0);
+            let hovered = ui.hovered(at) && p.clip().contains(ui.mouse);
+            let hover = ui.anim(id(("brief-fold", key)), f32::from(u8::from(hovered)));
+            p.text(&words, origin.0, bubble.bottom() - 26.0, mix(t.text_faint, t.text, hover));
+            if hovered {
+                ui.cursor = CursorIcon::Pointer;
+                if ui.clicked(at) && !self.open.remove(&key) {
+                    self.open.insert(key);
+                }
+            }
         }
         // Beside a message of the conversation itself, while the mouse is on its row: fork before it.
         let view = p.clip();
@@ -1741,6 +1888,36 @@ impl Thread {
             }
         }
         bubble.bottom() + 22.0
+    }
+
+    /// Draws the words `key`, laid out already, at `origin`, and does what is clicked in them.
+    fn draw_doc(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        key: (usize, usize),
+        origin: (f32, f32),
+        actions: &mut Vec<Action>,
+    ) {
+        let copied = self.copied.filter(|(k, _, at)| *k == key && ui.time - at < 1.5).map(|(_, code, _)| code);
+        let Some(cached) = self.cache.get_mut(&key) else { return };
+        let ink = p.theme.text;
+        let event = cached.doc.draw(p, ui, origin, ink, true, copied);
+        if let Some(code) = event.copy_code
+            && let Some(source) = cached.doc.code(code)
+        {
+            actions.push(Action::Copy(source.to_owned()));
+            self.copied = Some((key, code, ui.time));
+        }
+        if let Some(link) = event.open_link {
+            self.open_link(link, actions);
+        }
+        if let Some(picture) = event.open_picture {
+            self.clicked_picture = Some(picture);
+        }
+        if event.open_diagram.is_some() {
+            self.clicked_diagram = event.open_diagram;
+        }
     }
 
     /// The pulse shown while the agent has not written anything yet.
@@ -1773,7 +1950,7 @@ impl Thread {
         ui: &mut Ui,
         ((index, before), reply, live): ((usize, &[Entry]), &Reply, bool),
         (x, y, width): (f32, f32, f32),
-        (agent, files): ((&str, Color), &[FileCount]),
+        (agent, files): (Around, &[FileCount]),
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
@@ -1822,6 +1999,13 @@ impl Thread {
             (weight, files.collect())
         });
         Some((weight, files)).filter(|(_, files)| !files.is_empty())
+    }
+
+    /// The calls of the last turn that changed a file.
+    pub fn last_calls(&self) -> Vec<&ToolUse> {
+        let turn = self.session.entries.get(self.began..).unwrap_or_default();
+        let replies = turn.iter().filter_map(|entry| if let Entry::Reply(reply) = entry { Some(reply) } else { None });
+        replies.flat_map(|reply| change::calls(&reply.blocks)).collect()
     }
 
     /// What the run that ends with the reply at `index` did to the file
@@ -1907,12 +2091,23 @@ impl Thread {
         ui: &mut Ui,
         ((base, before), blocks, live): (Base, &[Block], bool),
         (x, mut y, width): (f32, f32, f32),
-        agent: (&str, Color),
+        agent: Around,
         actions: &mut Vec<Action>,
     ) -> f32 {
-        let t = p.theme;
         let last_block = blocks.len().saturating_sub(1);
+        // A lead's calls show together, several pieces at once (`lead_page.rs`).
+        let told = before.filter(|_| self.session.lead.is_some()).map(|before| Told { base, before, blocks, live });
+        let mut drawn = 0;
         for (b, block) in blocks.iter().enumerate() {
+            if b < drawn {
+                continue;
+            }
+            if let Some(told) = told
+                && let Some((next, end)) = self.draw_led(p, ui, (told, b), (x, y, width), agent)
+            {
+                (drawn, y) = (next, end);
+                continue;
+            }
             let key = (base, b);
             let writing = live && b == last_block;
             match block {
@@ -1920,34 +2115,15 @@ impl Thread {
                 Block::Text { text } => {
                     let height = self.markdown(p, key, text, width, INK_TEXT).height;
                     self.select(p, ui, key, (x, y), (width, height));
-                    let copied =
-                        self.copied.filter(|(k, _, at)| *k == key && ui.time - at < 1.5).map(|(_, code, _)| code);
-                    if let Some(cached) = self.cache.get_mut(&key) {
-                        let event = cached.doc.draw(p, ui, (x, y), t.text, true, copied);
-                        if let Some(code) = event.copy_code
-                            && let Some(source) = cached.doc.code(code)
-                        {
-                            actions.push(Action::Copy(source.to_owned()));
-                            self.copied = Some((key, code, ui.time));
-                        }
-                        if let Some(link) = event.open_link {
-                            self.open_link(link, actions);
-                        }
-                        if let Some(picture) = event.open_picture {
-                            self.clicked_picture = Some(picture);
-                        }
-                        if event.open_diagram.is_some() {
-                            self.clicked_diagram = event.open_diagram;
-                        }
-                    }
+                    self.draw_doc(p, ui, key, (x, y), actions);
                     y += height + 14.0;
                 }
                 Block::Thinking { text } => y = self.draw_thinking(p, ui, (key, text, writing), (x, y, width)),
                 Block::Tool(call) if is_agent(call) => {
-                    y = self.draw_agent(p, ui, (key, call, live), (x, y, width), agent.1);
+                    y = self.draw_agent(p, ui, (key, call, live), (x, y, width), agent.color);
                 }
                 Block::Tool(call) => {
-                    y = self.draw_tool(p, ui, (key, call, live), (x, y, width), agent.1);
+                    y = self.draw_tool(p, ui, (key, call, live), (x, y, width), agent);
                     // What it did to a pull request shows as a card of its own.
                     if let Some(event) = self.pull(key, call, before.map(|before| (before, &blocks[..b]))) {
                         y = Self::draw_pull(p, ui, (key, &event), (x, y, width), actions);
@@ -1957,7 +2133,7 @@ impl Thread {
         }
         if live && blocks.last().is_some_and(|block| matches!(block, Block::Tool(call) if call.output.is_some())) {
             // Between a tool's result and the agent's next words.
-            y = self.draw_working(p, ui, (x, y + 2.0), agent.1);
+            y = self.draw_working(p, ui, (x, y + 2.0), agent.color);
         }
         y
     }
@@ -2112,17 +2288,20 @@ impl Thread {
         let row = Rect::new(x - 6.0, y - 4.0, width + 12.0, 26.0);
         // Out of sight, it is its height and nothing more.
         let view = p.clip();
+        let tall = if self.session.lead.is_some() { 12.0 } else { 24.0 };
         if row.bottom() < view.y || row.y > view.bottom() || view.w <= 0.0 {
-            return y + 24.0;
+            return y + tall;
         }
         let near = ui.anim(id(("reply-footer", index)), f32::from(u8::from(ui.hovered(row))));
+        // A lead answers news all day: under what it says, the buttons show once the mouse comes near.
+        let shown = if self.session.lead.is_some() { near } else { 0.35 + 0.65 * near };
         let copy = Rect::new(x - 5.0, y - 3.0, 24.0, 24.0);
-        if quiet_button(p, ui, copy, icon::COPY, 0.35 + 0.65 * near) {
+        if quiet_button(p, ui, copy, icon::COPY, shown) {
             // What it said is put together when it is asked for, not at every frame.
             actions.push(Action::Copy(reply.blocks.iter().filter_map(words).collect::<Vec<_>>().join("\n\n")));
         }
         let fork = Rect::new(copy.right(), copy.y, 24.0, 24.0);
-        if quiet_button(p, ui, fork, icon::FORK, 0.35 + 0.65 * near) {
+        if quiet_button(p, ui, fork, icon::FORK, shown) {
             self.clicked_fork = Some(Cut::After(index));
         }
         ui.tip(id(("fork-after", index)), fork, || Tip::text("Fork from here"));
@@ -2144,7 +2323,7 @@ impl Thread {
             }
             p.label(&caption, theme::TINY, fork.right() + 6.0, y + 2.0, fade(t.text_faint, near));
         }
-        y + 24.0
+        y + tall
     }
 
     /// The agent's reasoning: a line that opens to show it.
@@ -2204,13 +2383,13 @@ impl Thread {
     /// input and output. One that changes a file says how many lines it
     /// added and removed, and opens to those lines instead: what went, in
     /// the diff's red, and what came, in its green.
-    fn draw_tool(
+    pub(super) fn draw_tool(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (key, call, live): ((usize, usize), &ToolUse, bool),
         (x, mut y, width): (f32, f32, f32),
-        color: Color,
+        around: Around,
     ) -> f32 {
         let t = p.theme;
         let open = self.open.contains(&key);
@@ -2226,11 +2405,21 @@ impl Thread {
         let mid = y + 11.0;
         let (glyph, changed, mut about) = {
             let known = self.row(key, call);
-            (known.icon, known.changed, p.layout(&known.about, Style::mono(12.5), None))
+            let of = Some(&known.session).filter(|session| !session.is_empty());
+            let about = match of.map(|session| (around.worker)(session)) {
+                // What the lead did in one of its sessions: which, and what.
+                Some(worker) => {
+                    let title = worker.map_or_else(|| "A session that is gone".to_owned(), |worker| worker.title);
+                    let said = if known.about.is_empty() { title } else { format!("{title} · {}", known.about) };
+                    p.layout(&said, theme::SMALL, None)
+                }
+                None => p.layout(&known.about, Style::mono(12.5), None),
+            };
+            (known.icon, known.changed, about)
         };
         icon::draw(p, glyph, (x + 7.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
         // The row's words are of two fonts and three sizes: all stand on the line of the tool's name.
-        let name = p.layout(&call.name, theme::LABEL, None);
+        let name = p.layout(lead::label(&call.name).unwrap_or(&call.name), theme::LABEL, None);
         let name_w = name.width();
         p.text(&name, x + 22.0, y + 2.0, mix(t.text_muted, t.text, hover));
         // What it added and removed, before the mark of how it went: one that failed changed nothing.
@@ -2250,7 +2439,7 @@ impl Thread {
         }
         match (&call.output, call.is_error) {
             _ if call.denied => icon::draw(p, icon::X, state, 13.0, t.text_faint),
-            (None, _) if live => spinner(p, ui, state, color),
+            (None, _) if live => spinner(p, ui, state, around.color),
             (None, _) => icon::draw(p, icon::X, state, 13.0, t.text_faint),
             (Some(_), true) => icon::draw(p, icon::ALERT, state, 14.0, t.danger),
             (Some(_), false) => icon::draw(p, icon::CHECK, state, 14.0, fade(t.text_faint, 0.9)),

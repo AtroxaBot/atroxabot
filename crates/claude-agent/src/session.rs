@@ -12,6 +12,7 @@ use atroxabot_cli::{Line, exit_error, keep_said, lock, read_line, reap, send, st
 use serde_json::{Map, Value, json};
 
 use crate::cli::{build_args, command};
+use crate::host::{HostTools, Said, called, response};
 use crate::parse::{Parsed, answer, is_refusal, parse_line};
 use crate::{ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PlanUsage, find_cli, initialize_request};
 
@@ -69,6 +70,10 @@ struct Shared {
     answer_elicitations: bool,
     /// The elicitations not yet answered, by request id.
     asked: Mutex<HashSet<String>>,
+    /// The caller's own tools, if it has any.
+    host: Option<HostTools>,
+    /// The calls of them not yet answered: MCP's id of each, by request id.
+    hosted: Mutex<HashMap<String, Value>>,
     /// The end of what the binary wrote to stderr, to say why it stopped.
     said: Mutex<VecDeque<String>>,
     /// What to do once each of these control requests is answered, by request id.
@@ -153,6 +158,8 @@ impl Session {
             ask_permissions: options.ask_permissions,
             answer_elicitations: options.answer_elicitations,
             asked: Mutex::new(HashSet::new()),
+            host: options.host.clone(),
+            hosted: Mutex::new(HashMap::new()),
             said: Mutex::new(VecDeque::new()),
             waiting: Mutex::new(HashMap::new()),
         });
@@ -184,38 +191,32 @@ impl Session {
     /// # Errors
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
     pub fn send(&self, text: &str) -> Result<(), Error> {
-        self.send_content(&text.into())
+        self.send_message(&text.into(), None, true)
     }
 
     /// Sends a user message whose `content` is what the Messages API takes: a string, or a list of blocks
-    /// (`{"type":"text",...}`, `{"type":"image","source":{"type":"base64",...}}`).
+    /// (`{"type":"text",...}`, `{"type":"image","source":{"type":"base64",...}}`), under the id `uuid` when one
+    /// is given. A message sent while a turn runs is taken into that turn after its running tool calls (or starts the next turn if
+    /// it ends first); with `--replay-user-messages` the binary replays it, under the same id, at that moment.
+    /// One a person typed (`typed`) is marked so (`origin`), and only those the binary counts in a result's
+    /// [`TurnResult::queued_turn_count`](crate::TurnResult::queued_turn_count); say it of no other.
     ///
     /// # Errors
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn send_content(&self, content: &Value) -> Result<(), Error> {
-        self.send_message(content, None)
+    pub fn send_message(&self, content: &Value, uuid: Option<&str>, typed: bool) -> Result<(), Error> {
+        self.shared.write(&user_message(content, uuid, typed))
     }
 
-    /// Sends a user message, as [`Session::send_content`] does, under the id `uuid` when one is given. A message
-    /// sent while a turn runs is taken into that turn after its running tool calls (or starts the next turn if
-    /// it ends first); with `--replay-user-messages` the binary replays it, under the same id, at that moment.
-    /// Every message is marked as typed by a person (`origin`), which the binary counts in a result's
-    /// [`TurnResult::queued_turn_count`](crate::TurnResult::queued_turn_count).
+    /// Answers the [`Event::HostCall`] with this `request_id`: what the tool `said`, or why it `failed`.
     ///
     /// # Errors
+    /// [`Error::UnknownRequest`] when no such call is pending (already answered, or withdrawn),
     /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn send_message(&self, content: &Value, uuid: Option<&str>) -> Result<(), Error> {
-        let mut message = json!({
-            "type": "user",
-            "message": {"role": "user", "content": content},
-            "parent_tool_use_id": null,
-            "session_id": "default",
-            "origin": {"kind": "human"},
-        });
-        if let Some(uuid) = uuid {
-            message["uuid"] = uuid.into();
-        }
-        self.shared.write(&message)
+    pub fn host_answer(&self, request_id: &str, said: &str, failed: bool) -> Result<(), Error> {
+        let Some(id) = lock(&self.shared.hosted).remove(request_id) else {
+            return Err(Error::UnknownRequest(request_id.to_owned()));
+        };
+        self.shared.write(&response(request_id, &called(&id, said, failed)))
     }
 
     /// Asks the binary to stop the running turn. The turn still ends with an [`Event::Result`]. Messages sent
@@ -507,6 +508,18 @@ impl Shared {
             Parsed::Unsupported { request_id, subtype } => {
                 self.refuse(&request_id, &format!("Unsupported control request subtype: {subtype}"));
             }
+            Parsed::Host { request_id, server, message } => {
+                let host = self.host.as_ref().filter(|host| host.server == server);
+                match host.map(|host| host.hear(&request_id, &message)) {
+                    None => self.refuse(&request_id, &format!("there is no server {server} here")),
+                    // A failed write means the process is going away; `Closed` will say so.
+                    Some(Said::Reply(reply)) => drop(self.write(&response(&request_id, &reply))),
+                    Some(Said::Call(call, id)) => {
+                        lock(&self.hosted).insert(request_id, id);
+                        self.emit(Event::HostCall(call));
+                    }
+                }
+            }
             Parsed::Event(Event::Permission(request)) if !self.ask_permissions => {
                 self.refuse(&request.request_id, "canUseTool callback is not provided");
             }
@@ -523,6 +536,8 @@ impl Shared {
                 self.emit(Event::Elicitation(request));
             }
             Parsed::Event(Event::PermissionCancelled { request_id }) => {
+                // A call of the caller's tool that was given up on is not to be answered any more.
+                lock(&self.hosted).remove(&request_id);
                 // The binary also cancels requests we refused; only report the ones the caller has seen.
                 let seen = lock(&self.pending).remove(&request_id).is_some();
                 if seen || lock(&self.asked).remove(&request_id) {
@@ -587,6 +602,7 @@ impl Shared {
         *lock(&self.stdin) = None;
         lock(&self.pending).clear();
         lock(&self.asked).clear();
+        lock(&self.hosted).clear();
         // What still waited for an answer will get none.
         let waiting: Vec<Answered> = lock(&self.waiting).drain().map(|(_, done)| done).collect();
         for done in waiting {
@@ -622,6 +638,23 @@ fn decision_response(request_id: &str, decision: Decision, original_input: Value
         "type": "control_response",
         "response": {"subtype": "success", "request_id": request_id, "response": response},
     })
+}
+
+/// The line that gives the binary a user message.
+fn user_message(content: &Value, uuid: Option<&str>, typed: bool) -> Value {
+    let mut message = json!({
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": null,
+        "session_id": "default",
+    });
+    if typed {
+        message["origin"] = json!({"kind": "human"});
+    }
+    if let Some(uuid) = uuid {
+        message["uuid"] = uuid.into();
+    }
+    message
 }
 
 /// The `control_response` that answers an `elicitation` request.
@@ -925,6 +958,14 @@ mod tests {
     }
 
     #[test]
+    fn a_message_is_marked_as_typed_only_where_a_person_did() {
+        let typed = user_message(&"hi".into(), Some("u"), true);
+        assert_eq!((&typed["origin"]["kind"], &typed["uuid"]), (&json!("human"), &json!("u")));
+        let other = user_message(&"hi".into(), None, false);
+        assert!(other.get("origin").is_none() && other.get("uuid").is_none(), "nothing is claimed of it");
+    }
+
+    #[test]
     fn what_waits_for_an_answer_is_done_once_with_how_it_went() {
         let shared = Shared {
             stdin: Mutex::new(None),
@@ -940,6 +981,8 @@ mod tests {
             next_request: AtomicU64::new(1),
             ask_permissions: false,
             answer_elicitations: false,
+            host: None,
+            hosted: Mutex::new(HashMap::new()),
             asked: Mutex::new(HashSet::new()),
             said: Mutex::new(VecDeque::new()),
             waiting: Mutex::new(HashMap::new()),

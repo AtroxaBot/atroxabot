@@ -14,6 +14,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use super::Shell;
+use super::place::Line;
 use super::settings::Settings;
 use super::widgets::row;
 use crate::app::Action;
@@ -216,6 +217,16 @@ impl SkillsPage {
             }
         }
         false
+    }
+
+    /// The box that has the keyboard, if one is on screen.
+    pub(super) fn line(&self) -> Option<Line> {
+        self.typing().then_some(if self.open.is_empty() { Line::Address } else { Line::Filter })
+    }
+
+    /// Where an address is typed, or (`filter`) what narrows the skills.
+    pub(super) fn editor(&mut self, filter: bool) -> &mut Editor {
+        if filter { self.filter.editor(0) } else { self.address.editor(0) }
     }
 
     /// Text committed by an input method.

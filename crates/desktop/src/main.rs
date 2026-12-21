@@ -18,6 +18,7 @@ mod elsewhere;
 mod font;
 mod form;
 mod gpu;
+mod heard;
 mod highlight;
 mod image;
 mod log;

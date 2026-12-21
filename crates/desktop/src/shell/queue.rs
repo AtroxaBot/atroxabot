@@ -8,9 +8,9 @@
 //! running turn without being stopped); Stop puts what waits back in the
 //! message box. Until it is handed over a message can be edited or removed.
 
-use atroxabot_core::{ConnectionKind, FollowUp, INTERRUPTING};
+use atroxabot_core::{ConnectionKind, FollowUp, INTERRUPTING, Sender};
 
-use super::Shell;
+use super::{Outgoing, Shell};
 use crate::app::Action;
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::theme;
@@ -32,13 +32,22 @@ pub(super) struct Waiting {
 }
 
 /// Whether `text` is a command (`/compact`), which runs as a turn of its own.
-fn is_command(text: &str) -> bool {
+pub(super) fn is_command(text: &str) -> bool {
     text.trim_start().starts_with('/')
 }
 
-/// Hands the agent of `session` every message that waits and is not a command.
-fn hand(follow_ups: &mut [Waiting], session: &str, actions: &mut Vec<Action>) {
-    for waiting in follow_ups.iter_mut().filter(|w| !w.sent && !is_command(&w.message.text)) {
+impl Waiting {
+    /// Whether it goes alone, as a turn of its own: a command, which only the user gives.
+    fn alone(&self) -> bool {
+        self.message.by.is_user() && is_command(&self.message.text)
+    }
+}
+
+/// Hands the agent of `session` every message that waits and is not a command: only the user's, where its
+/// turn runs on a provider that is `hands_on`.
+fn hand(follow_ups: &mut [Waiting], session: &str, hands_on: bool, actions: &mut Vec<Action>) {
+    let goes = |w: &&mut Waiting| !w.sent && !w.alone() && (w.message.by.is_user() || !hands_on);
+    for waiting in follow_ups.iter_mut().filter(goes) {
         waiting.sent = true;
         actions.push(Action::FollowUp { session: session.to_owned(), message: Box::new(waiting.message.clone()) });
     }
@@ -55,8 +64,20 @@ impl Shell {
     /// Puts a message the user sent while the agent works in line; it goes
     /// over at once if the agent's tools are running.
     pub(super) fn follow_up(&mut self, session: &str, text: &str, files: Vec<String>, actions: &mut Vec<Action>) {
+        self.follow_up_by(session, Sender::User, text, files, actions);
+    }
+
+    /// The same for a message of `by`'s, the user or the lead that steers the session.
+    pub(super) fn follow_up_by(
+        &mut self,
+        session: &str,
+        by: Sender,
+        text: &str,
+        files: Vec<String>,
+        actions: &mut Vec<Action>,
+    ) {
         let Some(thread) = self.threads.get_mut(session) else { return };
-        let message = FollowUp { id: atroxabot_core::new_id(), text: text.to_owned(), files };
+        let message = FollowUp { id: atroxabot_core::new_id(), text: text.to_owned(), files, by };
         thread.follow_ups.push(Waiting { message, sent: false });
         self.hand_over(session, actions);
     }
@@ -64,9 +85,10 @@ impl Shell {
     /// Hands the agent what waits while its tools run, so that it reads it
     /// as soon as they are done. Commands wait for the turn to end.
     pub(super) fn hand_over(&mut self, session: &str, actions: &mut Vec<Action>) {
+        let hands_on = self.threads.get(session).is_some_and(|thread| self.hands_on(&thread.sent_on));
         let Some(thread) = self.threads.get_mut(session) else { return };
         if thread.busy && !thread.stopping && thread.tools_running() {
-            hand(&mut thread.follow_ups, session, actions);
+            hand(&mut thread.follow_ups, session, hands_on, actions);
         }
     }
 
@@ -84,15 +106,16 @@ impl Shell {
         let on = self.config.connection(&thread.sent_on).map(|connection| connection.kind);
         // Antigravity and Grok take a message into the turn that runs at once, whatever they are doing, and
         // leave alone what the turn started: stopping it for the message would end its commands and agents.
-        let waits = |waiting: &Waiting| !is_command(&waiting.message.text);
+        let hands_on = on.is_some_and(ConnectionKind::is_hands_on);
+        let waits = |waiting: &Waiting| !waiting.alone() && (waiting.message.by.is_user() || !hands_on);
         if on.is_some_and(ConnectionKind::is_acp) && thread.follow_ups.iter().any(waits) {
-            hand(&mut thread.follow_ups, session, actions);
+            hand(&mut thread.follow_ups, session, hands_on, actions);
             return;
         }
         // Claude Code keeps what it is handed and answers it after the stop. Codex would drop it with the turn
         // it was put into: there it goes as the next message instead, once the turn has stopped.
         if !matches!(on, Some(ConnectionKind::Codex | ConnectionKind::Antigravity | ConnectionKind::Grok)) {
-            hand(&mut thread.follow_ups, session, actions);
+            hand(&mut thread.follow_ups, session, hands_on, actions);
         }
         (thread.hurry, thread.stopping) = (true, true);
         "Stopping to read your message…".clone_into(&mut thread.status);
@@ -100,20 +123,27 @@ impl Shell {
     }
 
     /// Sends what waits in `session` as one message, now that its agent is
-    /// free: up to the first command, or that command alone. `interrupted`
+    /// free: up to the first command or the first of another sender, or that command alone. `interrupted`
     /// when the agent was stopped for it. What cannot go yet stays in line.
     pub(super) fn send_follow_ups(&mut self, session: &str, interrupted: bool, actions: &mut Vec<Action>) {
+        let hands_on = self.agent_of(session).is_some_and(|agent| self.hands_on(&agent.connection));
         let Some(thread) = self.threads.get_mut(session).filter(|thread| !thread.busy) else { return };
+        // Moved to where only the user writes, it is never sent what another wrote: that goes, or it would
+        // stand before what the user sends.
+        thread.follow_ups.retain(|waiting| waiting.message.by.is_user() || !hands_on);
         let Some(first) = thread.follow_ups.first() else { return };
-        let count = if is_command(&first.message.text) {
+        let by = first.message.by;
+        let count = if first.alone() {
             1
         } else {
-            thread.follow_ups.iter().take_while(|w| !is_command(&w.message.text)).count()
+            thread.follow_ups.iter().take_while(|w| !w.alone() && w.message.by == by).count()
         };
         let going: Vec<Waiting> = thread.follow_ups.drain(..count).collect();
         let text = going.iter().map(|w| w.message.text.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>();
         let files: Vec<String> = going.iter().flat_map(|w| w.message.files.iter().cloned()).collect();
-        if !self.send_to(session, &text.join("\n\n"), &files, (false, interrupted), actions)
+        let note = if by == Sender::Lead { atroxabot_core::lead::FROM_LEAD } else { "" };
+        let out = Outgoing { text: &text.join("\n\n"), files: &files, by, note, spoken: false, interrupted };
+        if !self.dispatch(session, &out, actions)
             && let Some(thread) = self.threads.get_mut(session)
         {
             // Not sent (a notice says why): it waits again, first in line.
@@ -177,14 +207,21 @@ impl Shell {
             let row = Rect::new(tray.x, tray.y + 4.0 + index as f32 * ROW, tray.w, ROW);
             let mid = row.y + row.h * 0.5;
             let appear = ui.appear(id(("waiting", &waiting.message.id)));
-            let glyph = if waiting.sent { icon::CHECK } else { icon::HISTORY };
+            // What the lead wrote is the lead's: marked as in the conversation, and not the user's to edit.
+            let users = waiting.message.by.is_user();
+            let glyph = match (users, waiting.sent) {
+                (false, _) => icon::LEAD,
+                (true, true) => icon::CHECK,
+                (true, false) => icon::HISTORY,
+            };
             icon::draw(p, glyph, (row.x + 18.0, mid), 13.0, fade(t.text_faint, appear));
             // Its controls at the right, in the same places on every row: what was
             // handed over can only be hurried.
             let mut right = row.right() - 8.0;
             for (glyph, what) in [(icon::X, Pick::Remove as fn(String) -> Pick), (icon::PEN, Pick::Edit)] {
                 right -= 26.0;
-                if !waiting.sent && icon_button(p, ui, Rect::new(right, mid - 13.0, 26.0, 26.0), glyph, true) {
+                let offered = !waiting.sent && (users || glyph == icon::X);
+                if offered && icon_button(p, ui, Rect::new(right, mid - 13.0, 26.0, 26.0), glyph, true) {
                     pick = Some(what(waiting.message.id.clone()));
                 }
             }

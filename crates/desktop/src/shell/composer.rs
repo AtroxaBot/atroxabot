@@ -15,6 +15,7 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
+use super::lead::Facing;
 use super::menu::{Menu, effort_label, folder_name};
 use super::question::{self, QuestionForm};
 use super::widgets::Scroll;
@@ -29,6 +30,8 @@ use crate::ui::{ButtonStyle, DRAG_SCROLL, Ui, button, edit_key, icon, icon_butto
 /// Height of a row in the list of commands a slash opens, and how many rows it shows.
 const ROW: f32 = 38.0;
 const SHOWN: usize = 7;
+/// Draws what stands before a row of such a list: which row, and where its middle is.
+type RowMark<'a> = &'a dyn Fn(&mut Painter, usize, (f32, f32));
 /// The composer grows up to this many lines, then scrolls.
 const MAX_LINES: usize = 8;
 /// How many of a session's earlier messages the up arrow goes back through.
@@ -93,6 +96,26 @@ pub(super) fn next_of(agent: &str) -> String {
     format!("new:{agent}")
 }
 
+/// Whose message the box holds on the page of a lead that has no session yet.
+pub(super) fn lead_of(agent: &str) -> String {
+    format!("lead:{agent}")
+}
+
+/// Puts what the user said into `editor`, at its caret, set apart from the words around it and without its
+/// capital where a sentence goes on there (`how` the user speaks says which capitals are a word's own).
+/// What is marked there is written over, as by a key.
+pub(super) fn insert_said(editor: &mut Editor, text: &str, how: &Speech) {
+    if text.is_empty() {
+        return;
+    }
+    let marked = editor.selection();
+    let (before, behind) = (&editor.text()[..marked.start], &editor.text()[marked.end..]);
+    let text = fitted(text, before, how);
+    let lead = after(before, &text);
+    let trail = if behind.chars().next().is_some_and(char::is_alphanumeric) { " " } else { "" };
+    editor.insert(&format!("{lead}{text}{trail}"));
+}
+
 impl Composer {
     /// An editing key (Enter and Escape are the shell's).
     pub fn key(&mut self, event: &KeyEvent, mods: ModifiersState, clipboard: &mut Option<Clipboard>) {
@@ -120,9 +143,7 @@ impl Composer {
         &self.editor.text()[..self.editor.cursor()]
     }
 
-    /// Puts what the user said into the message written for `owner`, at its caret, set apart from the words
-    /// around it and without its capital where a sentence goes on there (`how` the user speaks says which
-    /// capitals are a word's own). Nothing that is marked there is written over: only typing does that.
+    /// Puts what the user said into the message written for `owner` ([`insert_said`]).
     pub fn dictated(&mut self, owner: &str, text: &str, how: &Speech) {
         if text.is_empty() {
             return;
@@ -130,13 +151,10 @@ impl Composer {
         let shown = self.owner == owner || self.owner.is_empty();
         let editor =
             if shown { &mut self.editor } else { &mut self.drafts.entry(owner.to_owned()).or_default().editor };
+        // Nothing that is marked in a message is written over: only typing does that.
         let at = editor.cursor();
         editor.set_cursor(at, false);
-        let (before, behind) = editor.text().split_at(at);
-        let text = fitted(text, before, how);
-        let lead = after(before, &text);
-        let trail = if behind.chars().next().is_some_and(char::is_alphanumeric) { " " } else { "" };
-        editor.insert(&format!("{lead}{text}{trail}"));
+        insert_said(editor, text, how);
     }
 
     /// Shows the message being written for `owner`, putting aside the one
@@ -317,7 +335,7 @@ impl Shell {
         let typing = ui.focused && self.menu.is_none() && self.modal.is_none() && !elsewhere;
         let guess = self.suggestion_shown().map(str::to_owned);
         // What the user says stands at the caret as it is heard, like what an input method composes.
-        let speaking = self.speaking_here();
+        let speaking = self.speaking_to_the_box();
         let live = self.live_words();
         let composer = &mut self.composer;
 
@@ -419,12 +437,12 @@ impl Shell {
             draw_suggestion(p, ui, guess, (origin.0, origin.1, text_w), line_h);
         } else if shown.is_empty() {
             // While an approval waits, what is written here is the reason of a no (an MCP server's takes none).
-            let first = self.thread().and_then(|thread| thread.asks.first());
-            let approving = first.is_some_and(|ask| ask.from.is_empty()) && !elsewhere;
-            let invite = if approving {
-                format!("Message {}, or write why you deny this", agent.name)
-            } else {
-                format!("Message {}", agent.name)
+            let first = if elsewhere { None } else { self.facing_ask() };
+            let approving = first.is_some_and(|(_, ask)| ask.from.is_empty());
+            let invite = match self.lead_invites().filter(|_| !elsewhere) {
+                _ if approving => format!("Message {}, or write why you deny this", agent.name),
+                Some(invite) => invite.to_owned(),
+                None => format!("Message {}", agent.name),
             };
             p.label(&invite, theme::BODY, origin.0, origin.1, t.text_faint);
         } else if changing.is_some() {
@@ -462,24 +480,32 @@ impl Shell {
         // A session a usage limit stopped says when it goes on, right on top of the composer; what was sent while
         // the agent works waits above that, and a waiting approval on top of it all.
         let resuming = self.draw_resume(p, ui, (x, card.y - 8.0, width), actions);
-        let waiting = self.draw_queue(p, ui, (x, resuming, width), actions);
+        let led = self.draw_lead_tray(p, ui, (x, resuming, width), actions);
+        let waiting = self.draw_queue(p, ui, (x, led, width), actions);
         let top = if waiting < card.y - 8.0 { waiting } else { card.y };
-        match self.thread().and_then(|thread| thread.asks.first()).cloned() {
+        let over = (x, waiting - 2.0, width);
+        match self.facing() {
             // A question is answered on a card of its own.
-            Some(ask) if self.asks_question(&ask) => {
+            Some(Facing::Ask { session, ask, passed }) if self.asks_question(&session, &ask) => {
                 let Some(mut form) = self.question.take() else { return top };
-                // An MCP server's question is the server's, with its own words over it.
-                let who = if ask.from.is_empty() {
-                    (agent.name.as_str(), "")
-                } else {
-                    (ask.from.as_str(), ask.reason.as_str())
+                // An MCP server's question is the server's, with its own words over it; one of a session the
+                // lead left to the user is that session's, with the lead's.
+                let who = match &passed {
+                    Some((title, said)) => (title.as_str(), said.as_str()),
+                    None if ask.from.is_empty() => (agent.name.as_str(), ""),
+                    None => (ask.from.as_str(), ask.reason.as_str()),
                 };
-                let drawn = form.draw(p, ui, (x, waiting - 2.0, width), &ask.input, who);
+                let drawn = form.draw(p, ui, over, &ask.input, who);
                 // A link in the question's words goes where one in a reply does.
                 if let Some(link) = drawn.link
                     && let Some(thread) = self.thread_mut()
                 {
                     thread.open_link(link, actions);
+                }
+                if drawn.goes {
+                    self.spoken_out(true, actions);
+                } else if drawn.unsays {
+                    self.say_nothing(actions);
                 }
                 match drawn.verdict {
                     Some(verdict) => self.decide(verdict, actions),
@@ -487,7 +513,15 @@ impl Shell {
                 }
                 drawn.top
             }
-            Some(ask) => self.draw_ask(p, ui, (x, waiting - 2.0, width), &ask, &agent.name, actions),
+            Some(Facing::Ask { ask, passed, .. }) => {
+                let who = match &passed {
+                    Some((title, said)) => (title.as_str(), said.as_str()),
+                    None => (agent.name.as_str(), ""),
+                };
+                self.draw_ask(p, ui, over, &ask, who, actions)
+            }
+            Some(Facing::Access(asked)) => self.draw_access(p, ui, over, &asked, actions),
+            Some(Facing::Start(new)) => self.draw_starts(p, ui, over, &new, actions),
             None => top,
         }
     }
@@ -614,7 +648,7 @@ impl Shell {
         let Some(thread) = self.current.as_deref().and_then(|id| self.threads.get(id)) else { return false };
         let mut sent: Vec<&str> = Vec::new();
         for entry in thread.session.entries.iter().rev() {
-            if let atroxabot_core::Entry::User { text, .. } = entry
+            if let atroxabot_core::Entry::User { text, by: atroxabot_core::Sender::User, .. } = entry
                 && !text.trim().is_empty()
                 && sent.last() != Some(&text.as_str())
             {
@@ -632,24 +666,24 @@ impl Shell {
         (self.composer.editor.take(), std::mem::take(&mut self.composer.files))
     }
 
-    /// Whether `ask` is a question of the agent's (not an approval), with
-    /// a form ready for its answers.
-    pub(super) fn asks_question(&mut self, ask: &Ask) -> bool {
+    /// Whether `ask`, of `session`, is a question of the agent's (not an
+    /// approval), with a form ready for its answers.
+    pub(super) fn asks_question(&mut self, session: &str, ask: &Ask) -> bool {
         if ask.tool != question::TOOL {
             return false;
         }
-        if self.question.as_ref().is_none_or(|form| form.ask != ask.id) {
+        if self.question.as_ref().is_none_or(|form| !form.is_of(session, &ask.id)) {
             // The files a question names are found from the folder its session works in.
-            let folder = self.thread().map(|thread| thread.session.folder()).unwrap_or_default();
-            self.question = QuestionForm::new(ask, &folder);
+            let folder = self.threads.get(session).map(|thread| thread.session.folder()).unwrap_or_default();
+            self.question = QuestionForm::new(ask, &folder).map(|form| form.asked_in(session));
         }
         self.question.is_some()
     }
 
     /// Whether a question of the agent's is waiting on the open session.
     pub(super) fn answering(&self) -> bool {
-        let asked = self.thread().and_then(|thread| thread.asks.first());
-        asked.is_some_and(|ask| self.question.as_ref().is_some_and(|form| form.ask == ask.id))
+        let facing = |form: &QuestionForm| self.facing_ask().is_some_and(|(of, ask)| form.is_of(&of, &ask.id));
+        self.question.as_ref().is_some_and(facing)
     }
 
     /// The commands and skills a message to the agent in use can start with, each a name and a
@@ -770,6 +804,13 @@ impl Shell {
     /// that leaves the folder (`../`) lists the folder it reaches instead, one
     /// level at a time.
     pub(super) fn mention_typed(&mut self, actions: &mut Vec<Action>) {
+        if self.on_lead() {
+            // It has no folder: there the word names a session, which are known already.
+            if self.mention().is_none() {
+                self.composer.mention_off = false;
+            }
+            return;
+        }
         let folder = self.work_folder();
         let Some((start, up)) =
             self.mention().map(|(start, needle)| (start, outside(needle).map(|(dir, _)| dir.to_owned())))
@@ -812,6 +853,9 @@ impl Shell {
     /// word is being written.
     fn mention_matches(&self) -> Vec<String> {
         let Some((_, needle)) = self.mention().filter(|_| !self.composer.mention_off) else { return Vec::new() };
+        if self.on_lead() {
+            return self.sessions_named(needle).into_iter().map(|known| known.title.clone()).collect();
+        }
         let (dir, needle) = outside(needle).map_or((None, needle), |(dir, name)| (Some(dir), name));
         let hidden = dir.is_none() || needle.starts_with('.');
         let needle = needle.to_lowercase();
@@ -852,6 +896,21 @@ impl Shell {
         true
     }
 
+    /// The agent's sessions whose title holds `needle`, the last changed first: what an `@` word names in a
+    /// message to the lead.
+    fn sessions_named(&self, needle: &str) -> Vec<&atroxabot_core::SessionSummary> {
+        let needle = needle.trim_start_matches('"').to_lowercase();
+        let mut known: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|known| !known.lead && Some(known.agent.as_str()) == self.agent.as_deref())
+            .filter(|known| !known.title.is_empty() && known.title.to_lowercase().contains(&needle))
+            .collect();
+        known.sort_by_key(|known| std::cmp::Reverse(known.updated));
+        known.truncate(60);
+        known
+    }
+
     /// Writes the file `path` where the `@` word is, in quotes when it holds
     /// a space. A folder (`…/`) is written open, so the list goes on into it.
     fn take_mention(&mut self, path: &str) {
@@ -878,13 +937,35 @@ impl Shell {
         }
         let commands = self.slash_matches();
         if !commands.is_empty() {
-            if let Some(index) = self.draw_list(p, ui, &commands, self.composer.slash, icon::SLASH) {
+            let slash =
+                |p: &mut Painter, _: usize, at: (f32, f32)| icon::draw(p, icon::SLASH, at, 14.0, p.theme.text_muted);
+            if let Some(index) = self.draw_list(p, ui, &commands, self.composer.slash, &slash) {
                 self.take_command(&commands[index].0);
             }
             return;
         }
         // A file's name, then faintly where it is; a folder's keeps its `/`.
         let files = self.mention_matches();
+        if self.on_lead() {
+            // A session's title and how it stands, by the mark of what it runs on.
+            let known = match self.mention() {
+                Some((_, needle)) if !files.is_empty() => self.sessions_named(needle),
+                _ => return,
+            };
+            let sessions: Vec<_> = known.iter().filter_map(|known| self.worker(&known.id, &[])).collect();
+            let rows: Vec<_> = sessions.iter().map(|one| (one.title.clone(), one.words.clone())).collect();
+            let mark = |p: &mut Painter, index: usize, at: (f32, f32)| {
+                let ink = p.theme.text_muted;
+                match sessions.get(index).and_then(|one| one.provider.as_ref()) {
+                    Some(provider) => self.provider_mark(p, provider, at, 15.0, ink),
+                    None => icon::draw(p, icon::MESSAGE, at, 14.0, ink),
+                }
+            };
+            if let Some(index) = self.draw_list(p, ui, &rows, self.composer.mention, &mark) {
+                self.take_mention(&files[index]);
+            }
+            return;
+        }
         let rows: Vec<_> = files
             .iter()
             .map(|path| {
@@ -895,8 +976,12 @@ impl Shell {
                 })
             })
             .collect();
+        let mark = |p: &mut Painter, index: usize, at: (f32, f32)| {
+            let glyph = if files[index].ends_with('/') { icon::FOLDER } else { icon::FILE };
+            icon::draw(p, glyph, at, 14.0, p.theme.text_muted);
+        };
         if !rows.is_empty()
-            && let Some(index) = self.draw_list(p, ui, &rows, self.composer.mention, icon::FILE)
+            && let Some(index) = self.draw_list(p, ui, &rows, self.composer.mention, &mark)
         {
             self.take_mention(&files[index]);
             self.mention_typed(actions);
@@ -904,14 +989,15 @@ impl Shell {
     }
 
     /// A list over the message box: each row a name and a line on it, the
-    /// `picked` one lit. Returns the row that was clicked.
+    /// `picked` one lit, with what `mark` draws for it at a place before
+    /// them. Returns the row that was clicked.
     fn draw_list(
         &self,
         p: &mut Painter,
         ui: &mut Ui,
         found: &[(String, String)],
         picked: usize,
-        glyph: char,
+        mark: RowMark,
     ) -> Option<usize> {
         let t = p.theme;
         let picked = picked.min(found.len().saturating_sub(1));
@@ -931,8 +1017,7 @@ impl Shell {
                 p.rect(row, if index == picked { t.hover } else { fade(t.hover, 0.5) }, theme::RADIUS_SM);
             }
             let mid = row.y + row.h * 0.5;
-            let glyph = if glyph == icon::FILE && name.ends_with('/') { icon::FOLDER } else { glyph };
-            icon::draw(p, glyph, (row.x + 18.0, mid), 14.0, t.text_muted);
+            mark(p, index, (row.x + 18.0, mid));
             let mut command = p.layout(name, theme::LABEL, None);
             command.truncate(p.fonts, row.w * 0.5);
             p.text(&command, row.x + 34.0, mid - command.height() * 0.5, t.text);
@@ -984,22 +1069,27 @@ impl Shell {
         rect
     }
 
-    /// The approval card ending at `bottom`: what the agent wants to do and
-    /// the three answers. Returns its top edge.
+    /// The approval card ending at `bottom`: what the agent (or the session a
+    /// lead brings it from, with what the lead `said`) wants to do and the
+    /// three answers. Returns its top edge.
     fn draw_ask(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (x, bottom, width): (f32, f32, f32),
         ask: &Ask,
-        agent: &str,
+        (agent, said): (&str, &str),
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
+        // The lead's words go between who asks and what for, in as many lines as they take, up to four.
+        let said = p.layout(said.trim(), theme::SMALL, Some(width - 60.0));
+        let said_h = if said.width() > 0.0 { said.height().min(4.0 * said.line_height()).ceil() + 8.0 } else { 0.0 };
         let about = if ask.summary.is_empty() { ask.input.as_str() } else { ask.summary.as_str() };
         let about = p.layout(about, Style::mono(12.5), Some(width - 64.0));
         let about_h = about.height().min(4.0 * about.line_height());
-        let card = Rect::new(x, bottom - (58.0 + about_h + 52.0), width, 58.0 + about_h + 52.0);
+        let tall = 58.0 + said_h + about_h + 52.0;
+        let card = Rect::new(x, bottom - tall, width, tall);
         let appear = ui.appear(id(("ask", &ask.id)));
         let raised = Rect::new(card.x + 8.0, card.y + 8.0, card.w - 16.0, card.h);
         p.shadow(raised, fade(t.shadow, 0.7), theme::RADIUS_LG, 22.0);
@@ -1025,7 +1115,16 @@ impl Shell {
             reason.truncate(p.fonts, width - 64.0);
             p.text(&reason, card.x + 42.0, card.y + 35.0, t.text_faint);
         }
-        let frame = Rect::new(card.x + 16.0, card.y + 54.0, width - 32.0, about_h + 12.0);
+        if said_h > 0.0 {
+            // Without a reason of the engine's over them, they stand right under the title.
+            let up = if ask.reason.is_empty() || ask.reason == ask.summary { 12.0 } else { 0.0 };
+            let clip = p.push_clip(Rect::new(card.x, card.y + 52.0 - up, width, said_h - 4.0));
+            p.text(&said, card.x + 42.0, card.y + 52.0 - up, t.text_muted);
+            p.set_clip(clip);
+        }
+        // Where nothing stands under the title but the lead's words, the frame comes up with them.
+        let up = if said_h > 0.0 && (ask.reason.is_empty() || ask.reason == ask.summary) { 12.0 } else { 0.0 };
+        let frame = Rect::new(card.x + 16.0, card.y + 54.0 - up + said_h, width - 32.0, about_h + 12.0);
         p.bordered(frame, t.code_bg, theme::RADIUS_SM, 1.0, t.border);
         let clip = p.push_clip(frame);
         p.text(&about, frame.x + 10.0, frame.y + 6.0, t.text_muted);
@@ -1079,17 +1178,14 @@ impl Shell {
     /// is taken out of the box. Codex, Antigravity and Grok take no reason with a
     /// no: there it is sent as a message, which the agent reads at its next step.
     pub(super) fn deny(&mut self, actions: &mut Vec<Action>) {
-        let Some(asked) = self.thread().and_then(|thread| thread.asks.first()) else { return };
+        let Some((session, asked)) = self.facing_ask() else { return };
         // An MCP server is only told no: what is written stays for the agent.
         if !asked.from.is_empty() {
             self.decide(Verdict::Deny(String::new()), actions);
             return;
         }
         let why = self.reason().to_owned();
-        let wordless = self.agent_in_use().is_some_and(|agent| {
-            let kind = self.config.connection(&agent.connection).map(|connection| connection.kind);
-            matches!(kind, Some(ConnectionKind::Codex | ConnectionKind::Antigravity | ConnectionKind::Grok))
-        });
+        let wordless = self.wordless(&session);
         if why.is_empty() || !wordless {
             if !why.is_empty() {
                 self.composer.editor.take();
@@ -1098,7 +1194,12 @@ impl Shell {
         } else {
             self.decide(Verdict::Deny(String::new()), actions);
             let (text, files) = self.take_draft();
-            self.send(&text, false, files, actions);
+            if self.current.as_deref() == Some(session.as_str()) {
+                self.send(&text, false, files, actions);
+            } else {
+                // Answered on the lead's page: the words are for the session that asked.
+                self.follow_up(&session, &text, files, actions);
+            }
         }
     }
 }
@@ -1395,6 +1496,30 @@ mod tests {
         shell.composer.editor.insert("@notes");
         shell.take_mention("docs/my main notes.md");
         assert_eq!(shell.composer.editor.text(), "fix @src/main.rs @\"docs/my main notes.md\" ");
+    }
+
+    #[test]
+    fn an_at_word_to_the_lead_names_a_session() {
+        let scout = Agent::new("Scout");
+        let named = |id: &str, title: &str, agent: &str, updated| atroxabot_core::SessionSummary {
+            id: id.into(),
+            title: title.into(),
+            agent: agent.into(),
+            updated,
+            ..atroxabot_core::SessionSummary::default()
+        };
+        let sessions = vec![
+            named("one", "Fix the parser", &scout.id, 10),
+            named("two", "Parser docs", &scout.id, 20),
+            named("far", "Parser of another", "other", 30),
+            named("new", "", &scout.id, 40),
+        ];
+        let mut shell = Shell::new(Config::default(), vec![scout], sessions);
+        shell.open_lead(&mut Vec::new());
+        shell.composer.editor.insert("How far is @PARS");
+        assert_eq!(shell.mention_matches(), ["Parser docs", "Fix the parser"], "its own agent's, the last first");
+        shell.take_mention("Parser docs");
+        assert_eq!(shell.composer.editor.text(), "How far is @\"Parser docs\" ");
     }
 
     #[test]
