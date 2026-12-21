@@ -176,7 +176,7 @@ impl Machine {
 
     /// The `initialize` request that opens the conversation with the binary.
     pub(crate) fn hello(&mut self) -> Value {
-        let params = initialize_params(&self.options);
+        let params = initialize_params();
         self.request("initialize", params, Awaiting::Initialize)
     }
 
@@ -714,10 +714,9 @@ fn filled(value: Option<&String>) -> Option<&str> {
 }
 
 /// The parameters of `initialize`.
-pub(crate) fn initialize_params(options: &Options) -> Value {
-    let version = if options.client_version.is_empty() { env!("CARGO_PKG_VERSION") } else { &options.client_version };
+pub(crate) fn initialize_params() -> Value {
     json!({
-        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": version},
+        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": env!("CARGO_PKG_VERSION")},
         // The experimental API carries questions to the user and what sub-agents do. No attestation: this is
         // not one of OpenAI's own clients.
         "capabilities": {"experimentalApi": true, "requestAttestation": false},
@@ -838,12 +837,11 @@ mod tests {
             approval: Approval::Untrusted,
             sandbox: Sandbox::ReadOnly,
             instructions: Some("You are Scout.".into()),
-            client_version: "0.1.0".into(),
             ..Options::default()
         };
         let mut machine = Machine::new(&options);
         let hello = json!({"method": "initialize", "id": 1, "params": {
-            "clientInfo": {"name": "atroxabot", "title": "AtroxaBot", "version": "0.1.0"},
+            "clientInfo": {"name": "atroxabot", "title": "AtroxaBot", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true, "requestAttestation": false},
         }});
         assert_eq!(machine.hello(), hello);

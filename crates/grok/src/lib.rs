@@ -5,7 +5,7 @@
 //! extensions Grok Build adds to it. This crate knows what is Grok Build's own: where the maker's installer puts
 //! `grok`, its command line, the folder of each account (`GROK_HOME`), and what `grok models` says.
 //!
-//! The crate never sees a credential: the binary inherits the parent environment (plus [`Options::env`]) and
+//! The crate never sees a credential: the binary inherits the parent environment and
 //! is signed in however the user set it up with `grok login`. When the binary says a sign-in is needed it is
 //! asked to use the one it keeps, where the caller allows that ([`Options::authenticate`]), and never to open a
 //! browser for one; otherwise the session ends with [`Event::SignInRequired`]. Signing in is `grok login`
@@ -18,8 +18,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub use atroxabot_acp::{Catalog, Effort, Error, Event, Info, McpServer, Model, Session};
-use atroxabot_acp::{find_binary, under};
+pub use atroxabot_acp::{Catalog, Effort, Error, Event, Info, Model, Options, Session};
+use atroxabot_acp::{Dialect, find_binary, under};
 
 /// How long `grok --version` and `grok models` may take.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,74 +43,15 @@ pub enum Permission {
     Always,
 }
 
-/// How to launch the Grok Build binary. `Options::default()` is a plain session in the current directory, that
-/// asks before it acts.
-#[derive(Debug, Clone, Default)]
-pub struct Options {
-    /// The native `grok` binary to run; `None` discovers it with [`find_cli`].
-    pub cli_path: Option<PathBuf>,
-    /// Environment variables added to the inherited environment.
-    pub env: Vec<(String, String)>,
-    /// Working directory of the session; `None` uses the parent's.
-    pub cwd: Option<PathBuf>,
-    /// The folder of another account than the one `grok` uses by itself (its `GROK_HOME`): the binary keeps
-    /// that account's sign-in, settings and sessions there. `None` is the user's own `~/.grok`.
-    pub home: Option<PathBuf>,
-    /// The model; `None` leaves the choice to Grok Build.
-    pub model: Option<String>,
-    /// How hard the model thinks, one of the levels the model lists; `None` leaves it as it is.
-    pub effort: Option<String>,
-    /// How much it may do without asking.
-    pub permission: Permission,
-    /// Instructions for the agent: rules on top of Grok Build's own system prompt.
-    pub instructions: Option<String>,
-    /// A session id to continue; `None` starts a new session. When the session cannot be continued a new one
-    /// is started instead, after an [`Event::Warning`].
-    pub resume: Option<String>,
-    /// MCP servers the agent may use in this session.
-    pub mcp_servers: Vec<McpServer>,
-    /// A session id to continue could not be continued: what was said in it so far, which the agent is told
-    /// before the first message of the session started in its place. `None` tells it nothing.
-    pub catch_up: Option<String>,
-    /// Whether to ask the binary to use the sign-in it keeps ([`CACHED_SIGN_IN`]) when it says a session needs
-    /// one. It opens no browser for it. Without, a session that needs a sign-in ends with
-    /// [`Event::SignInRequired`].
-    pub authenticate: bool,
-    /// The caller's version, reported to the binary as `clientInfo.version`; empty reports this crate's.
-    pub client_version: String,
-}
-
-impl Options {
-    /// The binary to run.
-    fn program(&self) -> Result<PathBuf, Error> {
-        match &self.cli_path {
-            Some(path) => Ok(path.clone()),
-            None => find_cli().ok_or(Error::NotFound),
-        }
-    }
-
-    /// How the protocol's crate starts the binary for these options.
-    fn launch(&self) -> Result<atroxabot_acp::Options, Error> {
-        let mut env = self.home.as_deref().map(home_env).unwrap_or_default();
-        env.extend(self.env.iter().cloned());
-        Ok(atroxabot_acp::Options {
-            dialect: atroxabot_acp::Dialect::Grok,
-            program: self.program()?,
-            args: build_args(self.permission),
-            env,
-            cwd: self.cwd.clone(),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
-            // Grok Build offers no modes over the protocol: how much it may do is said as it starts.
-            mode: None,
-            instructions: self.instructions.clone(),
-            resume: self.resume.clone(),
-            mcp_servers: self.mcp_servers.clone(),
-            catch_up: self.catch_up.clone(),
-            authenticate: self.authenticate.then(|| CACHED_SIGN_IN.to_owned()),
-            client_version: self.client_version.clone(),
-            temp: None,
-        })
+/// `options` with what is Grok Build's own filled in: the binary (`program`), its arguments, and the folder of
+/// the account.
+fn launch(program: PathBuf, home: Option<&Path>, permission: Permission, options: Options) -> Options {
+    Options {
+        dialect: Dialect::Grok,
+        program,
+        args: build_args(permission),
+        env: home.map(home_env).unwrap_or_default(),
+        ..options
     }
 }
 
@@ -126,28 +67,34 @@ fn build_args(permission: Permission) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// Starts the Grok Build binary for `options` and returns at once; the handshake and the opening of the
-/// session happen on the reader thread, and end in an [`Event::Ready`]. See [`Session::connect`] for
-/// `on_event`.
+/// Starts the Grok Build binary for the account whose folder is `home` (`None`: the user's own `~/.grok`) as
+/// `options` say, and returns at once; the handshake and the opening of the session happen on the reader
+/// thread, and end in an [`Event::Ready`]. See [`Session::connect`] for `on_event`. Grok Build offers no modes
+/// over the protocol: how much it may do is `permission`.
 ///
 /// # Errors
 /// [`Error::NotFound`] when no binary is found, and what [`Session::connect`] fails with.
-pub fn connect(options: &Options, on_event: impl FnMut(Event) + Send + 'static) -> Result<Session, Error> {
-    Session::connect(&options.launch()?, on_event)
+pub fn connect(
+    home: Option<&Path>,
+    permission: Permission,
+    options: Options,
+    on_event: impl FnMut(Event) + Send + 'static,
+) -> Result<Session, Error> {
+    Session::connect(&launch(find_cli().ok_or(Error::NotFound)?, home, permission, options), on_event)
 }
 
-/// What Grok Build offers for an account: its version, whether it is signed in and its models, from
-/// `grok --version` and `grok models`, which open no session and use nothing of the account's usage. The
-/// levels of each model are said by a session as it opens. Waits at most half a minute for each.
+/// What Grok Build offers for the account whose folder is `home` (`None`: the user's own): its version, whether
+/// it is signed in and its models, from `grok --version` and `grok models`, which open no session and use
+/// nothing of the account's usage. The levels of each model are said by a session as it opens. Waits at most
+/// half a minute for each.
 ///
 /// # Errors
 /// The binary could not be started ([`Error::NotFound`], [`Error::BatchScript`], [`Error::Spawn`],
 /// [`Error::Io`]), or did not answer in time ([`Error::Version`], [`Error::NoInfo`]). An account that is not
 /// signed in is no error: [`Info::signed_in`] says so.
-pub fn info(options: &Options) -> Result<Info, Error> {
-    let program = options.program()?;
-    let mut env = options.home.as_deref().map(home_env).unwrap_or_default();
-    env.extend(options.env.iter().cloned());
+pub fn info(home: Option<&Path>) -> Result<Info, Error> {
+    let program = find_cli().ok_or(Error::NotFound)?;
+    let env = home.map(home_env).unwrap_or_default();
     let version = atroxabot_acp::cli_version(&program, ASK_TIMEOUT)?;
     let listed = atroxabot_acp::run(&program, &["models"], &env, ASK_TIMEOUT).map_err(|error| match error {
         Error::Version(why) => Error::NoInfo(why),
@@ -264,25 +211,14 @@ mod tests {
     }
 
     #[test]
-    fn options_name_the_binary_and_the_account() {
-        let options = Options {
-            cli_path: Some(PathBuf::from("/bin/grok")),
-            home: Some(PathBuf::from("/accounts/two")),
-            env: vec![("A".into(), "B".into())],
-            permission: Permission::Auto,
-            authenticate: true,
-            instructions: Some("Be brief.".into()),
-            ..Options::default()
-        };
-        let launch = options.launch().unwrap();
-        assert_eq!(launch.dialect, atroxabot_acp::Dialect::Grok);
+    fn a_launch_names_the_binary_and_the_account() {
+        let options = Options { instructions: Some("Be brief.".into()), ..Options::default() };
+        let launch = launch("/bin/grok".into(), Some(Path::new("/accounts/two")), Permission::Auto, options);
+        assert_eq!(launch.dialect, Dialect::Grok);
         assert_eq!(launch.program, PathBuf::from("/bin/grok"));
-        assert_eq!(launch.env, [("GROK_HOME".to_owned(), "/accounts/two".to_owned()), ("A".into(), "B".into())]);
-        assert_eq!(strings(&launch.args)[1], "auto");
-        assert_eq!(launch.authenticate.as_deref(), Some(CACHED_SIGN_IN));
-        assert_eq!((launch.mode, launch.temp), (None, None));
-        let unasked = Options { authenticate: false, ..options };
-        assert_eq!(unasked.launch().unwrap().authenticate, None);
+        assert_eq!(launch.env, [("GROK_HOME".to_owned(), "/accounts/two".to_owned())]);
+        assert_eq!(launch.args[1], "auto");
+        assert_eq!(launch.instructions.as_deref(), Some("Be brief."));
     }
 
     #[test]
@@ -298,13 +234,5 @@ mod tests {
         assert_eq!(parse_models("Error: not authenticated. Run `grok login`.").0, Some(false));
         assert_eq!(parse_models("You are not logged in.").0, Some(false));
         assert_eq!(parse_models("").0, None);
-    }
-
-    #[test]
-    fn a_missing_binary_is_a_spawn_error() {
-        let missing = env::temp_dir().join("atroxabot-no-such-dir").join("grok.exe");
-        let options = Options { cli_path: Some(missing), ..Options::default() };
-        assert!(matches!(connect(&options, |_| {}), Err(Error::Spawn(_))));
-        assert!(matches!(info(&options), Err(Error::Spawn(_))));
     }
 }

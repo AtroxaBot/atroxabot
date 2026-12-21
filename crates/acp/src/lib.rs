@@ -91,9 +91,7 @@ pub struct Options {
     /// this crate a credential. `None` never asks: a session that needs a sign-in ends with
     /// [`Event::SignInRequired`].
     pub authenticate: Option<String>,
-    /// The caller's version, reported to the binary as `clientInfo.version`; empty reports this crate's.
-    pub client_version: String,
-    /// A folder of the caller's for what the binary unpacks each time it starts. Every process gets a folder of
+    /// A folder of the caller's for what the binary unpacks each time it starts (Antigravity, about a gigabyte). Every process gets a folder of
     /// its own in it as its temporary folder, which is removed once the process has ended, also when it had to
     /// be killed and could not clean up after itself; what an earlier run of the caller left there is removed
     /// too. `None` leaves the binary the system's temporary folder.

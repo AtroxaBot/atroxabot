@@ -397,7 +397,7 @@ pub fn info(options: &Options, timeout: Duration) -> Result<Info, Error> {
         }
     });
     spawned.map_err(Error::Io)?;
-    probe.ask_all(options).map_err(Error::NoInfo)
+    probe.ask_all().map_err(Error::NoInfo)
 }
 
 /// A Codex process that is only asked questions.
@@ -413,8 +413,8 @@ struct Probe {
 
 impl Probe {
     /// The questions of [`info`], in order.
-    fn ask_all(&mut self, options: &Options) -> Result<Info, String> {
-        let hello = self.ask("initialize", initialize_params(options))?;
+    fn ask_all(&mut self) -> Result<Info, String> {
+        let hello = self.ask("initialize", initialize_params())?;
         self.write(&json!({"method": "initialized"}))?;
         // Without a refresh: the answer is what the binary knows by itself.
         let (account, requires_auth) = parse::account(&self.ask("account/read", json!({"refreshToken": false}))?);
@@ -519,7 +519,6 @@ mod tests {
             approval: Approval::Never,
             sandbox: Sandbox::ReadOnly,
             instructions: Some("Reply with exactly: pong".into()),
-            client_version: "0.1.0".into(),
             ..Options::default()
         }
     }

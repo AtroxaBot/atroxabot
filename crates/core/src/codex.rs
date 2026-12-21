@@ -538,7 +538,6 @@ fn options(
         // Another account keeps its own conversations: only the one that has this one can resume it.
         resume: some(&session.remote).filter(|_| session.account == connection.id),
         config,
-        client_version: env!("CARGO_PKG_VERSION").to_owned(),
     }
 }
 

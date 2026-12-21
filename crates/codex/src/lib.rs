@@ -60,8 +60,6 @@ pub struct Options {
     /// Configuration overrides: each becomes a `-c key=value` argument of `codex app-server`, the value read
     /// as TOML.
     pub config: Vec<(String, String)>,
-    /// The caller's version, reported to Codex as `clientInfo.version`; empty reports this crate's.
-    pub client_version: String,
 }
 
 /// A tool the caller itself answers ([`Options::host_tools`]).

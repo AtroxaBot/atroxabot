@@ -1129,14 +1129,10 @@ fn result_line(id: &Value, result: Value) -> Value {
 
 /// The parameters of `initialize`: who is calling, and that the binary reads files and runs commands itself.
 pub(crate) fn initialize_params(options: &Options) -> Value {
-    let version = match options.client_version.trim() {
-        "" => env!("CARGO_PKG_VERSION"),
-        version => version,
-    };
     let mut params = json!({
         "protocolVersion": PROTOCOL,
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": version},
+        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": env!("CARGO_PKG_VERSION")},
     });
     if options.dialect == Dialect::Grok {
         // A client with a person at it: what Grok's own review of auto mode would refuse is asked about,
@@ -1210,7 +1206,6 @@ mod tests {
     fn the_handshake_opens_a_session_and_reports_it() {
         let options = Options {
             instructions: Some("Be brief.".into()),
-            client_version: "0.2.0".into(),
             mcp_servers: vec![
                 McpServer {
                     name: "files".into(),
@@ -1236,7 +1231,7 @@ mod tests {
         assert_eq!(hello["params"]["protocolVersion"], 1);
         assert_eq!(
             hello["params"]["clientInfo"],
-            json!({"name": "atroxabot", "title": "AtroxaBot", "version": "0.2.0"})
+            json!({"name": "atroxabot", "title": "AtroxaBot", "version": env!("CARGO_PKG_VERSION")})
         );
         assert_eq!(hello["params"]["clientCapabilities"]["terminal"], false);
 

@@ -447,8 +447,39 @@ fn input(text: &str, files: &[String]) -> Vec<sdk::Input> {
     crate::codex::message(text, files, sdk::Input::Text, sdk::Input::LocalImage)
 }
 
+/// Most that is told of a conversation the agent no longer has to the one started in its place, in bytes.
+const CATCH_UP: usize = 24_000;
+
+/// How an agent of the protocol is started for `agent` on `connection` in `session`, with `prompt` for the
+/// agent's own instructions ([`Session::account_prompt`]) and the app's own MCP servers `mcp`. What only one
+/// maker's agent takes is added to it.
+pub(crate) fn options(
+    agent: &Agent,
+    connection: &Connection,
+    session: &Session,
+    mcp: &[McpServer],
+    prompt: String,
+) -> sdk::Options {
+    let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    let folder = session.folder();
+    // Another account keeps its own conversations: only the one that has this one can resume it.
+    let resume = some(&session.remote).filter(|_| session.account == connection.id);
+    sdk::Options {
+        cwd: Some(folder).filter(|folder| !folder.as_os_str().is_empty()),
+        model: some(&agent.model),
+        effort: some(&agent.effort),
+        // On top of the maker's own: who it is and how it works here.
+        instructions: Some(prompt),
+        // Should it no longer have the conversation, the one started in its place is told what was said.
+        catch_up: resume.as_ref().and_then(|_| some(&session.digest_before_last(CATCH_UP))),
+        resume,
+        mcp_servers: mcp_servers(mcp),
+        ..sdk::Options::default()
+    }
+}
+
 /// The app's MCP servers as the agent takes them, for this run only.
-pub(crate) fn mcp_servers(servers: &[McpServer]) -> Vec<sdk::McpServer> {
+fn mcp_servers(servers: &[McpServer]) -> Vec<sdk::McpServer> {
     let server = |server: &McpServer| {
         let name = server.name.trim();
         let transport = if server.url.trim().is_empty() {
