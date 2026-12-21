@@ -171,8 +171,10 @@ impl Shell {
             match fitting(&offered, name).as_slice() {
                 [] => {}
                 // One that cannot be used is taken only when it is the only one there is.
-                [_] if providers.len() > 1 && self.held_up(&there).is_some() => {}
-                [one] => return Ok((connection.clone(), one.value.clone())),
+                [one] => match self.held_up(&there).filter(|_| providers.len() > 1) {
+                    Some(why) => _ = unsure.get_or_insert(why),
+                    None => return Ok((connection.clone(), one.value.clone())),
+                },
                 several => {
                     let names: Vec<&str> = several.iter().take(MODELS_NAMED).map(|one| one.label.as_str()).collect();
                     let which = format!("`{name}` may be several on {}: {}", connection.name, names.join(", "));
@@ -459,6 +461,12 @@ mod tests {
         // What costs the user money they did not think of, they see first.
         let said = start(&mut shell, "glm", "", "").expect("asked");
         assert!(said.contains("go-ahead") && shell.facing_lead(), "{said}");
+        // A model there is, on a provider that is signed out, is not said to be missing.
+        if let Some(super::super::CodexAccount::Ready(info)) = shell.codex.get_mut("codex") {
+            (info.account, info.requires_auth) = (None, true);
+        }
+        let why = start(&mut shell, "codex", "", "").expect_err("nobody is signed in");
+        assert!(why.contains("not signed in"), "{why}");
     }
 
     #[test]
