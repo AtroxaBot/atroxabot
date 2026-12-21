@@ -711,7 +711,7 @@ impl Mapper {
         };
         let (held, size) = self.context;
         // What the context holds is what the next request reads: the turn's own count where it says none.
-        let usage = Usage { input_tokens: if held > 0 { held } else { spent.input }, ..turn };
+        let usage = if held > 0 { Usage { input_tokens: held, output_tokens: 0, ..turn } } else { turn };
         crate::codex::turn_ended(&self.model, turn, usage, size, problem, out);
         // What was handed over and not taken in goes again from the app.
         let mut shared = lock(&self.shared);
@@ -1000,7 +1000,7 @@ mod tests {
         let turn = vec![crate::session::Spent { model: "gemini-3-pro".into(), usage: used, cost: 0.0 }];
         assert_eq!(ended[0], AgentEvent::Spent { turn, total: Vec::new() });
         let AgentEvent::ReplyEnded { usage, model, problem, .. } = &ended[1] else { panic!("the reply ends") };
-        assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (12_000, 700, 40));
+        assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (12_000, 700, 0));
         assert!(model == "gemini-3-pro" && problem.is_empty());
         assert_eq!(ended[2], AgentEvent::Window(1_000_000));
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }));

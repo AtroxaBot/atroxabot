@@ -560,8 +560,6 @@ struct Mapper {
     /// The latest request's tokens, and the thread's so far.
     last: sdk::TokenUsage,
     total: sdk::TokenUsage,
-    /// The thread's output tokens when the turn began: the turn's are what was added since.
-    output_before: u64,
     /// What the turn's requests used so far, each added as Codex says it.
     spent: Usage,
     /// The model's context window, as last said.
@@ -923,10 +921,9 @@ impl Mapper {
             let output = std::mem::take(&mut agent.said);
             out.push(AgentEvent::ToolResult { id: agent.parent.clone(), output, is_error: false });
         }
-        let spoken = self.total.output.saturating_sub(self.output_before);
         let usage = Usage {
             input_tokens: self.last.input,
-            output_tokens: if spoken > 0 { spoken } else { self.last.output },
+            output_tokens: self.last.output,
             cached_tokens: self.last.cached_input,
             cache_write_tokens: self.last.cache_write_input,
         };
@@ -1022,7 +1019,6 @@ impl Mapper {
                 if let Some(model) = lock(&self.shared).model.take() {
                     self.model = model;
                 }
-                self.output_before = self.total.output;
                 self.spent = Usage::default();
                 out.push(AgentEvent::Working);
                 self.begin(&mut out);
@@ -1343,7 +1339,11 @@ mod tests {
         let used = Usage { input_tokens: 2_200, output_tokens: 90, cached_tokens: 1_000, cache_write_tokens: 0 };
         assert_eq!((&turn[..], total.len()), (&[Spent { model: "gpt-6.1-sol".into(), usage: used, cost: 0.0 }][..], 0));
         let AgentEvent::ReplyEnded { usage, model, problem, cost, .. } = &ended[1] else { panic!("the reply ends") };
-        assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (1_200, 1_000, 90));
+        assert_eq!(
+            (usage.input_tokens, usage.cached_tokens, usage.output_tokens),
+            (1_200, 1_000, 40),
+            "the context holds the latest request's"
+        );
         assert!(model == "gpt-6.1-sol" && problem.is_empty() && *cost == 0.0);
         assert_eq!(ended[2], AgentEvent::Window(400_000));
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }));
@@ -1373,7 +1373,7 @@ mod tests {
             cached_tokens: 2_500,
             cache_write_tokens: 0
         }));
-        assert!(matches!(&ended[1], AgentEvent::ReplyEnded { usage, .. } if usage.output_tokens == 30));
+        assert!(matches!(&ended[1], AgentEvent::ReplyEnded { usage, .. } if usage.output_tokens == 20));
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }), "being stopped is no failure");
     }
 
