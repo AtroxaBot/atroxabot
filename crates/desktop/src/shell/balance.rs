@@ -132,9 +132,8 @@ impl Shell {
         if ui.focused {
             self.check_balance(account, plan::RECHECK, actions);
         }
-        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-        y += 18.0;
-        field_label(p, icon::WALLET, "BALANCE", x, y);
+        y += 14.0;
+        field_label(p, "Balance", x, y);
         let standing = self.balances.get(account);
         let checking = standing.is_some_and(|standing| standing.running);
         if icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !checking) {
@@ -154,7 +153,7 @@ impl Shell {
             if let Some(why) = problem.filter(|_| !checking) {
                 ui.tip(id(("balance-problem", account)), Rect::new(x, y - 3.0, w, 24.0), || Tip::text(why));
             }
-            return y + 34.0;
+            return y + 26.0;
         };
         // An account that holds one currency says how much is left; one that holds more, of which.
         let several = balance.amounts.len() > 1;
@@ -192,7 +191,7 @@ impl Shell {
             ui.tip(id(("balance-problem", account)), Rect::new(x - 8.0, y - 3.0, w + 16.0, 22.0), || Tip::text(why));
             y += 22.0;
         }
-        y + 10.0
+        y + 2.0
     }
 }
 

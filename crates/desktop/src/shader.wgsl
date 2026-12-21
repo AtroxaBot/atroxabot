@@ -109,6 +109,13 @@ fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// A hair of noise, under one step of an 8-bit colour: a wash that goes from one grey to the next over
+// hundreds of pixels shows as bands without it. The same at every frame, so nothing shimmers; and less
+// than half a step, so what the wash does not reach stays exactly as it is.
+fn noise(at: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) * 0.98 / 255.0;
+}
+
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let low = c / 12.92;
     let high = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
@@ -124,6 +131,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let kind = in.params.w;
     var color: vec4<f32>;
+    var grain = 0.0;
     if kind == 1.0 {
         let coverage = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0).r;
         color = vec4<f32>(in.color.rgb, in.color.a * coverage);
@@ -137,6 +145,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let t = smoothstep(0.0, 1.0, (in.local.y + in.half_size.y) / max(2.0 * in.half_size.y, 1e-3));
         let fill = mix(in.color, in.color2, t);
         color = vec4<f32>(fill.rgb, fill.a * clamp(0.5 - d, 0.0, 1.0));
+        grain = noise(pos);
     } else if kind == 4.0 {
         let thick = in.params.x;
         let ring = abs(length(in.local) - (in.half_size.x - thick * 0.5)) - thick * 0.5;
@@ -185,6 +194,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let blur = in.params.z;
         if blur > 0.0 {
             color = vec4<f32>(in.color.rgb, in.color.a * (1.0 - smoothstep(-blur, blur, d)));
+            grain = noise(pos);
         } else {
             var fill = in.color;
             if in.params.y > 0.0 {
@@ -201,6 +211,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     if globals.linear_output > 0.5 {
         color = vec4<f32>(srgb_to_linear(color.rgb), color.a);
+        grain = 0.0;
     }
-    return vec4<f32>(color.rgb * color.a, color.a);
+    return vec4<f32>(color.rgb * color.a + grain, color.a);
 }

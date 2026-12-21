@@ -11,7 +11,7 @@ Deliberate, for now.
   is signed in, a reply's cost and the context's breakdown are not known for it; its sub-agents show as
   one call with what they returned; the skill library is not given to it; it takes up to a minute to
   start; and a session a used-up quota stopped never goes on by itself. Whether it is signed in is read
-  when you come back to the settings or click the account's refresh icon, and for your first account
+  when you come back to the settings or choose *Check again* behind the account's dots, and for your first account
   that check does not ask Antigravity to use its sign-in: should it say "not signed in" although you
   are, send a message, which does. An error of the model's provider that Antigravity writes as its
   reply is shown as a reply, not as a failed turn.
@@ -153,7 +153,7 @@ Deliberate, for now.
   There is no
   echo cancellation: what the speakers play is heard too. Other programs' sound is lowered or paused on
   Windows only, and only what plays as you begin to speak: what starts meanwhile stays as loud as it is,
-  and a call in another program is lowered like anything else (choose *Stays as it is* for that). What
+  and a call in another program is lowered like anything else (choose *As they are* for that). What
   is paused is what the system's media controls hold; whether a program did pause is not waited for. Another
   program that listens to the same keys writes what was said as well: the app only says so, and only on
   Windows. After a graphics driver was updated, the first dictation may wait for it once. A name of your

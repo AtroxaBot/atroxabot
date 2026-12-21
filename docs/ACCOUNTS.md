@@ -12,8 +12,8 @@ your computer; it does not include its own copy, and it never signs you in itsel
 [Claude accounts and Anthropic's terms](#claude-accounts-and-anthropics-terms)). Without Claude Code,
 everything else works: API providers, Codex, Antigravity and Grok Build work as usual.
 
-While Claude Code is missing, Settings, Providers shows one row for it over the Claude accounts, with
-**Install** (Settings, General has the same row under *On this computer*). It opens a terminal running
+While Claude Code is missing, Settings, Providers says so on the row over the Claude accounts, with
+**Install**. It opens a terminal running
 Anthropic's own installer, which downloads Claude Code from Anthropic, checks it and puts it in place; you
 watch it there, and answer it if it asks anything. The row says *Installing* until then. Come back to
 AtroxaBot's settings and it finds Claude Code by itself; the account then offers **Sign in**. Codex has the
@@ -26,7 +26,7 @@ account yet gets the one it has in your terminal, so that signing in is all that
 `claude`, `codex`, `agy` or `grok` is signed in as there, with its settings) or *A separate account*, which only
 needs a name and then opens the tool's own sign-in.
 
-**Updating a tool** is in Settings, General, *On this computer*: each tool is listed there with its
+**Updating a tool** is in Settings, Providers too: each tool stands over its accounts there, with its
 version. *Update* opens a terminal running the tool's own command: `claude update` for Claude Code (which
 also updates itself in the background), `codex update` for Codex, `agy update` for Antigravity (which
 updates itself too) and `grok update` for Grok Build. AtroxaBot never updates a tool by itself.
@@ -295,8 +295,8 @@ the terms name suspension of the account as what a breach costs.**
   folder each time. What an earlier run left there is removed at the next start.
 - **What an account offers** (its models and their levels) is asked once and kept in
   `antigravity.json`, so opening the app starts nothing. Every session that opens brings the list up to
-  date (after Antigravity updated itself, say), and the refresh icon on the account's row in Settings,
-  Providers asks anew.
+  date (after Antigravity updated itself, say), and *Check again* behind the dots of the account's row in
+  Settings, Providers asks anew.
 - **When an account's quota is used up** Antigravity refuses the turn, and the session stops there and
   says so, whatever *When an account runs out* is set to. It neither tries again later nor moves to
   another account by itself: Google's terms want a person to send every message and forbid changing

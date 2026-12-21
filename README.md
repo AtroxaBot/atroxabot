@@ -39,7 +39,7 @@ Windows, macOS and Linux. Pure Rust, drawn on the GPU: no web view, no UI framew
       Merged work goes by itself; uncommitted changes are never touched.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/menu-provider-private.webp" alt="The provider menu of a session: two Claude accounts, OpenRouter and Codex, with the one in use ticked"><br>
+      <img src="docs/screenshots/menu-provider-private.webp" alt="The provider menu of a session: two Claude accounts, OpenRouter, Codex, Antigravity and Grok Build, with the one in use ticked"><br>
       <b>Every account in one place.</b> Several Claude accounts, Codex, Anthropic's API, any gateway. Swap a
       session's provider from the top bar and the conversation goes with it.
     </td>
@@ -171,7 +171,7 @@ The short version. [docs/FEATURES.md](docs/FEATURES.md) describes each one in fu
 
 - [Spotlight](docs/FEATURES.md#side-panel-spotlight-and-statistics) (Ctrl+K) finds any session;
   statistics show what was used by day, provider, model and tool.
-- Three themes, system notifications when an agent needs you, and agents that go on working when
+- Four themes that wear the colour of the agent you look at, system notifications when an agent needs you, and agents that go on working when
   you close the window.
 - Streamer mode hides email addresses, keys and other sessions' names while you share your screen.
 

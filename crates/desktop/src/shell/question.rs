@@ -24,11 +24,11 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
-use super::widgets::Scroll;
+use super::widgets::{Scroll, asking, come_up};
 use crate::doc::Doc;
 use crate::editor::Editor;
 use crate::heard;
-use crate::paint::{Painter, Rect, fade, mix};
+use crate::paint::{Painter, Rect, fade};
 use crate::text::TextLayout;
 use crate::theme;
 use crate::ui::{ButtonStyle, DRAG_SCROLL, Ui, button, edit_key, edit_secret, icon, id, move_line, past};
@@ -143,9 +143,9 @@ fn mark(p: &mut Painter, center: (f32, f32), multi: bool, on: bool) {
         p.rect(frame, t.accent, radius);
         icon::draw(p, icon::CHECK, center, 11.0, t.on_accent);
     } else {
-        p.bordered(frame, fade(t.bg, 0.0), radius, 1.5, if on { t.accent } else { t.border_strong });
+        p.bordered(frame, fade(t.bg, 0.0), radius, 1.5, if on { t.mark } else { t.border_strong });
         if on {
-            p.rect(Rect::new(center.0 - 4.0, center.1 - 4.0, 8.0, 8.0), t.accent, 4.0);
+            p.rect(Rect::new(center.0 - 4.0, center.1 - 4.0, 8.0, 8.0), t.mark, 4.0);
         }
     }
 }
@@ -456,14 +456,8 @@ impl QuestionForm {
             .map_or(0.0, |line| (line.line_count().clamp(1, MAX_LINES) - 1) as f32 * line.line_height());
         let height = 50.0 + lead + asked_h + 14.0 + options_h + LINE_H + more_h + 4.0 + 60.0;
         let card = Rect::new(x, bottom - height, width, height);
-        let appear = ui.appear(id(("question", &self.ask)));
-        p.shadow(
-            Rect::new(card.x + 8.0, card.y + 8.0, card.w - 16.0, card.h),
-            fade(t.shadow, 0.7),
-            theme::RADIUS_LG,
-            22.0,
-        );
-        p.bordered(card, t.surface, theme::RADIUS_LG, 1.0, mix(t.border_strong, t.border_focus, appear));
+        let since = p.here();
+        asking(p, card);
 
         icon::draw(p, icon::MESSAGE, (card.x + 25.0, card.y + 25.0), 16.0, t.text);
         p.label(&format!("{who} asks"), theme::LABEL, card.x + 43.0, card.y + 16.0, t.text);
@@ -521,8 +515,8 @@ impl QuestionForm {
             let hovered = ui.hovered(row);
             let hover = ui.anim(id(("answer", &self.ask, step, index)), f32::from(u8::from(hovered)));
             let chosen = ui.anim(id(("answered", &self.ask, step, index)), f32::from(u8::from(on)));
-            let border = mix(mix(t.border, t.border_strong, hover), t.border_focus, chosen);
-            p.bordered(row, mix(t.bg, t.hover, (hover * 0.6).max(chosen * 0.8)), theme::RADIUS, 1.0, border);
+            // No frame around it: a card in a card is one too many.
+            p.rect(row, fade(t.hover, 0.35 + (0.4 * hover).max(0.6 * chosen)), theme::RADIUS);
             mark(p, (row.x + 22.0, row.y + if description.is_empty() { 19.0 } else { 18.0 }), question.multi, on);
             let room = row.w - 80.0;
             let mut name = p.layout(label, theme::LABEL, None);
@@ -551,7 +545,7 @@ impl QuestionForm {
         let hears_words = self.others.get(step).is_some_and(Editor::hears_words);
         let own = self.others.get(step).is_some_and(|other| !other.text().trim().is_empty());
         let caret = ui.anim(id(("question-line", &self.ask, step)), f32::from(u8::from(own || writes)));
-        p.bordered(other, t.bg, theme::RADIUS, 1.0, mix(t.border, t.border_focus, caret));
+        p.rect(other, fade(t.hover, 0.35 + 0.45 * caret), theme::RADIUS);
         mark(p, (other.x + 22.0, other.y + 19.0), question.multi, own);
         if !question.options.is_empty() {
             number(p, other, question.options.len());
@@ -619,6 +613,7 @@ impl QuestionForm {
             unsays = hears && !self.questions.get(step).is_some_and(|question| question.multi);
             self.pick(option);
         }
+        come_up(p, ui, since, id(("question", &self.ask)));
         Drawn { top: card.y - 6.0, verdict, link, goes, unsays }
     }
 }
@@ -690,7 +685,7 @@ impl OwnLine {
         editor.draw_text(p, &layout, origin);
         if focused && ui.caret_visible() {
             let (x, y) = layout.caret(editor.shown_caret());
-            p.rect(Rect::new(origin.0 + x, origin.1 + y + line_h * 0.5 - 8.0, 1.5, 16.0), t.accent, 0.0);
+            p.rect(Rect::new(origin.0 + x, origin.1 + y + line_h * 0.5 - 8.0, 1.5, 16.0), t.mark, 0.0);
         }
         p.set_clip(clip);
         self.scroll.bar(p, ui, Rect::new(field.x, text.y, field.w + 8.0, text.h), layout.height());

@@ -21,7 +21,7 @@ use super::menu::Menu;
 use super::plan;
 use super::stats::token_parts;
 use super::thread::{Thread, agent_mark};
-use super::widgets::{Scroll, dropdown_frame, field_label, modal};
+use super::widgets::{Scroll, field_label, modal};
 use super::{Modal, Shell, ago, compact, money, ran_on, until};
 use crate::app::Action;
 use crate::paint::{Color, Painter, Rect, fade, mix};
@@ -193,13 +193,63 @@ fn ring_parts(held: &[(u64, Mark)], reserved: u64, whole: u64) -> Vec<(f32, Mark
     parts
 }
 
-/// The start of a section of the panel, under a line across it: its caption, and `count` at the
-/// right. Returns where its rows start.
-pub(super) fn section(p: &mut Painter, (x, y, w): (f32, f32, f32), (glyph, caption): (char, &str), count: &str) -> f32 {
+/// Space inside a box of the panel: at its sides, over its heading and under its last row.
+const PAD: f32 = 16.0;
+const OVER: f32 = 14.0;
+const UNDER: f32 = 8.0;
+
+/// The panel's boxes, one under the other: each is as tall as what is in it turns out to be, and is drawn
+/// under that once it is known. One that comes, goes or grows has those under it glide to their places.
+struct Boxes {
+    /// Where the first begins, and how wide they are.
+    top: f32,
+    x: f32,
+    w: f32,
+    /// How far down the next one goes, from the top.
+    next: f32,
+}
+
+/// A box being filled: what it is, where the drawing was, and where it begins on the screen.
+#[derive(Clone, Copy)]
+struct Open {
+    key: &'static str,
+    since: usize,
+    y: f32,
+}
+
+impl Boxes {
+    /// Begins the box `key`. What is in it starts at its `y`.
+    fn open(&self, p: &Painter, ui: &mut Ui, key: &'static str) -> Open {
+        let y = self.top + ui.glide(id(("panel-box", key)), self.next).round();
+        Open { key, since: p.here(), y }
+    }
+
+    /// Where the inside of `open` is: its left, its top and its width.
+    fn inside(&self, open: Open) -> (f32, f32, f32) {
+        (self.x + PAD, open.y, self.w - 2.0 * PAD)
+    }
+
+    /// Ends the box `open`, what is in it having come to `end`. One with nothing in it is not there.
+    fn close(&mut self, p: &mut Painter, ui: &mut Ui, open: Open, end: f32) {
+        let tall = end - open.y;
+        if tall <= 0.0 {
+            return;
+        }
+        let tall = tall + UNDER;
+        let shown = Rect::new(self.x, open.y, self.w, ui.glide(id(("panel-tall", open.key)), tall).round());
+        p.clip_since(open.since, shown);
+        p.under(open.since, |p| p.sheet(shown));
+        let there = ui.arrive(id(("panel-there", open.key)));
+        p.fade_since(open.since, there);
+        self.next += tall + theme::GAP;
+    }
+}
+
+/// The heading of a box of the panel, with `count` at the right. Returns where its rows start.
+pub(super) fn section(p: &mut Painter, (x, y, w): (f32, f32, f32), caption: &str, count: &str) -> f32 {
     let t = p.theme;
-    p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-    let y = y + 18.0;
-    field_label(p, glyph, caption, x, y);
+    let y = y + OVER;
+    field_label(p, caption, x, y);
     let count = p.layout(count, theme::TINY, None);
     p.text(&count, x + w - count.width(), y + 1.0, t.text_faint);
     y + 26.0
@@ -694,19 +744,27 @@ impl Shell {
         let window = if thread.session.window > 0 { thread.session.window } else { listed().unwrap_or(0) };
         let filled = if window > 0 { format!("{} of {}", compact(context), compact(window)) } else { compact(context) };
 
-        let row = usage_row(p, ui, (x, y, w), ("Context", &filled), if window > 0 { 38.0 } else { 24.0 }, t.text);
+        let row = if window > 0 {
+            // A ring that fills from its top, with how full it is in its middle.
+            let full = ui.spring(id("context-full"), (context as f32 / window as f32).clamp(0.0, 1.0));
+            let row = Rect::new(x - 8.0, y - 2.0, w + 16.0, 72.0);
+            let hover = ui.anim(id("context-row"), f32::from(u8::from(ui.hovered(row))));
+            p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
+            let (center, ring) = ((x + 28.0, y + 34.0), (28.0, 6.0));
+            p.arc(center, ring, (0.0, 1.0), 0.0, mix(t.hover, t.border_strong, 0.7));
+            p.arc(center, ring, (0.0, full), 0.0, mix(t.mark, t.danger, ((full - 0.7) / 0.3).max(0.0)));
+            let said = p.layout(&format!("{:.0}%", full * 100.0), theme::LABEL, None);
+            p.text(&said, center.0 - said.width() * 0.5, center.1 - said.height() * 0.5, t.text);
+            p.label(&filled, theme::HEADING, x + 72.0, y + 15.0, t.text);
+            p.label("in context", theme::SMALL, x + 72.0, y + 35.0, t.text_muted);
+            y += 80.0;
+            row
+        } else {
+            let row = usage_row(p, ui, (x, y, w), ("Context", &filled), 24.0, t.text);
+            y += 24.0;
+            row
+        };
         ui.tip(id("context"), row, || context_tip(&context_now(&thread.session.context, context), window));
-        y += 24.0;
-        if window > 0 {
-            let full = (context as f32 / window as f32).clamp(0.0, 1.0);
-            p.rect(Rect::new(x, y, w, 4.0), t.hover, 2.0);
-            p.rect(
-                Rect::new(x, y, (w * full).max(4.0), 4.0),
-                mix(t.text_muted, t.danger, ((full - 0.7) / 0.3).max(0.0)),
-                2.0,
-            );
-            y += 14.0;
-        }
         // While it works, every request keeps the cache: there is nothing to say.
         let note = cache_note(context, thread.session.cached_until, atroxabot_core::unix_now());
         if let Some((note, over)) = note.filter(|_| !thread.busy) {
@@ -804,7 +862,7 @@ impl Shell {
             return y;
         }
         let done = todos.iter().filter(|todo| todo.state == TodoState::Done).count();
-        y = section(p, (x, y, w), (icon::LIST, "TASKS"), &format!("{done} of {}", todos.len()));
+        y = section(p, (x, y, w), "Tasks", &format!("{done} of {}", todos.len()));
         let current = todos.iter().position(|todo| todo.state != TodoState::Done).unwrap_or(0);
         let first = current.saturating_sub(2).min(todos.len().saturating_sub(TASKS_SHOWN));
         for todo in todos.iter().skip(first).take(TASKS_SHOWN) {
@@ -860,7 +918,7 @@ impl Shell {
             return y;
         }
         let done = agents.iter().filter(|agent| !agent.running).count();
-        y = section(p, (x, y, w), (icon::BOT, "SUBAGENTS"), &format!("{done} of {}", agents.len()));
+        y = section(p, (x, y, w), "Subagents", &format!("{done} of {}", agents.len()));
         let working = agents.iter().position(|agent| agent.running).unwrap_or(agents.len());
         let first = working.min(agents.len().saturating_sub(AGENTS_SHOWN));
         let mut pick = None;
@@ -920,7 +978,7 @@ impl Shell {
             return y;
         };
         let stops = self.stops_tasks() || self.stops_commands();
-        y = section(p, (x, y, w), (icon::TERMINAL, "IN THE BACKGROUND"), &tasks.len().to_string());
+        y = section(p, (x, y, w), "In the background", &tasks.len().to_string());
         for task in tasks.iter().take(AGENTS_SHOWN) {
             let row = Rect::new(x - 8.0, y - 4.0, w + 16.0, 24.0);
             p.rect(Rect::new(x + 4.0, y + 6.0, 6.0, 6.0), t.text_muted, 3.0);
@@ -1009,9 +1067,8 @@ impl Shell {
         if ui.focused {
             self.check_limits(account, plan::RECHECK, false, actions);
         }
-        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-        y += 18.0;
-        field_label(p, icon::ACTIVITY, "PLAN USAGE", x, y);
+        y += OVER;
+        field_label(p, "Plan usage", x, y);
         let checking = self.checking(account);
         if self.config.connection(account).is_some_and(|connection| self.can_check(&connection))
             && icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !checking)
@@ -1040,23 +1097,29 @@ impl Shell {
         let note = if checking { "Checking…" } else { "Known after this account's next reply." };
         let note = p.layout(note, theme::SMALL, Some(w));
         p.text(&note, x, y, t.text_faint);
-        y + note.height() + 16.0
+        y + note.height() + 8.0
     }
 
     /// Draws the panel in `rect`.
     pub(super) fn draw_panel(&mut self, p: &mut Painter, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         let t = p.theme;
-        let lifted = Rect::new(rect.x, rect.y + 2.0, rect.w, rect.h);
-        p.shadow_under(lifted, fade(t.shadow, 0.35), theme::CANVAS_RADIUS, 18.0, (rect, theme::CANVAS_RADIUS, t.bg));
-        p.rect(rect, t.bg, theme::CANVAS_RADIUS);
+        // Over the session, the boxes have a ground of their own: the window's.
+        let rect = if self.panel_floats {
+            let lifted = Rect::new(rect.x, rect.y + 6.0, rect.w, rect.h);
+            let cover = (rect, theme::RADIUS_LG, t.panel);
+            p.shadow_under(lifted, t.shadow, theme::RADIUS_LG, 28.0, cover);
+            p.rect(rect, t.panel, theme::RADIUS_LG);
+            rect.inset(theme::GAP)
+        } else {
+            rect
+        };
         // Another session, another folder: its repository is read. A lead has no folder.
         let lead = self.on_lead();
         if !lead && self.work_folder() != self.git.folder {
             self.refresh_git(actions);
         }
-        // The whole panel scrolls as one when it is taller than the window. Within the canvas's
-        // corner radius of its ends nothing is drawn, so no line pokes out past its rounded corners.
-        let view = Rect::new(rect.x, rect.y + theme::CANVAS_RADIUS, rect.w, rect.h - 2.0 * theme::CANVAS_RADIUS);
+        // The whole panel scrolls as one when it is taller than the window.
+        let view = rect;
         let offset = self.panel_scroll.update(ui, ui.hovered(rect));
         let clip = p.push_clip(view);
         // What scrolled out of sight is not under the mouse, wherever the mouse is.
@@ -1064,44 +1127,60 @@ impl Shell {
         if !view.contains(mouse) {
             ui.mouse = (f32::MIN, f32::MIN);
         }
-        let top = rect.y - offset;
-        let (x, w) = (rect.x + 16.0, rect.w - 32.0);
-        field_label(p, icon::LAYERS, if lead { "LEAD" } else { "SESSION" }, x, top + 20.0);
-        let (used, compacting) = self.draw_usage(p, ui, (x, top + 48.0, w));
+        let mut boxes = Boxes { top: rect.y - offset, x: rect.x, w: rect.w, next: 0.0 };
+        let open = boxes.open(p, ui, "usage");
+        let (x, y, w) = boxes.inside(open);
+        field_label(p, if lead { "Lead" } else { "Session" }, x, y + OVER);
+        let (used, compacting) = self.draw_usage(p, ui, (x, y + OVER + 28.0, w));
+        boxes.close(p, ui, open, used);
         if ui.tells(id("context")) {
             self.ask_context_again(actions);
         }
         if compacting {
             self.send("/compact", false, Vec::new(), actions);
         }
-        let mut y = used + 8.0;
-        y = self.draw_todos(p, ui, (x, y, w));
-        y = self.draw_workers(p, ui, (x, y, w), actions);
-        y = self.draw_subagents(p, ui, (x, y, w), actions);
-        y = self.draw_background(p, ui, (x, y, w), actions);
+        let open = boxes.open(p, ui, "tasks");
+        let end = self.draw_todos(p, ui, boxes.inside(open));
+        boxes.close(p, ui, open, end);
+        let open = boxes.open(p, ui, "workers");
+        let end = self.draw_workers(p, ui, boxes.inside(open), actions);
+        boxes.close(p, ui, open, end);
+        let open = boxes.open(p, ui, "subagents");
+        let end = self.draw_subagents(p, ui, boxes.inside(open), actions);
+        boxes.close(p, ui, open, end);
+        let open = boxes.open(p, ui, "background");
+        let end = self.draw_background(p, ui, boxes.inside(open), actions);
+        boxes.close(p, ui, open, end);
         // Looked up once a frame: an account's plan limits, or what an API provider's account has left.
         let provider = self.provider_in_use();
-        y = self.draw_limits(p, ui, (x, y, w), provider.as_ref(), actions);
-        y = self.draw_balance(p, ui, (x, y, w), provider.as_ref(), actions);
+        let open = boxes.open(p, ui, "limits");
+        let end = self.draw_limits(p, ui, boxes.inside(open), provider.as_ref(), actions);
+        boxes.close(p, ui, open, end);
+        let open = boxes.open(p, ui, "balance");
+        let end = self.draw_balance(p, ui, boxes.inside(open), provider.as_ref(), actions);
+        boxes.close(p, ui, open, end);
         if !lead {
-            y = self.draw_repository(p, ui, (x, y, w), actions);
+            let open = boxes.open(p, ui, "git");
+            let end = self.draw_repository(p, ui, boxes.inside(open), actions);
+            boxes.close(p, ui, open, end);
         }
         ui.mouse = mouse;
-        // Room under the last line, past the corner radius the view leaves out.
-        let content = y + offset - rect.y + 16.0 + theme::CANVAS_RADIUS;
+        let content = boxes.next - theme::GAP;
         self.panel_scroll.finish(ui, content, rect.h);
         if content > rect.h {
             // It fades out at its ends rather than being cut.
             if offset > 0.5 {
-                p.gradient(Rect::new(view.x, view.y, view.w, 16.0), t.bg, fade(t.bg, 0.0), 0.0);
+                p.gradient(Rect::new(view.x, view.y, view.w, 16.0), t.panel, fade(t.panel, 0.0), 0.0);
             }
-            p.gradient(Rect::new(view.x, view.bottom() - 16.0, view.w, 16.0), fade(t.bg, 0.0), t.bg, 0.0);
+            if offset < content - rect.h - 0.5 {
+                p.gradient(Rect::new(view.x, view.bottom() - 16.0, view.w, 16.0), fade(t.panel, 0.0), t.panel, 0.0);
+            }
         }
         p.set_clip(clip);
         self.panel_scroll.bar(p, ui, rect, content);
     }
 
-    /// The repository of the folder the open session works in, under a rule and its caption, or why there is
+    /// The repository of the folder the open session works in, under its heading, or why there is
     /// nothing to show of one. Returns where it ends.
     fn draw_repository(
         &mut self,
@@ -1111,9 +1190,8 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
-        y += 18.0;
-        field_label(p, icon::BRANCH, "GIT", x, y);
+        y += OVER;
+        field_label(p, "Git", x, y);
         if icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !self.git.loading) {
             self.git.pulled_at = None;
             self.refresh_git(actions);
@@ -1155,13 +1233,25 @@ impl Shell {
             self.ask_pull(true, actions);
         }
         let pull = self.git.pull.clone().filter(|pull| pull.branch == status.branch);
-        let branch = Rect::new(x, y, w, 36.0);
-        if dropdown_frame(p, ui, branch, &status.branch, self.menu_open(Menu::Branch), true) {
-            self.toggle_menu(Menu::Branch, branch);
-        }
+        // The branch, as a row that opens the list of them: no frame in the box.
+        let branch = Rect::new(x - 8.0, y - 2.0, w + 16.0, 32.0);
+        let (hovered, mid) = (ui.hovered(branch), branch.y + 16.0);
+        let on = ui.anim(id("branch-row"), f32::from(u8::from(hovered || self.menu_open(Menu::Branch))));
+        p.rect(branch, fade(t.hover, on), theme::RADIUS_SM);
         let (glyph, ink) = pull.as_ref().map_or((icon::BRANCH, t.text_muted), |pull| pull_mark(&t, pull.state));
-        icon::draw(p, glyph, (branch.x + 19.0, branch.y + branch.h * 0.5), 15.0, ink);
-        y += 44.0;
+        icon::draw(p, glyph, (x + 8.0, mid), 15.0, ink);
+        let mut called = p.layout(&status.branch, theme::LABEL, None);
+        called.truncate(p.fonts, w - 50.0);
+        p.text(&called, x + 24.0, mid - called.height() * 0.5, t.text);
+        let chevron = (x + 24.0 + called.width() + 12.0, mid);
+        icon::draw(p, icon::CHEVRON_DOWN, chevron, 13.0, mix(t.text_faint, t.text_muted, on));
+        if hovered {
+            ui.cursor = CursorIcon::Pointer;
+            if ui.clicked(branch) {
+                self.toggle_menu(Menu::Branch, branch);
+            }
+        }
+        y += 35.0;
         let sync = match (status.upstream.is_empty(), status.ahead, status.behind) {
             (true, ..) => "Not pushed anywhere yet".to_owned(),
             (false, 0, 0) => format!("Up to date with {}", status.upstream),
@@ -1201,7 +1291,7 @@ impl Shell {
         y += 28.0;
 
         let changes =
-            if status.files.is_empty() { "CHANGES".to_owned() } else { format!("CHANGES  {}", status.files.len()) };
+            if status.files.is_empty() { "Changes".to_owned() } else { format!("Changes  {}", status.files.len()) };
         let changes = p.layout(&changes, theme::CAPTION, None);
         p.text(&changes, x, y, t.text_muted);
         let total = status.files.iter().fold((0, 0), |sum, file| (sum.0 + file.added, sum.1 + file.removed));
@@ -1270,7 +1360,7 @@ impl Shell {
         let t = p.theme;
         let commits = &status.unpushed;
         let waiting = (status.ahead as usize).max(commits.len());
-        let to_push = p.layout(&format!("TO PUSH  {waiting}"), theme::CAPTION, None);
+        let to_push = p.layout(&format!("To push  {waiting}"), theme::CAPTION, None);
         p.text(&to_push, x, y, t.text_muted);
         // What they come to, while every one of them was read.
         if commits.len() == waiting {

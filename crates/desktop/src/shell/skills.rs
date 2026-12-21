@@ -11,29 +11,23 @@ use arboard::Clipboard;
 use atroxabot_core::skills::{Catalog, Job, Record, Report, Skill, Source, Standing};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::CursorIcon;
 
 use super::Shell;
+use super::group::{Group, PAD, UNDER, at_right, button_width, caption, icon_at, note, seen};
 use super::place::Line;
-use super::settings::Settings;
-use super::widgets::row;
+use super::settings::{Ends, Settings};
 use crate::app::Action;
 use crate::editor::Editor;
 use crate::form::Fields;
-use crate::paint::{Painter, Rect, fade};
+use crate::paint::{Painter, Rect};
 use crate::theme;
+use crate::tip::Tip;
 use crate::ui::{ButtonStyle, Ui, button, icon, icon_button, id};
 
-/// A row's height, and the space between rows.
-const ROW: f32 = 58.0;
-const STEP: f32 = 66.0;
-/// What the row of an installed skill says once its repository no longer offers it, and the room that takes.
+/// What the row of an installed skill says once its repository no longer offers it.
 const GONE: &str = "No longer in its repository";
-const GONE_ROOM: f32 = 180.0;
 /// A repository offering more skills than this gets a filter.
 const FILTER_FROM: usize = 8;
-/// How wide the button is that installs or updates all there is.
-const ALL_W: f32 = 116.0;
 
 /// Whether a skill or a plugin is one the filter's text, in small letters, asks for.
 fn fits(wanted: &str, name: &str, description: &str) -> bool {
@@ -250,21 +244,40 @@ impl SkillsPage {
         }
     }
 
-    /// Draws the page at `(x, y)`, `w` wide; rows outside `visible` (top
-    /// and bottom) are only counted. Returns where it ends.
+    /// What the repository on screen is called, while one is open.
+    pub(super) fn repository_name(&self, view: &SkillsView) -> Option<String> {
+        let source = self.open.last()?;
+        Some(match view.catalogs.get(source) {
+            Some(Fetched::Ready(catalog)) => catalog.name.clone(),
+            _ => source.name(),
+        })
+    }
+
+    /// Goes back from the repository on screen to where it was opened.
+    pub(super) fn back(&mut self) {
+        self.open.pop();
+        self.filter.replace(0, "");
+        self.filtering = false;
+    }
+
+    /// How many repositories are open, one from another.
+    pub(super) fn depth(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Draws the page at `(x, y)`, `w` wide. Returns where it ends.
     pub fn draw(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (x, y, w): (f32, f32, f32),
-        visible: (f32, f32),
+        at: (f32, f32, f32),
         shell: &mut Shell,
         actions: &mut Vec<Action>,
     ) -> f32 {
         shell.skills.check_updates(actions);
         match self.open.last().cloned() {
-            Some(source) => self.repository(p, ui, (x, y, w), visible, &source, shell, actions),
-            None => self.library(p, ui, (x, y, w), shell, actions),
+            Some(source) => self.repository(p, ui, at, &source, shell, actions),
+            None => self.library(p, ui, at, shell, actions),
         }
     }
 
@@ -287,221 +300,164 @@ impl SkillsPage {
         shell: &mut Shell,
         actions: &mut Vec<Action>,
     ) -> f32 {
-        let t = p.theme;
-        let about = "Skills teach agents a kind of task: instructions, and the files they need, which an agent reads \
-                     when a task calls for them. Every agent has the skills installed here, on every account and \
-                     provider.";
-        let mut y = title(p, (x, y, w), "Skills", about);
-        p.label("Installed", theme::LABEL, x, y + 6.0, t.text);
         let view = &mut shell.skills;
         // Every update the repositories have, in one go: worth a button from two.
         let updates = view.updates();
-        if updates.values().map(Vec::len).sum::<usize>() > 1
-            && button(p, ui, Rect::new(x + w - ALL_W, y, ALL_W, 32.0), "Update all", ButtonStyle::Secondary, true)
-        {
+        let many = updates.values().map(Vec::len).sum::<usize>() > 1;
+        let (y, clicked) = caption(p, ui, (x, y, w), "Installed", many.then_some(("Update all", true)));
+        if clicked {
             for (source, skills) in updates {
                 view.start(Job::InstallAll(skills, source), actions);
             }
         }
-        y += 40.0;
         let mut job = None;
+        let mut group = Group::open(p, "skills", (x, y, w));
         for skill in &view.installed {
-            let rect = Rect::new(x, y, w, ROW);
-            let standing = view.standing(&skill.name);
-            let room = match standing {
-                Some((Standing::Newer(_), _)) => 150.0,
-                Some((Standing::Gone, _)) => 60.0 + GONE_ROOM,
-                _ => 60.0,
-            };
-            row(p, rect, (icon::SPARKLES, None), &skill.name, &skill.description, room);
-            let busy = view.busy.contains(&skill.name);
-            if busy {
-                p.label("Working…", theme::SMALL, rect.right() - 92.0, rect.y + 20.0, t.text_faint);
-            } else {
-                match standing {
-                    Some((Standing::Newer(newer), source)) => {
-                        let at = Rect::new(rect.right() - 136.0, rect.y + 13.0, 84.0, 32.0);
-                        if button(p, ui, at, "Update", ButtonStyle::Secondary, true) {
-                            job = Some(Job::Install(Box::new(newer.clone()), source.clone()));
-                        }
-                    }
-                    // Its repository dropped it: said beside the bin, which is the user's to press.
-                    Some((Standing::Gone, _)) => {
-                        let gone = p.layout(GONE, theme::SMALL, None);
-                        p.text(&gone, rect.right() - 52.0 - gone.width(), rect.y + 20.0, t.text_faint);
-                    }
-                    _ => {}
-                }
-                if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::TRASH, true) {
-                    job = Some(Job::Remove(skill.name.clone()));
-                }
-            }
-            y += STEP;
+            job = installed(p, ui, &mut group, skill, view).or(job);
         }
         if view.installed.is_empty() {
-            y = Settings::empty(p, (x, y, w), "No skills yet. Install some from a repository.");
+            group.quiet(p, "A skill teaches every agent a kind of task. Install some from a repository.");
         }
-        y += 18.0;
+        let y = group.close(p, ui) + UNDER;
 
-        if Settings::heading(p, ui, (x, y, w), "Repositories", (!self.adding).then_some("Add repository")) {
+        let (y, _) = caption(p, ui, (x, y, w), "Repositories", None);
+        let mut group = Group::open(p, "repositories", (x, y, w));
+        let mut opened = None;
+        for source in &view.record.repositories {
+            let (name, value) = match view.catalogs.get(source) {
+                Some(Fetched::Ready(catalog)) => {
+                    let count = catalog.skills().count();
+                    let skills = if count == 1 { "1 skill".to_owned() } else { format!("{count} skills") };
+                    (catalog.name.clone(), skills)
+                }
+                Some(Fetched::Loading) => (source.name(), "Looking…".to_owned()),
+                Some(Fetched::Failed(_)) => (source.name(), "Could not be read".to_owned()),
+                None => (source.name(), String::new()),
+            };
+            if group.leads(p, ui, (&name, &source.to_string()), &value, None) {
+                opened = Some(source.clone());
+            }
+        }
+        if self.adding {
+            self.add_repository(p, ui, &mut group, view, &mut job);
+        } else if group.add(p, ui, "Add a repository", PAD) {
             self.adding = true;
             self.address.replace(0, "");
             self.address.focus(0);
         }
-        y += 40.0;
-        if self.adding {
-            y = self.adding_card(p, ui, (x, y, w), view, &mut job);
-        }
-        let mut opened = None;
-        for source in &view.record.repositories {
-            let rect = Rect::new(x, y, w, ROW);
-            let (name, detail) = match view.catalogs.get(source) {
-                Some(Fetched::Ready(catalog)) => {
-                    let count = catalog.skills().count();
-                    let skills = if count == 1 { "1 skill".to_owned() } else { format!("{count} skills") };
-                    (catalog.name.clone(), format!("{source} · {skills}"))
-                }
-                Some(Fetched::Loading) => (source.name(), format!("{source} · looking…")),
-                Some(Fetched::Failed(_)) => (source.name(), format!("{source} · could not be read")),
-                None => (source.name(), source.to_string()),
-            };
-            let trash = Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0);
-            let hovered = ui.hovered(rect) && !ui.hovered(trash);
-            let hover = ui.anim(id(("repository", rect.y.to_bits())), f32::from(u8::from(hovered)));
-            row(p, rect, (source_icon(source), None), &name, &detail, 90.0);
-            p.bordered(rect, fade(t.hover, hover * 0.6), theme::RADIUS, 1.0, fade(t.border_focus, hover));
-            icon::draw(p, icon::CHEVRON_RIGHT, (rect.right() - 62.0, rect.y + 29.0), 15.0, t.text_muted);
-            if icon_button(p, ui, trash, icon::TRASH, true) {
-                job = Some(Job::RemoveRepository(source.clone()));
-            } else if hovered {
-                ui.cursor = CursorIcon::Pointer;
-                if ui.clicked(rect) {
-                    opened = Some(source.clone());
-                }
-            }
-            y += STEP;
-        }
+        let y = group.close(p, ui);
         if let Some(job) = job {
             view.start(job, actions);
         }
         if let Some(source) = opened {
             self.open(source, view, actions);
         }
-        Settings::note(
-            p,
-            (x, y + 2.0, w),
-            "A repository can be a Claude Code plugin marketplace or any repository with SKILL.md files; on GitHub \
-             it needs no Git. Agents on a Claude account load the library as a plugin, so its skills are also \
-             called library:<name> there. A change reaches each agent's next session.",
-        )
+        note(p, (x, y + 12.0, w), "A change reaches each agent's next session.")
     }
 
-    /// The card a repository is added with. Returns where what follows starts.
-    fn adding_card(
+    /// The form a repository is added with, on the sheet `group`.
+    fn add_repository(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (x, y, w): (f32, f32, f32),
+        group: &mut Group,
         view: &SkillsView,
         job: &mut Option<Job>,
-    ) -> f32 {
-        let t = p.theme;
-        let card = Rect::new(x, y, w, 138.0);
-        p.bordered(card, t.surface, theme::RADIUS, 1.0, t.border_focus);
-        let (cx, cw) = (card.x + 16.0, card.w - 32.0);
-        let field = Rect::new(cx, card.y + 16.0, cw, 42.0);
+    ) {
+        let ink = p.theme.text_muted;
+        let form = group.space(p, 150.0, PAD);
+        let field = Rect::new(form.x + PAD, form.y + PAD, form.w - 2.0 * PAD, 42.0);
         let layout = self.address.layout(p, 0, field.w);
         self.address.draw(0, p, ui, field, layout, "owner/repository, a Git address, or a folder", true);
         let typed = self.address.text(0).trim().to_owned();
         let parsed = Source::parse(&typed);
         let known = parsed.as_ref().is_ok_and(|source| view.record.repositories.contains(source));
-        let problem = match &parsed {
-            _ if typed.is_empty() => String::new(),
+        let says = match &parsed {
+            Err(e) if !typed.is_empty() => e.clone(),
             Ok(_) if known => "That repository is on the list.".to_owned(),
-            Ok(_) => String::new(),
-            Err(e) => e.clone(),
+            _ => "A Claude Code plugin marketplace, or any repository with SKILL.md files.".to_owned(),
         };
-        p.label(&problem, theme::TINY, cx + 2.0, card.y + 66.0, t.text_faint);
-        let at = card.y + card.h - 50.0;
-        if button(p, ui, Rect::new(card.right() - 216.0, at, 84.0, 34.0), "Cancel", ButtonStyle::Ghost, true) {
-            self.adding = false;
-        } else if let Some(source) = parsed.ok().filter(|_| !known) {
-            let add = Rect::new(card.right() - 124.0, at, 108.0, 34.0);
-            if button(p, ui, add, "Add", ButtonStyle::Primary, true) || std::mem::take(&mut self.submit) {
+        p.label(&says, theme::ROW_NOTE, field.x + 2.0, field.bottom() + 10.0, ink);
+        let source = parsed.ok().filter(|_| !known);
+        let entered = std::mem::take(&mut self.submit);
+        match (Settings::form_ends(p, ui, form, "Add", source.is_some()), source) {
+            (Some(Ends::Left), _) => self.adding = false,
+            (ends, Some(source)) if entered || ends.is_some() => {
                 *job = Some(Job::AddRepository(source));
                 self.adding = false;
             }
-        } else {
-            self.submit = false;
-            button(p, ui, Rect::new(card.right() - 124.0, at, 108.0, 34.0), "Add", ButtonStyle::Primary, false);
+            _ => {}
         }
-        y + card.h + 8.0
     }
 
-    /// A repository's page: what it offers, to install.
-    #[expect(clippy::too_many_arguments, reason = "the page's place, what is on screen, and what it shows")]
+    /// A repository's page: where it is read from with what can be done with it, then what it offers.
     fn repository(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (x, y, w): (f32, f32, f32),
-        visible: (f32, f32),
         source: &Source,
         shell: &mut Shell,
         actions: &mut Vec<Action>,
     ) -> f32 {
+        const TALL: f32 = 30.0;
         let t = p.theme;
         let view = &mut shell.skills;
-        if icon_button(p, ui, Rect::new(x - 6.0, y + 2.0, 30.0, 30.0), icon::CHEVRON_LEFT, true) {
-            self.open.pop();
-            self.filter.replace(0, "");
-            return y;
-        }
-        let name = match view.catalogs.get(source) {
-            Some(Fetched::Ready(catalog)) => catalog.name.clone(),
-            _ => source.name(),
-        };
         let loading = matches!(view.catalogs.get(source), Some(Fetched::Loading));
-        let place = source.to_string();
-        let top = y;
-        let y = title(p, (x + 32.0, y, w - 80.0), &name, &place);
-        // Reading it again sits by where it is read from.
-        let width = p.layout(&place, theme::SMALL, None).width().min(w - 120.0);
-        if icon_button(p, ui, Rect::new(x + 38.0 + width, top + 31.0, 26.0, 26.0), icon::REFRESH, !loading) {
-            view.start(Job::Fetch(source.clone()), actions);
-        }
         let (mut job, mut opened) = (None, None);
+        let mut right = x + w;
         // All it has to install or update, in one go (what the filter shows, once one is typed): from two.
         if let Some(Fetched::Ready(catalog)) = view.catalogs.get(source) {
             let wanted = self.filter.text(0).trim().to_lowercase();
             let waiting = view.waiting(source, catalog, &wanted);
             if waiting.len() > 1 {
                 let offers: Vec<Offer> = waiting.iter().map(|(_, offer)| *offer).collect();
-                let at = Rect::new(x + w - ALL_W, top + 28.0, ALL_W, 32.0);
-                if button(p, ui, at, all_label(&offers, !wanted.is_empty()), ButtonStyle::Secondary, true) {
+                let label = all_label(&offers, !wanted.is_empty());
+                let width = button_width(p, label);
+                right -= width;
+                if button(p, ui, Rect::new(right, y, width, TALL), label, ButtonStyle::Soft, true) {
                     let skills = waiting.into_iter().map(|(skill, _)| skill).collect();
                     job = Some(Job::InstallAll(skills, source.clone()));
                 }
+                right -= 8.0;
             }
         }
+        // One the user added can be taken off the list; what was installed from it stays.
+        let mut dropped = false;
+        if view.record.repositories.contains(source) {
+            let at = Rect::new(right - TALL, y, TALL, TALL);
+            dropped = icon_button(p, ui, at, icon::TRASH, true);
+            ui.tip(id("repository-drop"), at, || Tip::text("Take it off the list. Its skills stay installed"));
+            right -= TALL + 2.0;
+        }
+        let at = Rect::new(right - TALL, y, TALL, TALL);
+        if icon_button(p, ui, at, icon::REFRESH, !loading) {
+            job = Some(Job::Fetch(source.clone()));
+        }
+        ui.tip(id("repository-again"), at, || Tip::text("Look again"));
+        let mut place = p.layout(&source.to_string(), theme::ROW_NOTE, None);
+        place.truncate(p.fonts, at.x - x - 12.0);
+        p.text(&place, x + 2.0, y + (TALL - place.height()) * 0.5, t.text_muted);
+
+        let y = y + TALL + 16.0;
         let end = match view.catalogs.get(source) {
             Some(Fetched::Ready(catalog)) => {
-                self.offers(p, ui, (x, y, w), visible, (source, catalog), view, (&mut job, &mut opened))
+                self.offers(p, ui, (x, y, w), (source, catalog), view, (&mut job, &mut opened))
             }
             Some(Fetched::Failed(problem)) => {
-                let text = p.layout(problem, theme::SMALL, Some(w));
-                p.text(&text, x, y, t.text_muted);
-                let at = y + text.height() + 14.0;
-                if button(p, ui, Rect::new(x, at, 108.0, 34.0), "Try again", ButtonStyle::Secondary, true) {
+                let end = note(p, (x, y, w), problem) + 14.0;
+                let at = Rect::new(x + 2.0, end, button_width(p, "Try again"), TALL);
+                if button(p, ui, at, "Try again", ButtonStyle::Soft, true) {
                     job = Some(Job::Fetch(source.clone()));
                 }
-                at + 34.0
+                end + TALL
             }
-            _ => {
-                p.label("Looking in the repository…", theme::SMALL, x, y, t.text_faint);
-                y + 30.0
-            }
+            _ => note(p, (x, y, w), "Looking in the repository…"),
         };
+        if dropped {
+            job = Some(Job::RemoveRepository(source.clone()));
+            self.back();
+        }
         if let Some(job) = job {
             view.start(job, actions);
         }
@@ -511,91 +467,110 @@ impl SkillsPage {
         end
     }
 
-    /// What a repository offers: its skills by plugin, then the plugins it
-    /// lists from elsewhere. Sets the job a click asked for, or the
-    /// repository to open. Returns where it ends.
-    #[expect(clippy::too_many_arguments, reason = "the page's place, what is on screen, and what it shows")]
+    /// What a repository offers: its skills by plugin, then the plugins it lists from elsewhere. Sets the job
+    /// a click asked for, or the repository to open. Returns where it ends.
     fn offers(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (x, mut y, w): (f32, f32, f32),
-        visible: (f32, f32),
         (source, catalog): (&Source, &Catalog),
         view: &SkillsView,
         (job, opened): (&mut Option<Job>, &mut Option<Source>),
     ) -> f32 {
         let t = p.theme;
-
         // A filter, once there is much to look through.
         let count = catalog.skills().count() + catalog.elsewhere.len();
         if count > FILTER_FROM {
             let field = Rect::new(x, y, w, 40.0);
-            icon::draw(p, icon::SEARCH, (field.x + 18.0, field.y + 20.0), 15.0, t.text_faint);
             let inner = Rect::new(field.x + 26.0, field.y, field.w - 26.0, field.h);
             if ui.pressed {
                 self.filtering = ui.hovered(field);
             }
             let layout = self.filter.layout(p, 0, inner.w);
-            p.bordered(field, t.bg, theme::RADIUS_SM, 1.0, if self.filtering { t.border_focus } else { t.border });
+            let edge = if self.filtering { t.border_focus } else { t.border };
+            p.bordered(field, t.surface, theme::RADIUS_SM, 1.0, edge);
+            icon::draw(p, icon::SEARCH, (field.x + 18.0, field.y + 20.0), 15.0, t.text_faint);
             self.filter.draw(0, p, ui, inner, layout, "Filter by name or description", true);
-            y += 56.0;
+            y += 40.0 + 24.0;
         }
         let wanted = self.filter.text(0).trim().to_lowercase();
         let fits = |name: &str, description: &str| fits(&wanted, name, description);
-        let shown = |y: f32| y + ROW >= visible.0 && y <= visible.1;
         let mut shown_any = false;
-        for group in &catalog.groups {
+        for (index, plugin) in catalog.groups.iter().enumerate() {
             let skills: Vec<&Skill> =
-                group.skills.iter().filter(|skill| fits(&skill.name, &skill.description)).collect();
+                plugin.skills.iter().filter(|skill| fits(&skill.name, &skill.description)).collect();
             if skills.is_empty() {
                 continue;
             }
             shown_any = true;
-            if !group.name.is_empty() {
-                y = group_heading(p, (x, y, w), &group.name, &group.description);
+            if !plugin.name.is_empty() {
+                y = heading(p, ui, (x, y, w), &plugin.name, &plugin.description);
             }
+            let mut group = Group::open(p, &format!("offers {index}"), (x, y, w));
             for skill in skills {
-                if shown(y) {
-                    let rect = Rect::new(x, y, w, ROW);
-                    row(p, rect, (icon::SPARKLES, None), &skill.name, &skill.description, 130.0);
-                    if let Some(wanted) = offered(p, ui, rect, skill, source, view) {
-                        *job = Some(wanted);
-                    }
-                }
-                y += STEP;
+                *job = offered(p, ui, &mut group, skill, source, view).or(job.take());
             }
-            y += 10.0;
+            y = group.close(p, ui) + UNDER;
         }
         let elsewhere: Vec<_> =
             catalog.elsewhere.iter().filter(|plugin| fits(&plugin.name, &plugin.description)).collect();
         if !elsewhere.is_empty() {
             shown_any = true;
-            y = group_heading(
-                p,
-                (x, y, w),
-                "In other repositories",
-                "Plugins this marketplace lists from elsewhere. Open one to see its skills.",
-            );
+            y = heading(p, ui, (x, y, w), "In other repositories", "Plugins this marketplace lists from elsewhere.");
+            let mut group = Group::open(p, "elsewhere", (x, y, w));
             for plugin in elsewhere {
-                if shown(y) {
-                    let rect = Rect::new(x, y, w, ROW);
-                    row(p, rect, (source_icon(&plugin.source), None), &plugin.name, &plugin.description, 100.0);
-                    let at = Rect::new(rect.right() - 92.0, rect.y + 13.0, 80.0, 32.0);
-                    if button(p, ui, at, "Open", ButtonStyle::Secondary, true) {
-                        *opened = Some(plugin.source.clone());
-                    }
+                if group.leads(p, ui, (&plugin.name, &plugin.description), "", None) {
+                    *opened = Some(plugin.source.clone());
                 }
-                y += STEP;
+            }
+            y = group.close(p, ui) + UNDER;
+        }
+        if shown_any {
+            return y - UNDER;
+        }
+        note(p, (x, y, w), if wanted.is_empty() { "No skills here." } else { "Nothing fits the filter." })
+    }
+}
+
+/// A plugin's name over what it is for. Returns where the sheet with its skills begins.
+fn heading(p: &mut Painter, ui: &mut Ui, (x, y, w): (f32, f32, f32), name: &str, description: &str) -> f32 {
+    let (y, _) = caption(p, ui, (x, y, w), name, None);
+    if description.is_empty() { y } else { note(p, (x, y - 6.0, w), description) + 12.0 }
+}
+
+/// An installed skill, as a row of `group`: what it is for, its update when its repository has one, and what
+/// removes it. Returns the job a click asked for.
+fn installed(p: &mut Painter, ui: &mut Ui, group: &mut Group, skill: &Skill, view: &SkillsView) -> Option<Job> {
+    let standing = view.standing(&skill.name);
+    let room = match standing {
+        Some((Standing::Newer(_), _)) => 130.0,
+        Some((Standing::Gone, _)) => 210.0,
+        _ => 40.0,
+    };
+    let row = group.row(p, (&skill.name, &skill.description), room);
+    if !seen(p, row) {
+        return None;
+    }
+    if view.busy.contains(&skill.name) {
+        says(p, row, 0.0, "Working…");
+        return None;
+    }
+    let mut job = icon_at(p, ui, row, 0, icon::TRASH).1.then(|| Job::Remove(skill.name.clone()));
+    match standing {
+        Some((Standing::Newer(newer), source)) => {
+            let at = at_right(row, button_width(p, "Update"), 30.0);
+            if button(p, ui, at, "Update", ButtonStyle::Soft, true) {
+                job = Some(Job::Install(Box::new(newer.clone()), source.clone()));
             }
         }
-        if !shown_any {
-            let text = if wanted.is_empty() { "No skills here." } else { "Nothing fits the filter." };
-            p.label(text, theme::SMALL, x, y, t.text_faint);
-            y += 30.0;
+        // Its repository dropped it: said beside the bin, which is the user's to press.
+        Some((Standing::Gone, _)) => {
+            says(p, row, 32.0, GONE);
         }
-        y
+        _ => {}
     }
+    job
 }
 
 /// How a skill a repository offers stands with the library.
@@ -650,69 +625,46 @@ fn all_label(waiting: &[Offer], filtered: bool) -> &'static str {
     }
 }
 
-/// The control at the right of a skill a repository offers: Install, or
-/// what stands in its way. Returns the job a click asked for.
-fn offered(p: &mut Painter, ui: &mut Ui, rect: Rect, skill: &Skill, source: &Source, view: &SkillsView) -> Option<Job> {
+/// A skill a repository offers, as a row of `group` with what can be done with it at its right: Install, or what
+/// stands in its way. Returns the job a click asked for.
+fn offered(
+    p: &mut Painter,
+    ui: &mut Ui,
+    group: &mut Group,
+    skill: &Skill,
+    source: &Source,
+    view: &SkillsView,
+) -> Option<Job> {
     let t = p.theme;
-    let at = Rect::new(rect.right() - 108.0, rect.y + 13.0, 96.0, 32.0);
-    let quiet = |p: &mut Painter, glyph: Option<char>, text: &str| {
-        let width = p.layout(text, theme::SMALL, None).width();
-        let right = rect.right() - 16.0;
-        p.label(text, theme::SMALL, right - width, rect.y + 20.0, t.text_faint);
-        if let Some(glyph) = glyph {
-            icon::draw(p, glyph, (right - width - 12.0, rect.y + 29.0), 14.0, t.text_faint);
-        }
-    };
-    let label = match Offer::of(skill, source, view) {
-        Offer::Busy => {
-            quiet(p, None, "Working…");
-            return None;
-        }
-        Offer::Installed => {
-            quiet(p, Some(icon::CHECK), "Installed");
-            return None;
-        }
-        Offer::Taken => {
-            quiet(p, None, "Name taken");
-            return None;
-        }
-        Offer::Update => "Update",
-        Offer::Install => "Install",
-    };
-    button(p, ui, at, label, ButtonStyle::Secondary, true)
-        .then(|| Job::Install(Box::new(skill.clone()), source.clone()))
-}
-
-/// The icon of where a repository is.
-fn source_icon(source: &Source) -> char {
-    match source {
-        Source::Folder { .. } => icon::FOLDER,
-        Source::GitHub { .. } | Source::Git { .. } => icon::BRANCH,
+    let row = group.row(p, (&skill.name, &skill.description), 120.0);
+    if !seen(p, row) {
+        return None;
     }
-}
-
-/// A page's title and what it is for. Returns where what follows starts.
-fn title(p: &mut Painter, (x, y, w): (f32, f32, f32), title: &str, about: &str) -> f32 {
-    let t = p.theme;
-    let mut heading = p.layout(title, theme::TITLE, None);
-    heading.truncate(p.fonts, w);
-    p.text(&heading, x, y, t.text);
-    let about = p.layout(about, theme::SMALL, Some(w - 40.0));
-    p.text(&about, x, y + 36.0, t.text_muted);
-    y + 36.0 + about.height() + 26.0
-}
-
-/// A plugin's name over what it is for. Returns where its skills start.
-fn group_heading(p: &mut Painter, (x, y, w): (f32, f32, f32), name: &str, description: &str) -> f32 {
-    let t = p.theme;
-    p.label(name, theme::LABEL, x, y + 4.0, t.text);
-    let mut y = y + 26.0;
-    if !description.is_empty() {
-        let text = p.layout(description, theme::TINY, Some(w));
-        p.text(&text, x, y, t.text_muted);
-        y += text.height() + 4.0;
+    let (glyph, text) = match Offer::of(skill, source, view) {
+        offer @ (Offer::Update | Offer::Install) => {
+            let label = if offer == Offer::Update { "Update" } else { "Install" };
+            let at = at_right(row, button_width(p, label), 0.0);
+            return button(p, ui, at, label, ButtonStyle::Soft, true)
+                .then(|| Job::Install(Box::new(skill.clone()), source.clone()));
+        }
+        Offer::Busy => (None, "Working…"),
+        Offer::Installed => (Some(icon::CHECK), "Installed"),
+        Offer::Taken => (None, "Name taken"),
+    };
+    let left = says(p, row, 0.0, text);
+    if let Some(glyph) = glyph {
+        icon::draw(p, glyph, (left - 13.0, row.y + row.h * 0.5), 14.0, t.text_muted);
     }
-    y + 8.0
+    None
+}
+
+/// Quiet words at the end of `row`, `before` from what else ends it. Returns where they begin.
+fn says(p: &mut Painter, row: Rect, before: f32, text: &str) -> f32 {
+    let ink = p.theme.text_muted;
+    let words = p.layout(text, theme::ROW_NOTE, None);
+    let left = row.right() - PAD - before - words.width();
+    p.text(&words, left, row.y + (row.h - words.height()) * 0.5, ink);
+    left
 }
 
 #[cfg(test)]

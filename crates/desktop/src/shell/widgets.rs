@@ -6,7 +6,6 @@ use winit::window::CursorIcon;
 
 use crate::editor::Editor;
 use crate::heard;
-use crate::logo::Logo;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
 use crate::theme;
@@ -314,7 +313,7 @@ pub(super) fn line_field(
     }
     editor.draw_text(p, &layout, (x, mid - layout.height() * 0.5));
     if focused && ui.caret_visible() {
-        p.rect(Rect::new(x + caret, mid - 8.0, 1.5, 16.0), t.accent, 0.0);
+        p.rect(Rect::new(x + caret, mid - 8.0, 1.5, 16.0), t.mark, 0.0);
     }
     p.set_clip(clip);
     if let Some(heard) = &editor.heard {
@@ -323,11 +322,26 @@ pub(super) fn line_field(
     }
 }
 
-/// A small caption over a control, with an icon before it.
-pub(super) fn field_label(p: &mut Painter, glyph: char, text: &str, x: f32, y: f32) {
+/// The heading of a section, or of a control.
+pub(super) fn field_label(p: &mut Painter, text: &str, x: f32, y: f32) {
+    let ink = p.theme.text;
+    p.label(text, theme::LABEL, x, y - 1.0, ink);
+}
+
+/// The ground of a card over the message box on which something is asked: lifted off the page, lit from
+/// above, with no colour to it.
+pub(super) fn asking(p: &mut Painter, card: Rect) {
     let t = p.theme;
-    icon::draw(p, glyph, (x + 7.0, y + 8.0), 13.0, t.text_faint);
-    p.label(text, theme::CAPTION, x + 20.0, y, t.text_muted);
+    let under = Rect::new(card.x + 8.0, card.y + 8.0, card.w - 16.0, card.h);
+    p.shadow(under, fade(t.shadow, 0.7), theme::RADIUS_LG, 22.0);
+    p.raised(card, t.surface, theme::RADIUS_LG, (mix(t.border_strong, t.border_focus, 0.6), t.border_strong));
+}
+
+/// Has what was drawn since `since` ([`Painter::here`]) come up into its place, the first time `key` is drawn.
+pub(super) fn come_up(p: &mut Painter, ui: &mut Ui, since: usize, key: u64) {
+    let there = ui.arrive(key);
+    p.slide_since(since, 14.0 * (1.0 - there));
+    p.fade_since(since, there);
 }
 
 /// A bar in the place of `words` at `(x, y)`, which would be drawn in `color`: in streamer mode, a name that
@@ -376,79 +390,11 @@ pub(super) fn dropdown_frame(p: &mut Painter, ui: &mut Ui, rect: Rect, label: &s
 pub(super) fn toggle(p: &mut Painter, ui: &mut Ui, (x, y): (f32, f32), on: bool, key: &str) -> bool {
     let t = p.theme;
     let rect = Rect::new(x, y, 38.0, 22.0);
-    let slide = ui.anim(id(("toggle", key)), f32::from(u8::from(on)));
+    let slide = ui.spring(id(("toggle", key)), f32::from(u8::from(on)));
     p.rect(rect, mix(t.border_strong, t.accent, slide), 11.0);
     let knob = Rect::new(x + 3.0 + 16.0 * slide, y + 3.0, 16.0, 16.0);
     p.rect(knob, mix(t.text_muted, t.on_accent, slide), 8.0);
     if ui.hovered(rect) {
-        ui.cursor = CursorIcon::Pointer;
-    }
-    ui.clicked(rect)
-}
-
-/// A square of colour with an icon in it: what a row is about, at a glance.
-pub(super) fn badge(p: &mut Painter, rect: Rect, glyph: char, tint: Option<Color>) {
-    let t = p.theme;
-    let fill = tint.map_or(t.surface, |tint| fade(tint, 0.16));
-    p.bordered(rect, fill, rect.w * 0.28, 1.0, tint.map_or(t.border, |tint| fade(tint, 0.35)));
-    icon::draw(p, glyph, (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5), rect.w * 0.46, tint.unwrap_or(t.text));
-}
-
-/// A [`badge`] wearing a platform's mark instead of an icon, over whatever stood in `rect`.
-pub(super) fn logo_badge(p: &mut Painter, rect: Rect, logo: Logo, tint: Option<Color>) {
-    let t = p.theme;
-    let fill = tint.map_or(t.surface, |tint| mix(t.surface, tint, 0.16));
-    p.bordered(rect, fill, rect.w * 0.28, 1.0, tint.map_or(t.border, |tint| mix(t.border, tint, 0.35)));
-    let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    p.logo(logo, center, (rect.w * 0.56).round(), tint.unwrap_or(t.text));
-}
-
-/// A row of a settings list: a card `rect` with a badge, a title and a
-/// line under it. What goes at its right is the caller's.
-pub(super) fn row(
-    p: &mut Painter,
-    rect: Rect,
-    (glyph, tint): (char, Option<Color>),
-    title: &str,
-    detail: &str,
-    room: f32,
-) {
-    let t = p.theme;
-    p.bordered(rect, t.surface, theme::RADIUS, 1.0, t.border);
-    badge(p, Rect::new(rect.x + 12.0, rect.y + (rect.h - 34.0) * 0.5, 34.0, 34.0), glyph, tint);
-    let width = rect.w - 60.0 - room;
-    let mut title = p.layout(title, theme::LABEL, None);
-    title.truncate(p.fonts, width);
-    let mut detail = p.layout(detail, theme::TINY, None);
-    detail.truncate(p.fonts, width);
-    if detail.width() > 0.0 {
-        p.text(&title, rect.x + 58.0, rect.y + rect.h * 0.5 - 17.0, t.text);
-        p.text(&detail, rect.x + 58.0, rect.y + rect.h * 0.5 + 3.0, t.text_faint);
-    } else {
-        p.text(&title, rect.x + 58.0, rect.y + (rect.h - title.height()) * 0.5, t.text);
-    }
-}
-
-/// A tile to pick a provider with: a badge (an icon, in a colour when it
-/// has one) over its name. Returns whether it was clicked.
-pub(super) fn tile(
-    p: &mut Painter,
-    ui: &mut Ui,
-    rect: Rect,
-    (glyph, tint): (char, Option<Color>),
-    title: &str,
-    detail: &str,
-) -> bool {
-    let t = p.theme;
-    let hovered = ui.hovered(rect);
-    let hover = ui.anim(id(("tile", title, rect.x.to_bits())), f32::from(u8::from(hovered)));
-    p.bordered(rect, mix(t.surface, t.hover, hover), theme::RADIUS, 1.0, mix(t.border, t.border_focus, hover));
-    badge(p, Rect::new(rect.x + 14.0, rect.y + 14.0, 30.0, 30.0), glyph, tint);
-    p.label(title, theme::LABEL, rect.x + 14.0, rect.y + 54.0, t.text);
-    let mut detail = p.layout(detail, theme::TINY, None);
-    detail.truncate(p.fonts, rect.w - 28.0);
-    p.text(&detail, rect.x + 14.0, rect.y + 73.0, t.text_faint);
-    if hovered {
         ui.cursor = CursorIcon::Pointer;
     }
     ui.clicked(rect)

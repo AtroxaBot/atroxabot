@@ -1,6 +1,6 @@
-//! The settings' Voice page: the model that hears the user, the keys that dictate in other programs, what is
-//! done to the words, and where the models are kept; and, in the page's place, the models to choose from.
-//! What happens when the user speaks is `speech.rs`.
+//! The settings' Dictation page: the model that listens to the user, the keys that dictate in any program, what is
+//! done to the words, and what was said before; and, in the page's place, the models to choose from with how the
+//! one in use is run. What happens when the user speaks is `speech.rs`.
 //!
 //! Nothing here is loaded, downloaded or listened to before the user asks: a page of buttons.
 
@@ -13,10 +13,12 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::CursorIcon;
 
+use super::group::{Group, PAD, UNDER, Words, at_right, button_width, caption, icon_at, light, note, seen};
 use super::menu::Menu;
-use super::settings::{Adding, Settings};
+use super::settings::{Adding, Ends, NAME, Settings, URL};
 use super::speech::Engine;
-use super::widgets::{dropdown, row, toggle, veiled};
+use super::thread::card_ground;
+use super::widgets::veiled;
 use super::{Shell, ago};
 use crate::app::Action;
 use crate::elsewhere::{Chord, QUIETS};
@@ -35,6 +37,8 @@ pub(super) const KEPT: [(u32, &str); 5] =
 pub(super) const REMEMBERED: [(u32, &str); 4] = [(0, "Not at all"), (1, "A day"), (7, "A week"), (30, "A month")];
 /// How many earlier dictations the page lists.
 const LISTED: usize = 5;
+/// How tall the card of a model is.
+const CARD: f32 = 318.0;
 
 /// Which of the user's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +53,7 @@ enum Keys {
 #[derive(Default)]
 pub(super) struct SpeechPage {
     /// The models to choose from show, in the page's place.
-    choosing: bool,
+    pub(super) choosing: bool,
     /// All of them, not only those that suit best.
     all: bool,
     /// The keys being chosen, and those that are down so far.
@@ -157,7 +161,7 @@ fn standing(model: &SpeechModel, language: &str) -> String {
 }
 
 impl Settings {
-    /// Shows the models to choose from, in the Voice page's place.
+    /// Shows the models to choose from, in the Dictation page's place.
     pub(super) fn choose_model(&mut self) {
         self.speech.choosing = true;
     }
@@ -222,8 +226,8 @@ impl Settings {
         true
     }
 
-    /// The Voice page. Returns where it ends.
-    pub(super) fn voice(
+    /// The Dictation page, or the models to choose from in its place. Returns where it ends.
+    pub(super) fn dictation(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
@@ -244,94 +248,124 @@ impl Settings {
         {
             actions.push(Action::SaveConfig);
         }
-        // A click elsewhere ends choosing keys, and takes back a delete that was only armed.
+        // A click elsewhere takes back a delete that was only armed.
         if ui.pressed {
             self.speech.armed = None;
         }
         if self.speech.choosing {
             return self.models(p, ui, (x, y, w), shell, actions);
         }
-        let t = p.theme;
-        let about = "Speak instead of typing, here and in any other program. What you say is heard on this computer.";
-        let mut y = Self::title(p, (x, y, w), "Voice", about);
-        // A row with a switch at its right. Returns whether the switch was flipped.
-        let switch = |p: &mut Painter, ui: &mut Ui, y: f32, (glyph, title, detail): (char, &str, &str), on: bool| {
-            let rect = Rect::new(x, y, w, 58.0);
-            row(p, rect, (glyph, None), title, detail, 70.0);
-            toggle(p, ui, (rect.right() - 52.0, rect.y + 18.0), on, title)
-        };
         let before = shell.config.speech.clone();
+        let Some(model) = SpeechModel::by_id(&before.model).filter(|model| shell.speech.installed.contains(&model.id))
+        else {
+            // Nothing else is there to set until something listens.
+            let mut group = Group::open(p, "listener", (x, y, w));
+            let words = ("Speak instead of typing", "Here and in any other program, with a model on this computer.");
+            if group.button(p, ui, words, ("Choose a model", ButtonStyle::Primary)) {
+                self.speech.choosing = true;
+                self.scroll.reset();
+            }
+            return group.close(p, ui);
+        };
         let mut settings = before.clone();
 
-        p.label("Speech to text", theme::LABEL, x, y, t.text);
-        y += 30.0;
-        let in_use = SpeechModel::by_id(&settings.model).filter(|model| shell.speech.installed.contains(&model.id));
-        let rect = Rect::new(x, y, w, 58.0);
-        let (name, standing) = match (in_use, &shell.speech.engine) {
-            (None, _) => ("No model yet".to_owned(), "Choose one to download. Nothing is loaded before you do.".into()),
-            (Some(model), Engine::Loading) => (model.name.to_owned(), "Getting ready".to_owned()),
-            (Some(model), Engine::Ready { device, .. }) => (model.name.to_owned(), format!("Ready, on {device}")),
-            (Some(model), Engine::Failed(why)) => (model.name.to_owned(), why.clone()),
-            (Some(model), Engine::Asleep) => {
-                (model.name.to_owned(), format!("By {}. Loads when you speak.", model.maker))
-            }
+        let mut group = Group::open(p, "listener", (x, y, w));
+        let standing = match &shell.speech.engine {
+            Engine::Loading => "Getting ready".to_owned(),
+            Engine::Ready { device, .. } => format!("Ready, on {device}"),
+            Engine::Failed(why) => why.clone(),
+            Engine::Asleep => "Loads when you speak".to_owned(),
         };
-        row(p, rect, (icon::MIC, None), &name, &standing, 130.0);
-        let (label, style) =
-            if in_use.is_some() { ("Change", ButtonStyle::Secondary) } else { ("Choose", ButtonStyle::Primary) };
-        if button(p, ui, Rect::new(rect.right() - 122.0, rect.y + 13.0, 110.0, 32.0), label, style, true) {
+        if group.leads(p, ui, ("Speech model", &standing), model.name, None) {
             self.speech.choosing = true;
             self.scroll.reset();
         }
-        y += 66.0;
-        if in_use.is_none() {
-            // Nothing else is there to set until something hears.
-            y += 26.0;
-            let end = self.calls(p, ui, (x, y, w), shell, actions);
-            return end;
-        }
-
-        let rect = Rect::new(x, y, w, 58.0);
-        row(p, rect, (icon::LANGUAGES, None), "You speak", "A model made for it understands it best.", 256.0);
-        let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
-        if dropdown(p, ui, anchor, None, language_name(&settings.language), shell.menu_open(Menu::SpeechLanguage)) {
-            shell.toggle_menu(Menu::SpeechLanguage, anchor);
-        }
-        y += 66.0;
-        let rect = Rect::new(x, y, w, 58.0);
-        row(p, rect, (icon::AUDIO, None), "Microphone", "Opened only while you speak.", 256.0);
-        let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
+        group.choice(p, ui, shell, ("You speak", ""), (language_name(&settings.language), Menu::SpeechLanguage));
         let microphone = shell.config.voice.input_device.clone();
         let label = if microphone.is_empty() { "The system's" } else { microphone.as_str() };
-        if dropdown(p, ui, anchor, None, label, shell.menu_open(Menu::Microphone)) {
-            shell.toggle_menu(Menu::Microphone, anchor);
-        }
-        y += 66.0 + 26.0;
+        group.choice(p, ui, shell, ("Microphone", ""), (label, Menu::Microphone));
+        let y = group.close(p, ui) + UNDER;
 
-        p.label("In any program", theme::LABEL, x, y, t.text);
-        y += 30.0;
-        let about = "Hold them while you speak. Your words are typed where your cursor is.";
-        y = self.keys_row(p, ui, (x, y, w), (Keys::Dictate, "Keys to dictate", about), &settings.shortcut);
-        if let Some(trouble) = shell.speech.trouble.clone() {
-            y = Self::note(p, (x + 4.0, y - 2.0, w - 8.0), &trouble) + 10.0;
+        let y = self.keys(p, ui, (x, y, w), shell, &mut settings) + UNDER;
+        let y = Self::while_speaking(p, ui, (x, y, w), shell, &mut settings) + UNDER;
+        let y = Self::written(p, ui, (x, y, w), shell, &mut settings, actions) + UNDER;
+        let y = self.own_words(p, ui, (x, y, w), &mut settings) + UNDER;
+        if settings != before {
+            shell.config.speech = settings;
+            actions.push(Action::SaveConfig);
         }
-        let tapped = "A short press listens until you press again. Off, they only listen while held.";
-        if switch(p, ui, y, (icon::LOCK, "Tap to keep listening", tapped), settings.hands_free) {
+        Self::said_before(p, ui, (x, y, w), shell, actions)
+    }
+
+    /// The keys that work in any program. Returns where they end.
+    fn keys(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        shell: &Shell,
+        settings: &mut speech::Speech,
+    ) -> f32 {
+        let (y, _) = caption(p, ui, (x, y, w), "Keys, in any program", None);
+        let mut group = Group::open(p, "keys", (x, y, w));
+        let hold = ("Dictate", "Hold them while you speak. Your words appear where you type.");
+        self.keys_row(p, ui, &mut group, Keys::Dictate, hold, &settings.shortcut);
+        let tapped = ("Tap to keep listening", "A short press listens until you press again.");
+        if group.switch(p, ui, tapped, settings.hands_free) {
             settings.hands_free = !settings.hands_free;
         }
-        y += 66.0;
-        let again = "Types what you dictated last once more.";
-        y = self.keys_row(p, ui, (x, y, w), (Keys::Again, "Keys to paste it again", again), &settings.again);
+        self.keys_row(p, ui, &mut group, Keys::Again, ("Paste the last one again", ""), &settings.again);
         match self.speech.cleared.take() {
             Some(Keys::Dictate) => settings.shortcut.clear(),
             Some(Keys::Again) => settings.again.clear(),
             None => {}
         }
-        let typed = "Off, what you said is only copied, for you to paste.";
-        if switch(p, ui, y, (icon::TYPE, "Type it where I am", typed), settings.paste) {
+        let mut y = group.close(p, ui);
+        if let Some(trouble) = &shell.speech.trouble {
+            y = note(p, (x, y + 12.0, w), trouble);
+        }
+        y
+    }
+
+    /// What is heard and seen while the user speaks. Returns where it ends.
+    fn while_speaking(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        shell: &mut Shell,
+        settings: &mut speech::Speech,
+    ) -> f32 {
+        let (y, _) = caption(p, ui, (x, y, w), "While you speak", None);
+        let mut group = Group::open(p, "speaking", (x, y, w));
+        if group.switch(p, ui, ("Play sounds", "A soft click when it starts and stops listening."), settings.sounds) {
+            settings.sounds = !settings.sounds;
+        }
+        if QUIETS {
+            let others = ("Music and videos", "They come back after.");
+            group.choice(p, ui, shell, others, (settings.quiet.label(), Menu::SpeechQuiet));
+        }
+        let shown = ("Bar at the bottom of the screen", "It shows what you say. Off, it is at the top.");
+        if group.switch(p, ui, shown, settings.below) {
+            settings.below = !settings.below;
+        }
+        group.close(p, ui)
+    }
+
+    /// What becomes of the words. Returns where it ends.
+    fn written(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        shell: &mut Shell,
+        settings: &mut speech::Speech,
+        actions: &mut Vec<Action>,
+    ) -> f32 {
+        let (y, _) = caption(p, ui, (x, y, w), "The text", None);
+        let mut group = Group::open(p, "written", (x, y, w));
+        let typed = ("Type it where I am", "Off, it is only copied, for you to paste.");
+        if group.switch(p, ui, typed, settings.paste) {
             settings.paste = !settings.paste;
         }
-        y += 66.0;
         if settings.paste {
             // A space before the words needs no asking for where the program says what stands there.
             let spaced = if crate::elsewhere::ASKS {
@@ -339,39 +373,14 @@ impl Settings {
             } else {
                 "So that what you say next follows on."
             };
-            if switch(p, ui, y, (icon::SPACE, "Add a space after it", spaced), settings.space) {
+            if group.switch(p, ui, ("Add a space after it", spaced), settings.space) {
                 settings.space = !settings.space;
             }
-            y += 66.0;
         }
-        let sounds = "A soft click when it starts and stops listening.";
-        if switch(p, ui, y, (icon::VOLUME, "Play sounds", sounds), settings.sounds) {
-            settings.sounds = !settings.sounds;
-        }
-        y += 66.0;
-        if QUIETS {
-            let rect = Rect::new(x, y, w, 58.0);
-            let others = "Music and videos while you speak. They come back after.";
-            row(p, rect, (icon::VOLUME_LOW, None), "Other sound", others, 256.0);
-            let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
-            if dropdown(p, ui, anchor, None, settings.quiet.label(), shell.menu_open(Menu::SpeechQuiet)) {
-                shell.toggle_menu(Menu::SpeechQuiet, anchor);
-            }
-            y += 66.0;
-        }
-        let shown = "What you say shows in a small bar over the program you are in. Off, at the top.";
-        if switch(p, ui, y, (icon::MONITOR, "Show it at the bottom of the screen", shown), settings.below) {
-            settings.below = !settings.below;
-        }
-        y += 66.0 + 26.0;
-
-        p.label("What is written", theme::LABEL, x, y, t.text);
-        y += 30.0;
-        let fillers = "No \u{201c}uh\u{201d} and \u{201c}um\u{201d}, and no word said twice by accident.";
-        if switch(p, ui, y, (icon::ERASER, "Leave out slips", fillers), settings.fillers) {
+        let slips = ("Leave out slips", "No \u{201c}uh\u{201d} and \u{201c}um\u{201d}, and no word said twice.");
+        if group.switch(p, ui, slips, settings.fillers) {
             settings.fillers = !settings.fillers;
         }
-        y += 66.0;
         // In the words of the language that is spoken; the English ones are understood beside them.
         let (line, paragraph) = speech::break_words(&settings.language);
         let breaks = if (line, paragraph) == speech::break_words("en") {
@@ -379,153 +388,61 @@ impl Settings {
         } else {
             format!("Say \u{201c}{line}\u{201d} or \u{201c}{paragraph}\u{201d}. The English words work too.")
         };
-        if switch(p, ui, y, (icon::NEW_LINE, "Break the line when I say so", &breaks), settings.breaks) {
+        if group.switch(p, ui, ("Break the line when I say so", &breaks), settings.breaks) {
             settings.breaks = !settings.breaks;
         }
-        y += 66.0;
-        let rect = Rect::new(x, y, w, 58.0);
         let tidier = shell.config.connection(&settings.tidy).filter(tidy::can_tidy);
         let sent = if tidier.is_some() {
-            "Fixes punctuation and what you corrected aloud. Your words are sent to this provider."
+            "Fixes punctuation and what you corrected. Your words are sent to it."
         } else {
-            "A model can fix punctuation and what you corrected aloud. Off, nothing leaves this computer."
+            "A provider can fix punctuation. Off, nothing leaves this computer."
         };
-        row(p, rect, (icon::SPARKLES, None), "Have it tidied by", sent, 256.0);
-        let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
         let label = tidier.as_ref().map_or("Nobody", |connection| connection.name.as_str());
-        if dropdown(p, ui, anchor, None, label, shell.menu_open(Menu::TidyProvider)) {
-            shell.toggle_menu(Menu::TidyProvider, anchor);
-        }
-        y += 66.0;
+        group.choice(p, ui, shell, ("Have it tidied by", sent), (label, Menu::TidyProvider));
         if let Some(connection) = &tidier {
-            // Set in from the rows: it is about the one above it.
-            let rect = Rect::new(x + 28.0, y, w - 28.0, 58.0);
-            row(
-                p,
-                rect,
-                (icon::ZAP, None),
-                "With the model",
-                "A quick one is enough, and keeps you waiting least.",
-                256.0,
-            );
-            let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
             let label = shell.tidy_model_label(connection);
-            if dropdown(p, ui, anchor, None, &label, shell.menu_open(Menu::TidyModel)) {
+            let quick = ("With the model", "A quick one keeps you waiting least.");
+            if group.choice(p, ui, shell, quick, (&label, Menu::TidyModel)) {
                 shell.want_models(connection, actions);
-                shell.toggle_menu(Menu::TidyModel, anchor);
             }
-            y += 66.0;
         }
-        y = self.own_words(p, ui, (x, y + 8.0, w), &mut settings) + 26.0;
-
-        p.label("On this computer", theme::LABEL, x, y, t.text);
-        y += 30.0;
-        let rect = Rect::new(x, y, w, 58.0);
-        let folder = settings.models_folder().map(|folder| folder.display().to_string()).unwrap_or_default();
-        let (title, moving) =
-            if shell.speech.moving { ("Moving the models", true) } else { ("Models are kept in", false) };
-        row(p, rect, (icon::FOLDER, None), title, &folder, 226.0);
-        if button(
-            p,
-            ui,
-            Rect::new(rect.right() - 218.0, rect.y + 13.0, 100.0, 32.0),
-            "Change",
-            ButtonStyle::Secondary,
-            !moving,
-        ) {
-            actions.push(Action::Speech(Speak::PickFolder));
-        }
-        if button(
-            p,
-            ui,
-            Rect::new(rect.right() - 112.0, rect.y + 13.0, 100.0, 32.0),
-            "Open",
-            ButtonStyle::Secondary,
-            true,
-        ) && let Ok(folder) = settings.models_folder()
-        {
-            // It may not be there before the first download.
-            let _ = std::fs::create_dir_all(&folder);
-            actions.push(Action::OpenFile(folder));
-        }
-        y += 66.0;
-        let rect = Rect::new(x, y, w, 58.0);
-        let kept = "Loaded, the first word needs no wait. It takes memory meanwhile.";
-        row(p, rect, (icon::TIMER, None), "Keep the model loaded for", kept, 256.0);
-        let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
-        let label = KEPT.iter().find(|(minutes, _)| *minutes == settings.keep).map_or("10 minutes", |(_, label)| label);
-        if dropdown(p, ui, anchor, None, label, shell.menu_open(Menu::SpeechKeep)) {
-            shell.toggle_menu(Menu::SpeechKeep, anchor);
-        }
-        y += 66.0;
-        let processor = "Slower. For when the graphics card gives trouble, or is busy with something else.";
-        if switch(p, ui, y, (icon::CPU, "Listen with processor only", processor), settings.processor) {
-            settings.processor = !settings.processor;
-        }
-        y += 66.0;
-        let rect = Rect::new(x, y, w, 58.0);
-        let remembered = "To copy again what you said before. Kept in a file on this computer.";
-        row(p, rect, (icon::HISTORY, None), "Remember what I dictated", remembered, 256.0);
-        let anchor = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
-        let label = REMEMBERED.iter().find(|(days, _)| *days == settings.history).map_or("A week", |(_, label)| label);
-        if dropdown(p, ui, anchor, None, label, shell.menu_open(Menu::SpeechHistory)) {
-            shell.toggle_menu(Menu::SpeechHistory, anchor);
-        }
-        y += 66.0;
-        y = Self::said_before(p, ui, (x, y, w), shell, actions) + 26.0;
-
-        if settings != before {
-            shell.config.speech = settings;
-            actions.push(Action::SaveConfig);
-        }
-        self.calls(p, ui, (x, y, w), shell, actions)
+        group.close(p, ui)
     }
 
-    /// A row with the keys `which` at its right: a click on them has the user press others. Returns where
-    /// what follows starts.
-    fn keys_row(
-        &mut self,
-        p: &mut Painter,
-        ui: &mut Ui,
-        (x, y, w): (f32, f32, f32),
-        (which, title, about): (Keys, &str, &str),
-        keys: &str,
-    ) -> f32 {
+    /// A row of `group` with the keys `which` at its right: a click on them has the user press others.
+    fn keys_row(&mut self, p: &mut Painter, ui: &mut Ui, group: &mut Group, which: Keys, words: Words, keys: &str) {
+        const CAP: f32 = 26.0;
         let t = p.theme;
-        let rect = Rect::new(x, y, w, 58.0);
-        row(p, rect, (icon::KEYBOARD, None), title, about, 256.0);
-        let field = Rect::new(rect.right() - 252.0, rect.y + 9.0, 240.0, 40.0);
         let choosing = self.speech.keys.filter(|(of, _)| *of == which);
-        let hovered = ui.hovered(field);
-        let lit = ui.anim(id(("keys", title)), f32::from(u8::from(hovered || choosing.is_some())));
-        let edge = if choosing.is_some() { t.border_focus } else { mix(t.border_strong, t.border_focus, lit) };
-        p.bordered(field, mix(t.bg, t.hover, lit * 0.6), theme::RADIUS_SM, 1.0, edge);
-        let mid = field.y + field.h * 0.5;
+        let refused = self.speech.refused.filter(|(of, _)| *of == which).map(|(_, why)| why);
+        // Why the keys last pressed cannot be used stands where the row says what they are for.
+        let row = group.row(p, (words.0, refused.unwrap_or(words.1)), 250.0);
+        let clearing = choosing.is_none() && !keys.is_empty();
         let names: Vec<&str> = match choosing {
             Some((_, down)) => down.map(Chord::names).unwrap_or_default(),
             None => keys.split('+').filter(|name| !name.is_empty()).collect(),
         };
-        let clear = Rect::new(field.right() - 34.0, field.y + 6.0, 28.0, 28.0);
-        if names.is_empty() {
-            let words = if choosing.is_some() { "Press the keys" } else { "None: click to choose" };
-            let layout = p.layout(words, theme::SMALL, None);
-            p.text(&layout, field.x + 12.0, mid - layout.height() * 0.5, t.text_faint);
-        } else {
+        let says = if choosing.is_some() { "Press the keys" } else { "Choose keys" };
+        let names = if names.is_empty() { vec![says] } else { names };
+        let labels: Vec<_> = names.into_iter().map(|name| p.layout(name, theme::ROW_NOTE, None)).collect();
+        let width = labels.iter().map(|label| label.width() + 16.0).sum::<f32>() + 5.0 * (labels.len() as f32 - 1.0);
+        let end = row.right() - PAD - if clearing { 30.0 } else { 0.0 };
+        let field = Rect::new(end - width - 5.0, row.y + (row.h - 36.0) * 0.5, width + 10.0, 36.0);
+        let hovered = ui.hovered(field);
+        let lit = ui.anim(id(("keys", words.0)), f32::from(u8::from(hovered || choosing.is_some())));
+        p.rect(field, fade(t.text, 0.07 * lit), theme::RADIUS_SM);
+        let mut at = end - width;
+        for label in &labels {
             // Each key as a key.
-            let mut at = field.x + 8.0;
-            for name in names {
-                let layout = p.layout(name, theme::CAPTION, None);
-                let cap = Rect::new(at, mid - 12.0, layout.width() + 16.0, 24.0);
-                p.bordered(cap, t.surface, 6.0, 1.0, t.border_strong);
-                p.text(&layout, cap.x + 8.0, mid - layout.height() * 0.5, t.text);
-                at = cap.right() + 5.0;
-            }
+            let cap = Rect::new(at, field.y + 5.0, label.width() + 16.0, CAP);
+            p.rect(cap, fade(t.text, 0.09), 6.0);
+            p.text(label, cap.x + 8.0, cap.y + (CAP - label.height()) * 0.5, t.text);
+            at = cap.right() + 5.0;
         }
-        let clearing = choosing.is_none() && !keys.is_empty();
-        if clearing && icon_button(p, ui, clear, icon::X, true) {
+        if clearing && icon_at(p, ui, row, 0, icon::X).1 {
             self.speech.cleared = Some(which);
             self.speech.refused = None;
-        } else if hovered && !(clearing && ui.hovered(clear)) {
+        } else if hovered {
             ui.cursor = CursorIcon::Pointer;
             if ui.clicked(field) && choosing.is_none() {
                 (self.speech.keys, self.speech.refused) = (Some((which, None)), None);
@@ -535,84 +452,74 @@ impl Settings {
         if choosing.is_some() && ui.pressed && !hovered {
             self.speech.keys = None;
         }
-        let mut end = y + 66.0;
-        if let Some((_, why)) = self.speech.refused.filter(|(of, _)| *of == which) {
-            end = Self::note(p, (x + 4.0, end - 2.0, w - 8.0), why) + 10.0;
-        }
-        end
     }
 
     /// The names, words and signs of the user's own: what the model is told to expect, what is written in
-    /// the place of what it hears instead, and what is left out. Returns where what follows starts.
+    /// the place of what it hears instead, and what is left out. Returns where they end.
     fn own_words(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
-        (x, mut y, w): (f32, f32, f32),
+        (x, y, w): (f32, f32, f32),
         settings: &mut speech::Speech,
     ) -> f32 {
-        let t = p.theme;
-        let adding = self.adding == Adding::Word;
-        if Self::heading(p, ui, (x, y, w), "Your names and words", (!adding).then_some("Add a word")) {
-            self.add(Adding::Word);
-        }
-        y += 40.0;
+        let (y, _) = caption(p, ui, (x, y, w), "Your names and words", None);
+        let mut group = Group::open(p, "words", (x, y, w));
         let mut remove = None;
         for (index, own) in settings.words.iter().enumerate() {
-            let rect = Rect::new(x, y, w, 58.0);
             let heard = own.heard.join(", ");
             // What it is called by, and what is done with it.
-            let (glyph, name, does) = if own.leaves_out() {
-                (icon::ERASER, heard.as_str(), "Left out".to_owned())
+            let (name, does) = if own.leaves_out() {
+                (heard.as_str(), "Left out".to_owned())
             } else if heard.is_empty() {
-                (icon::BOOK, own.word.as_str(), "Spelled this way".to_owned())
+                (own.word.as_str(), "Spelled this way".to_owned())
             } else if own.is_word() {
-                (icon::BOOK, own.word.as_str(), format!("Also written for: {heard}"))
+                (own.word.as_str(), format!("Also written for: {heard}"))
             } else {
-                (icon::BOOK, own.word.as_str(), format!("Written for: {heard}"))
+                (own.word.as_str(), format!("Written for: {heard}"))
             };
-            row(p, rect, (glyph, None), name, &does, 56.0);
-            if icon_button(p, ui, Rect::new(rect.right() - 40.0, rect.y + 15.0, 28.0, 28.0), icon::TRASH, true) {
+            let row = group.row(p, (name, &does), 40.0);
+            if icon_at(p, ui, row, 0, icon::TRASH).1 {
                 remove = Some(index);
             }
-            y += 66.0;
         }
         if let Some(index) = remove {
             settings.words.remove(index);
         }
-        if settings.words.is_empty() && !adding {
-            y = Self::empty(p, (x, y, w), "Names it gets wrong, words of your trade and what to leave out go here.");
+        if self.adding == Adding::Word {
+            self.add_word(p, ui, &mut group, settings);
+        } else {
+            if settings.words.is_empty() {
+                group.quiet(p, "Names it gets wrong, words of your trade, and what to leave out.");
+            }
+            if group.add(p, ui, "Add a word", PAD) {
+                self.add(Adding::Word);
+            }
         }
-        if adding {
-            let card = Rect::new(x, y, w, 198.0);
-            p.bordered(card, t.surface, theme::RADIUS, 1.0, t.border_focus);
-            let field = |at: f32| Rect::new(card.x + 16.0, card.y + at, card.w - 32.0, 42.0);
-            let written = "A name, word or sign as it is written, or nothing to leave words out";
-            self.field(p, ui, super::settings::NAME, field(16.0), written);
-            let word = self.fields.text(super::settings::NAME).split_whitespace().collect::<Vec<_>>().join(" ");
-            // A name is heard as itself too; a sign, and what is left out, only as what is said here.
-            let instead = if word.chars().any(char::is_alphanumeric) {
-                "What is written instead by mistake, with commas (optional)"
-            } else {
-                "What is written instead, with commas"
-            };
-            self.field(p, ui, super::settings::URL, field(68.0), instead);
-            let heard: Vec<String> = (self.fields.text(super::settings::URL).split(','))
-                .map(|heard| heard.split_whitespace().collect::<Vec<_>>().join(" "))
-                .filter(|heard| !heard.is_empty())
-                .collect();
-            let own = OwnWord { word, heard };
-            let by = card.y + 146.0;
-            if button(p, ui, Rect::new(card.right() - 216.0, by, 84.0, 34.0), "Cancel", ButtonStyle::Ghost, true) {
-                self.add(Adding::Nothing);
-            } else if button(
-                p,
-                ui,
-                Rect::new(card.right() - 124.0, by, 108.0, 34.0),
-                if own.leaves_out() && own.does() { "Leave out" } else { "Add" },
-                ButtonStyle::Primary,
-                own.does(),
-            ) {
+        group.close(p, ui)
+    }
+
+    /// The form a word is added with, on the sheet `group`.
+    fn add_word(&mut self, p: &mut Painter, ui: &mut Ui, group: &mut Group, settings: &mut speech::Speech) {
+        let form = self.form(p, group, 180.0, PAD);
+        let field = |at: f32| Rect::new(form.x + PAD, form.y + at, form.w - 2.0 * PAD, 42.0);
+        self.field(p, ui, NAME, field(PAD), "A name, word or sign as it is written, or nothing to leave words out");
+        let word = self.fields.text(NAME).split_whitespace().collect::<Vec<_>>().join(" ");
+        // A name is heard as itself too; a sign, and what is left out, only as what is said here.
+        let instead = if word.chars().any(char::is_alphanumeric) {
+            "What is written instead by mistake, with commas (optional)"
+        } else {
+            "What is written instead, with commas"
+        };
+        self.field(p, ui, URL, field(PAD + 52.0), instead);
+        let heard: Vec<String> = (self.fields.text(URL).split(','))
+            .map(|heard| heard.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|heard| !heard.is_empty())
+            .collect();
+        let own = OwnWord { word, heard };
+        let yes = if own.leaves_out() && own.does() { "Leave out" } else { "Add" };
+        match self.ends(p, ui, form, yes, own.does()) {
+            Some(Ends::Done) => {
                 // One of each: a word by how it is written, what is left out by all of it.
                 settings.words.retain(|known| {
                     if own.leaves_out() { *known != own } else { !known.word.eq_ignore_ascii_case(&own.word) }
@@ -620,67 +527,74 @@ impl Settings {
                 settings.words.push(own);
                 self.add(Adding::Nothing);
             }
-            y += 206.0;
+            Some(Ends::Left) => self.add(Adding::Nothing),
+            None => {}
         }
-        y
     }
 
-    /// The last things that were dictated, each to copy again, and what forgets them all. Returns where what
-    /// follows starts.
+    /// The last things that were dictated, each to copy again, how long they are kept, and what forgets them
+    /// all. Returns where they end.
     fn said_before(
         p: &mut Painter,
         ui: &mut Ui,
-        (x, mut y, w): (f32, f32, f32),
+        (x, y, w): (f32, f32, f32),
         shell: &mut Shell,
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        if shell.speech.said.0.is_empty() {
-            return y - 8.0;
+        let some = !shell.speech.said.0.is_empty();
+        let (y, forget) = caption(p, ui, (x, y, w), "What you dictated", some.then_some(("Forget all", true)));
+        if forget {
+            shell.speech.said.0.clear();
+            actions.push(Action::Speech(Speak::ForgetKept));
         }
+        let mut group = Group::open(p, "said", (x, y, w));
+        let days = shell.config.speech.history;
+        let label = REMEMBERED.iter().find(|(kept, _)| *kept == days).map_or("A week", |(_, label)| label);
+        let kept = ("Remember it for", "In a file on this computer, to copy it again.");
+        group.choice(p, ui, shell, kept, (label, Menu::SpeechHistory));
         let now = atroxabot_core::unix_now();
         let hides = shell.config.streamer;
         for said in shell.speech.said.0.iter().take(LISTED) {
-            let rect = Rect::new(x + 28.0, y, w - 28.0, 40.0);
-            let hovered = ui.hovered(rect);
+            let row = group.space(p, 42.0, PAD);
+            if !seen(p, row) {
+                continue;
+            }
+            let hovered = ui.hovered(row);
             let lit = ui.anim(id(("said", said.at)), f32::from(u8::from(hovered)));
-            p.bordered(rect, mix(t.surface, t.hover, lit * 0.6), theme::RADIUS_SM, 1.0, t.border);
-            let when = p.layout(&ago(now, said.at), theme::TINY, None);
+            light(p, p.here(), row, lit);
+            let when = p.layout(&ago(now, said.at), theme::ROW_NOTE, None);
             // On one line: a line break that was said is a space here.
             let line = if said.text.contains('\n') {
                 Cow::Owned(said.text.split_whitespace().collect::<Vec<_>>().join(" "))
             } else {
                 Cow::Borrowed(said.text.as_str())
             };
-            let mut words = p.layout(&line, theme::SMALL, None);
-            words.truncate(p.fonts, rect.w - 70.0 - when.width());
-            let at = (rect.x + 12.0, rect.y + (rect.h - words.height()) * 0.5);
+            let mut words = p.layout(&line, theme::ROW_NOTE, None);
+            words.truncate(p.fonts, row.w - 2.0 * PAD - 44.0 - when.width());
+            let at = (row.x + PAD, row.y + (row.h - words.height()) * 0.5);
+            let ink = mix(t.text_muted, t.text, lit);
             // What was said is nobody else's to read: in streamer mode it shows under the mouse only.
             if hides && !hovered {
-                veiled(p, &words, at, t.text_muted);
+                veiled(p, &words, at, ink);
             } else {
-                p.text(&words, at.0, at.1, t.text_muted);
+                p.text(&words, at.0, at.1, ink);
             }
-            p.text(&when, rect.right() - 40.0 - when.width(), rect.y + (rect.h - when.height()) * 0.5, t.text_faint);
-            icon::draw(p, icon::COPY, (rect.right() - 20.0, rect.y + 20.0), 14.0, mix(t.text_faint, t.text, lit));
+            let end = row.right() - PAD;
+            p.text(&when, end - 26.0 - when.width(), row.y + (row.h - when.height()) * 0.5, t.text_faint);
+            icon::draw(p, icon::COPY, (end - 7.0, row.y + row.h * 0.5), 14.0, mix(t.text_faint, t.text, lit));
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
-                if ui.clicked(rect) {
+                if ui.clicked(row) {
                     actions.push(Action::Copy(said.text.clone()));
                 }
             }
-            y += 46.0;
         }
-        let forget = Rect::new(x + 28.0, y, 150.0, 32.0);
-        if button(p, ui, forget, "Forget all of it", ButtonStyle::Ghost, true) {
-            shell.speech.said.0.clear();
-            actions.push(Action::Speech(Speak::ForgetKept));
-        }
-        y + 40.0
+        group.close(p, ui)
     }
 
     /// The models to choose from, in the page's place: those that suit the language best side by side, the
-    /// others in a list. Returns where it ends.
+    /// others in lists, and how the one in use is run. Returns where it ends.
     fn models(
         &mut self,
         p: &mut Painter,
@@ -689,117 +603,21 @@ impl Settings {
         shell: &mut Shell,
         actions: &mut Vec<Action>,
     ) -> f32 {
-        let t = p.theme;
-        let back = Rect::new(x - 8.0, y - 2.0, 78.0, 30.0);
-        let hovered = ui.hovered(back);
-        let lit = ui.anim(id("voice-back"), f32::from(u8::from(hovered)));
-        p.rect(back, fade(t.hover, lit), theme::RADIUS_SM);
-        icon::draw(p, icon::CHEVRON_LEFT, (back.x + 15.0, back.y + 15.0), 15.0, mix(t.text_muted, t.text, lit));
-        p.label("Voice", theme::LABEL, back.x + 28.0, back.y + 6.0, mix(t.text_muted, t.text, lit));
-        if hovered {
-            ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(back) {
-                (self.speech.choosing, self.speech.all) = (false, false);
-                self.scroll.reset();
-            }
-        }
         let language = shell.config.speech.language.clone();
-        let mut y = y + 44.0;
-        p.label("Speech model", theme::TITLE, x, y, t.text);
-        let anchor = Rect::new(x + w - 220.0, y - 4.0, 220.0, 38.0);
-        if dropdown(
-            p,
-            ui,
-            anchor,
-            Some(icon::LANGUAGES),
-            language_name(&language),
-            shell.menu_open(Menu::SpeechLanguage),
-        ) {
-            shell.toggle_menu(Menu::SpeechLanguage, anchor);
-        }
-        let about = "It runs on this computer: nothing you say leaves it. Take the one that fits; another is a click.";
-        let about = p.layout(about, theme::SMALL, Some(w - 40.0));
-        p.text(&about, x, y + 46.0, t.text_muted);
-        y += 46.0 + about.height() + 22.0;
+        let mut group = Group::open(p, "spoken", (x, y, w));
+        let spoken = ("You speak", "What understands it best comes first. Every model runs on this computer.");
+        group.choice(p, ui, shell, spoken, (language_name(&language), Menu::SpeechLanguage));
+        let mut y = group.close(p, ui) + 16.0;
 
         let all = models_for(&language);
-        let in_use = shell.config.speech.model.clone();
         let mut deed = None;
         let (gap, best) = (12.0, all.len().min(BEST));
-        if best > 0 {
-            let card_w = ((w - gap * (BEST as f32 - 1.0)) / BEST as f32).floor();
-            let card_h = 318.0;
-            for (slot, model) in all.iter().take(best).enumerate() {
-                let card = Rect::new(x + slot as f32 * (card_w + gap), y, card_w, card_h);
-                let mine = model.id == in_use && shell.speech.installed.contains(&model.id);
-                let edge = if mine { t.text } else { t.border };
-                p.bordered(card, t.surface, theme::RADIUS, if mine { 1.5 } else { 1.0 }, edge);
-                let (left, inner) = (card.x + 16.0, card.w - 32.0);
-                let mut name = p.layout(model.name, theme::CARD, None);
-                name.truncate(p.fonts, inner);
-                p.text(&name, left, card.y + 14.0, t.text);
-                // Who made it, which is the way to its page.
-                let maker = p.layout(model.maker, theme::TINY, None);
-                let about = Rect::new(left - 6.0, card.y + 35.0, maker.width() + 31.0, 22.0);
-                let hovered = ui.hovered(about);
-                let lit = ui.anim(id(("model-page", model.id)), f32::from(u8::from(hovered)));
-                let ink = mix(t.text_faint, t.text, lit);
-                p.rect(about, fade(t.hover, lit), theme::RADIUS_SM);
-                p.text(&maker, left, card.y + 39.0, ink);
-                icon::draw(p, icon::ARROW_OUT, (left + maker.width() + 11.0, card.y + 46.5), 11.0, ink);
-                if hovered {
-                    ui.cursor = CursorIcon::Pointer;
-                    if ui.clicked(about) {
-                        deed = Some((*model, Deed::About));
-                    }
-                }
-                ui.tip(id(("about-model", model.id)), about, || {
-                    Tip::text(format!("About {} · {}", model.name, model.licence))
-                });
-                let note = p.layout(model.note, theme::TINY, Some(inner));
-                let clip = p.push_clip(Rect::new(left, card.y + 62.0, inner, 54.0).intersect(p.clip()));
-                p.text(&note, left, card.y + 62.0, t.text_muted);
-                p.set_clip(clip);
-                let languages = match model.languages {
-                    [(only, _)] => language_name(only).to_owned(),
-                    many => many.len().to_string(),
-                };
-                let (waits, measured) = wait(model, shell);
-                let facts = [
-                    ("Wait when you stop", waits),
-                    ("Wrong words", wrong(model, &language)),
-                    ("Languages", languages),
-                    ("Your own words", if model.words { "While listening" } else { "Afterwards" }.to_owned()),
-                ];
-                let mut fy = card.y + 128.0;
-                for (what, value) in facts {
-                    p.rect(Rect::new(left, fy, inner, 1.0), t.border, 0.0);
-                    p.label(what, theme::TINY, left, fy + 8.0, t.text_faint);
-                    let value = p.layout(&value, theme::TINY, None);
-                    p.text(&value, left + inner - value.width(), fy + 8.0, t.text);
-                    fy += 33.0;
-                }
-                // Whose wait that is: this computer's, or the catalog's laptop's.
-                let first = Rect::new(left, card.y + 128.0, inner, 33.0);
-                ui.tip(id(("model-wait", model.id)), first, || Tip::text(measured));
-                // Both ways the names and words of the Voice page are written the user's way: what differs is when.
-                let own = Rect::new(left, fy - 33.0, inner, 33.0);
-                ui.tip(id(("own-words", model.id)), own, || {
-                    Tip::text(if model.words {
-                        "It is told your names and words before it listens"
-                    } else {
-                        "Your names and words are put right once the text is written"
-                    })
-                });
-                let foot = Rect::new(left, card.bottom() - 50.0, inner, 34.0);
-                if let Some(done) = self.model_action(p, ui, foot, model, shell, slot == 0) {
-                    deed = Some((*model, done));
-                }
-            }
-            y += card_h + 22.0;
-        } else {
-            y = Self::empty(p, (x, y, w), "No model for this language yet.");
+        let wide = ((w - gap * (BEST as f32 - 1.0)) / BEST as f32).floor();
+        for (slot, model) in all.iter().take(best).enumerate() {
+            let card = Rect::new(x + slot as f32 * (wide + gap), y, wide, CARD);
+            deed = self.model_card(p, ui, card, model, shell, slot == 0).map(|done| (*model, done)).or(deed);
         }
+        y = if best > 0 { y + CARD } else { note(p, (x, y, w), "No model for this language yet.") } + UNDER;
 
         // What is on this computer or on its way is never behind a click, whichever language it is for.
         let held = |model: &&'static SpeechModel| {
@@ -811,40 +629,29 @@ impl Settings {
         let shown = |model: &SpeechModel| all.iter().take(best).any(|best| best.id == model.id);
         let mine: Vec<_> = speech::SPEECH_MODELS.iter().filter(|model| !shown(model)).filter(held).collect();
         if !mine.is_empty() {
-            p.label("On this computer", theme::LABEL, x, y, t.text);
-            y += 30.0;
+            let (top, _) = caption(p, ui, (x, y, w), "On this computer", None);
+            let mut group = Group::open(p, "models-held", (x, top, w));
             for &model in &mine {
-                deed = self.model_row(p, ui, (x, y, w), model, shell).map(|done| (model, done)).or(deed);
-                y += 66.0;
+                deed = self.model_row(p, ui, &mut group, model, shell).map(|done| (model, done)).or(deed);
             }
-            y += 14.0;
+            y = group.close(p, ui) + UNDER;
         }
 
         // The others, when asked for.
         let others: Vec<_> =
             all.iter().skip(best).filter(|model| !mine.iter().any(|mine| mine.id == model.id)).copied().collect();
-        let more = others.len();
-        if more > 0 {
-            let words = if more == 1 { "1 more model".to_owned() } else { format!("{more} more models") };
-            let open = Rect::new(x - 8.0, y, p.layout(&words, theme::LABEL, None).width() + 44.0, 30.0);
-            let hovered = ui.hovered(open);
-            let lit = ui.anim(id("more-models"), f32::from(u8::from(hovered)));
-            p.rect(open, fade(t.hover, lit), theme::RADIUS_SM);
-            p.label(&words, theme::LABEL, open.x + 8.0, open.y + 6.0, mix(t.text_muted, t.text, lit));
-            let chevron = if self.speech.all { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
-            icon::draw(p, chevron, (open.right() - 16.0, open.y + 15.0), 14.0, mix(t.text_muted, t.text, lit));
-            if hovered {
-                ui.cursor = CursorIcon::Pointer;
-                if ui.clicked(open) {
-                    self.speech.all = !self.speech.all;
-                }
-            }
-            y += 40.0;
+        if !others.is_empty() {
+            let label = if self.speech.all { "Show fewer".to_owned() } else { format!("Show {}", others.len()) };
+            let (top, clicked) = caption(p, ui, (x, y, w), "More models", Some((&label, true)));
+            let mut group = Group::open(p, "models-more", (x, top, w));
             if self.speech.all {
                 for model in others {
-                    deed = self.model_row(p, ui, (x, y, w), model, shell).map(|done| (model, done)).or(deed);
-                    y += 66.0;
+                    deed = self.model_row(p, ui, &mut group, model, shell).map(|done| (model, done)).or(deed);
                 }
+            }
+            y = group.close(p, ui) + if self.speech.all { UNDER } else { 12.0 };
+            if clicked {
+                self.speech.all = !self.speech.all;
             }
         }
         match deed {
@@ -859,24 +666,136 @@ impl Settings {
             Some((model, Deed::About)) => actions.push(Action::OpenLink(model.page())),
             None => {}
         }
-        y
+        Self::how_it_runs(p, ui, (x, y, w), shell, actions)
     }
 
-    /// A model as a row of a list: what it is, the way to its page, and what can be done with it.
+    /// How the model in use is run, and where the models are. Returns where it ends.
+    fn how_it_runs(
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, y, w): (f32, f32, f32),
+        shell: &mut Shell,
+        actions: &mut Vec<Action>,
+    ) -> f32 {
+        let (y, _) = caption(p, ui, (x, y, w), "How it runs", None);
+        let mut group = Group::open(p, "runs", (x, y, w));
+        let minutes = shell.config.speech.keep;
+        let label = KEPT.iter().find(|(kept, _)| *kept == minutes).map_or("10 minutes", |(_, label)| label);
+        let kept = ("Keep it loaded for", "Loaded, the first word needs no wait. It takes memory meanwhile.");
+        group.choice(p, ui, shell, kept, (label, Menu::SpeechKeep));
+        let processor = ("Use the processor only", "Slower. For when the graphics card gives trouble or is busy.");
+        if group.switch(p, ui, processor, shell.config.speech.processor) {
+            shell.config.speech.processor = !shell.config.speech.processor;
+            actions.push(Action::SaveConfig);
+        }
+        let folder = shell.config.speech.models_folder();
+        let shown = folder.as_ref().map(|folder| folder.display().to_string()).unwrap_or_default();
+        let moving = shell.speech.moving;
+        let (change, open) = (button_width(p, "Move"), button_width(p, "Open"));
+        let title = if moving { "Moving the models" } else { "Models are kept in" };
+        let row = group.row(p, (title, &shown), change + open + 24.0);
+        if button(p, ui, at_right(row, change, 0.0), "Move", ButtonStyle::Soft, !moving) {
+            actions.push(Action::Speech(Speak::PickFolder));
+        }
+        if button(p, ui, at_right(row, open, change + 8.0), "Open", ButtonStyle::Soft, true)
+            && let Ok(folder) = folder
+        {
+            // It may not be there before the first download.
+            let _ = std::fs::create_dir_all(&folder);
+            actions.push(Action::OpenFile(folder));
+        }
+        group.close(p, ui)
+    }
+
+    /// One of the models that suit best, as a card: who made it, what it is like, its figures side by side
+    /// with the others', and what can be done with it. `first` is the one that suits best of all.
+    fn model_card(
+        &self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        card: Rect,
+        model: &'static SpeechModel,
+        shell: &Shell,
+        first: bool,
+    ) -> Option<Deed> {
+        let t = p.theme;
+        let mut deed = None;
+        p.rect(card, card_ground(&t), theme::CANVAS_RADIUS);
+        let (left, inner) = (card.x + PAD, card.w - 2.0 * PAD);
+        let mut name = p.layout(model.name, theme::CARD, None);
+        name.truncate(p.fonts, inner);
+        p.text(&name, left, card.y + 14.0, t.text);
+        // Who made it, which is the way to its page.
+        let maker = p.layout(model.maker, theme::TINY, None);
+        let about = Rect::new(left - 6.0, card.y + 35.0, maker.width() + 31.0, 22.0);
+        let hovered = ui.hovered(about);
+        let lit = ui.anim(id(("model-page", model.id)), f32::from(u8::from(hovered)));
+        let ink = mix(t.text_muted, t.text, lit);
+        p.rect(about, fade(t.text, 0.07 * lit), theme::RADIUS_SM);
+        p.text(&maker, left, card.y + 39.0, ink);
+        icon::draw(p, icon::ARROW_OUT, (left + maker.width() + 11.0, card.y + 46.5), 11.0, ink);
+        if hovered {
+            ui.cursor = CursorIcon::Pointer;
+            if ui.clicked(about) {
+                deed = Some(Deed::About);
+            }
+        }
+        ui.tip(id(("about-model", model.id)), about, || Tip::text(format!("About {} · {}", model.name, model.licence)));
+        let says = p.layout(model.note, theme::TINY, Some(inner));
+        let clip = p.push_clip(Rect::new(left, card.y + 62.0, inner, 54.0).intersect(p.clip()));
+        p.text(&says, left, card.y + 62.0, t.text_muted);
+        p.set_clip(clip);
+        let languages = match model.languages {
+            [(only, _)] => language_name(only).to_owned(),
+            many => many.len().to_string(),
+        };
+        let (waits, measured) = wait(model, shell);
+        let facts = [
+            ("Wait when you stop", waits),
+            ("Wrong words", wrong(model, &shell.config.speech.language)),
+            ("Languages", languages),
+            ("Your own words", if model.words { "While listening" } else { "Afterwards" }.to_owned()),
+        ];
+        let top = card.y + 128.0;
+        let mut fy = top;
+        for (what, value) in facts {
+            p.rect(Rect::new(left, fy, inner, 1.0), t.border, 0.0);
+            p.label(what, theme::TINY, left, fy + 8.0, t.text_muted);
+            let value = p.layout(&value, theme::TINY, None);
+            p.text(&value, left + inner - value.width(), fy + 8.0, t.text);
+            fy += 33.0;
+        }
+        // Whose wait that is: this computer's, or the catalog's laptop's.
+        ui.tip(id(("model-wait", model.id)), Rect::new(left, top, inner, 33.0), || Tip::text(measured));
+        // Both ways the names and words of the Dictation page are written the user's way: what differs is when.
+        ui.tip(id(("own-words", model.id)), Rect::new(left, fy - 33.0, inner, 33.0), || {
+            Tip::text(if model.words {
+                "It is told your names and words before it listens"
+            } else {
+                "Your names and words are put right once the text is written"
+            })
+        });
+        let foot = Rect::new(left, card.bottom() - 50.0, inner, 34.0);
+        self.model_action(p, ui, foot, model, shell, first).or(deed)
+    }
+
+    /// A model as a row of the list `group`: what it is, the way to its page, and what can be done with it.
     fn model_row(
         &self,
         p: &mut Painter,
         ui: &mut Ui,
-        (x, y, w): (f32, f32, f32),
+        group: &mut Group,
         model: &'static SpeechModel,
         shell: &Shell,
     ) -> Option<Deed> {
-        let rect = Rect::new(x, y, w, 58.0);
-        row(p, rect, (icon::AUDIO, None), model.name, &standing(model, &shell.config.speech.language), 236.0);
-        let about = Rect::new(rect.right() - 226.0, rect.y + 15.0, 28.0, 28.0);
+        let row = group.row(p, (model.name, &standing(model, &shell.config.speech.language)), 230.0);
+        if !seen(p, row) {
+            return None;
+        }
+        let about = Rect::new(row.right() - PAD - 214.0, row.y + (row.h - 28.0) * 0.5, 28.0, 28.0);
         let asked = icon_button(p, ui, about, icon::ARROW_OUT, true);
         ui.tip(id(("about-model", model.id)), about, || Tip::text(format!("{} {}", model.note, model.licence)));
-        let foot = Rect::new(rect.right() - 190.0, rect.y + 12.0, 178.0, 34.0);
+        let foot = Rect::new(row.right() - PAD - 178.0, row.y + (row.h - 34.0) * 0.5, 178.0, 34.0);
         let done = self.model_action(p, ui, foot, model, shell, false);
         if asked { Some(Deed::About) } else { done }
     }
@@ -932,10 +851,10 @@ impl Settings {
                 p.text(&words, at + 22.0, mid - words.height() * 0.5, t.text);
                 return None;
             }
-            return button(p, ui, main, "Use", ButtonStyle::Secondary, true).then_some(Deed::Use);
+            return button(p, ui, main, "Use", ButtonStyle::Soft, true).then_some(Deed::Use);
         }
         if let Some(why) = view.failed.get(model.id) {
-            let clicked = button(p, ui, rect, "Try again", ButtonStyle::Secondary, true);
+            let clicked = button(p, ui, rect, "Try again", ButtonStyle::Soft, true);
             ui.tip(id(("failed", model.id)), rect, || Tip::text(why.clone()));
             return clicked.then_some(Deed::Fetch);
         }
@@ -946,7 +865,7 @@ impl Settings {
             }
             None => format!("Download · {}", size(model.size)),
         };
-        let style = if first && view.installed.is_empty() { ButtonStyle::Primary } else { ButtonStyle::Secondary };
+        let style = if first && view.installed.is_empty() { ButtonStyle::Primary } else { ButtonStyle::Soft };
         button(p, ui, rect, &label, style, true).then_some(Deed::Fetch)
     }
 }
@@ -978,7 +897,7 @@ mod tests {
 
     #[test]
     fn keys_are_taken_only_when_they_can_be_and_never_do_two_things() {
-        let mut settings = Settings::new(super::super::settings::Tab::Voice);
+        let mut settings = Settings::new(super::super::settings::Tab::Dictation);
         let (keys, none) = ("Ctrl+Space".to_owned(), String::new());
         let mut speech = speech::Speech { shortcut: none, again: keys, ..speech::Speech::default() };
         // Nothing is being chosen: nothing changes.

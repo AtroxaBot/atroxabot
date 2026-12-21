@@ -256,33 +256,26 @@ fn cards(p: &mut Painter, data: &Data, range: Range, (x, y, w): (f32, f32, f32))
     let span = range.days().map_or_else(|| "since the first session".to_owned(), |n| format!("of the last {n}"));
     let failed: u64 = summary.tools.iter().map(|tool| tool.errors).sum();
     let cards = [
+        ("Tokens", compact(total.tokens()), format!("{} in · {} out", compact(total.input), compact(total.output))),
+        ("Cost", money(total.cost), format!("{} a day you used it", money(a_day))),
+        ("Sessions", summary.sessions.to_string(), format!("{} messages", total.prompts)),
+        ("Tool calls", total.tools.to_string(), format!("{failed} failed")),
         (
-            icon::LAYERS,
-            "TOKENS",
-            compact(total.tokens()),
-            format!("{} in · {} out", compact(total.input), compact(total.output)),
-        ),
-        (icon::ZAP, "COST", money(total.cost), format!("{} a day you used it", money(a_day))),
-        (icon::MESSAGE, "SESSIONS", summary.sessions.to_string(), format!("{} messages", total.prompts)),
-        (icon::WRENCH, "TOOL CALLS", total.tools.to_string(), format!("{failed} failed")),
-        (
-            icon::HISTORY,
-            "FROM CACHE",
+            "From cache",
             format!("{:.0}%", total.cache_rate() * 100.0),
             format!("{} tokens reused", compact(total.cached)),
         ),
-        (icon::ACTIVITY, "ACTIVE DAYS", summary.active_days.to_string(), span),
-        (icon::FLAME, "STREAK", days(data.streaks.0), format!("longest {}", days(data.streaks.1))),
-        (icon::CHART, "BUSIEST DAY", busiest.0, busiest.1),
+        ("Active days", summary.active_days.to_string(), span),
+        ("Streak", days(data.streaks.0), format!("longest {}", days(data.streaks.1))),
+        ("Busiest day", busiest.0, busiest.1),
     ];
     let (gap, height) = (10.0, 82.0);
     let width = (w - 3.0 * gap) / 4.0;
-    for (index, (glyph, caption, value, about)) in cards.into_iter().enumerate() {
+    for (index, (caption, value, about)) in cards.into_iter().enumerate() {
         let card =
             Rect::new(x + (index % 4) as f32 * (width + gap), y + (index / 4) as f32 * (height + gap), width, height);
-        p.bordered(card, t.surface, theme::RADIUS, 1.0, t.border);
-        icon::draw(p, glyph, (card.x + 20.0, card.y + 19.0), 13.0, t.text_faint);
-        p.label(caption, theme::CAPTION, card.x + 32.0, card.y + 11.0, t.text_muted);
+        p.rect(card, if t.is_light() { t.panel } else { t.surface }, theme::RADIUS);
+        p.label(caption, theme::CAPTION, card.x + 13.0, card.y + 11.0, t.text_muted);
         let mut value = p.layout(&value, theme::TITLE, None);
         value.truncate(p.fonts, card.w - 26.0);
         p.text(&value, card.x + 13.0, card.y + 29.0, t.text);
@@ -310,7 +303,7 @@ fn limits(p: &mut Painter, ui: &mut Ui, shell: &Shell, (x, y, w): (f32, f32, f32
     if accounts.is_empty() {
         return y;
     }
-    field_label(p, icon::ACTIVITY, "PLAN LIMITS", x, y);
+    field_label(p, "Plan limits", x, y);
     let (gap, across) = (28.0, accounts.len().clamp(2, 3));
     let width = (w - gap * (across as f32 - 1.0)) / across as f32;
     let now = unix_now();
@@ -363,7 +356,7 @@ fn grid(
     tip: &mut Option<((f32, f32), String)>,
 ) -> (f32, Option<Metric>) {
     let t = p.theme;
-    field_label(p, icon::ACTIVITY, "THE LAST YEAR", x, y);
+    field_label(p, "The last year", x, y);
     let mut picked = None;
     let mut right = x + w;
     for choice in Metric::ALL.into_iter().rev() {
@@ -449,7 +442,7 @@ fn bars(
 ) -> f32 {
     let t = p.theme;
     let count = range.days().unwrap_or(MOST_BARS).min(MOST_BARS);
-    field_label(p, icon::CHART, &format!("THE LAST {count} DAYS"), x, y);
+    field_label(p, &format!("The last {count} days"), x, y);
     let area = Rect::new(x, y + 32.0, w, 96.0);
     let first = (data.today + 1).saturating_sub(count);
     let value = |day: u64| data.days.get(&day).map_or(0.0, |tally| metric.of(tally));
@@ -495,7 +488,7 @@ pub(super) fn token_parts(total: &Tally) -> [(&'static str, u64, f32); 4] {
 /// the next section starts.
 fn composition(p: &mut Painter, total: &Tally, (x, y, w): (f32, f32, f32)) -> f32 {
     let t = p.theme;
-    field_label(p, icon::LAYERS, "WHERE THE TOKENS WENT", x, y);
+    field_label(p, "Where the tokens went", x, y);
     let parts = token_parts(total);
     let all = total.tokens().max(1) as f32;
     let bar = Rect::new(x, y + 30.0, w, 10.0);
@@ -559,8 +552,8 @@ fn breakdown(p: &mut Painter, shell: &Shell, summary: &Summary, (x, y, w): (f32,
         }
     };
 
-    field_label(p, icon::PLUG, "PROVIDERS", x, y);
-    field_label(p, icon::SPARKLES, "MODELS", right, y);
+    field_label(p, "Providers", x, y);
+    field_label(p, "Models", right, y);
     let top = y + 30.0;
     let most = summary.providers.first().map_or(1, |provider| provider.tally.tokens().max(1)) as f32;
     for (index, provider) in summary.providers.iter().take(MOST_ROWS).enumerate() {
@@ -598,9 +591,9 @@ fn breakdown(p: &mut Painter, shell: &Shell, summary: &Summary, (x, y, w): (f32,
     more(p, summary.models.len(), right, y);
     y += 30.0;
 
-    field_label(p, icon::BOT, "AGENTS", x, y);
+    field_label(p, "Agents", x, y);
     if !summary.tools.is_empty() {
-        field_label(p, icon::WRENCH, "TOOLS", right, y);
+        field_label(p, "Tools", right, y);
     }
     let top = y + 30.0;
     let most = summary.agents.first().map_or(1, |(_, tally)| tally.tokens().max(1)) as f32;

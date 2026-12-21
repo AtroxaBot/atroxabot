@@ -18,8 +18,8 @@ use winit::window::CursorIcon;
 
 use super::Shell;
 use super::lead::{Card, Stand, Worker};
-use super::thread::{Around, Thread, is_agent, spinner};
-use super::widgets::veiled;
+use super::thread::{Around, Thread, card_ground, is_agent, spinner};
+use super::widgets::{asking, come_up, veiled};
 use crate::app::Action;
 use crate::orb::{self, Mood};
 use crate::paint::{Color, Painter, Rect, fade, mix};
@@ -75,6 +75,49 @@ struct RowLook {
     hover: f32,
     state: Option<Color>,
     veil: bool,
+}
+
+/// The session `worker` on a card that asks about it, in `row`, [`ROW`] tall: its provider's mark under the
+/// card's own, its title and what it is to do in line with the card's heading, and where it works and what
+/// with on the title's line.
+fn asked_row(p: &mut Painter, ui: &Ui, row: Rect, worker: &Worker, mark: MarkOf, look: RowLook) {
+    let t = p.theme;
+    let ground = Rect::new(row.x + 8.0, row.y + 1.0, row.w - 16.0, row.h - 2.0);
+    p.rect(ground, fade(t.hover, look.hover), theme::RADIUS);
+    let (left, mut right) = (row.x + 42.0, row.right() - 18.0);
+    match &worker.provider {
+        Some(provider) => mark(p, provider, (row.x + 24.0, row.y + 18.0), 15.0, t.text_muted),
+        None => icon::draw(p, icon::MESSAGE, (row.x + 24.0, row.y + 18.0), 15.0, t.text_faint),
+    }
+    if let Some(color) = look.state {
+        stand_mark(p, ui, (right - 7.0, row.y + 18.0), worker.stand, color);
+        right -= 24.0;
+    }
+    let top = row.y + 9.0;
+    let wide = right - left;
+    let mut title = p.layout(if worker.title.is_empty() { "Untitled" } else { &worker.title }, theme::LABEL, None);
+    if row.w >= FACTS_FROM {
+        let mut model = p.layout(&worker.model, theme::TINY, None);
+        model.truncate(p.fonts, 180.0);
+        let mut place = p.layout(&worker.place, theme::TINY, None);
+        place.truncate(p.fonts, 112.0);
+        let y = model.top_beside(&title, top);
+        p.text(&model, right - model.width(), y, t.text_muted);
+        right -= model.width() + 14.0;
+        p.text(&place, right - place.width(), y, t.text_faint);
+        let glyph = if worker.apart { icon::BRANCH } else { icon::FOLDER };
+        icon::draw(p, glyph, (right - place.width() - 11.0, row.y + 18.0), 11.0, t.text_faint);
+        right -= place.width() + 32.0;
+    }
+    title.truncate(p.fonts, (right - left).max(0.0));
+    if look.veil {
+        veiled(p, &title, (left, top), t.text);
+    } else {
+        p.text(&title, left, top, t.text);
+    }
+    let mut words = p.layout(&worker.words, theme::SMALL, None);
+    words.truncate(p.fonts, wide);
+    p.text(&words, left, row.y + 28.0, t.text_muted);
 }
 
 /// The session `worker` as a row of a list in `row`, [`ROW`] tall: the mark of its provider, its title over
@@ -138,25 +181,29 @@ fn counted(n: usize, what: &str) -> String {
 
 impl Shell {
     /// The row of the lead of `agent` in the sidebar: over its sessions, always in the same place. At its
-    /// right, that it needs the user, or how many of its sessions are at work. Returns what was clicked.
+    /// right, that it needs the user, or how many of its sessions are at work. Returns what was clicked,
+    /// which is nothing unless it is `live`. What stands under the open row is the sidebar's to draw.
     pub(super) fn draw_lead_row(
         &self,
         p: &mut Painter,
         ui: &mut Ui,
         (row, list): (Rect, Rect),
         agent: &str,
+        live: bool,
     ) -> Option<LeadRow> {
         let t = p.theme;
         let lead = self.lead_of(agent).map(|lead| lead.id.as_str());
-        let hovered = ui.hovered(row) && list.contains(ui.mouse) && self.drag.as_ref().is_none_or(|(_, moved)| !moved);
+        let hovered = live && ui.hovered(row) && list.contains(ui.mouse);
         let current = if lead.is_some() { self.current.as_deref() == lead } else { self.leading };
-        let hover = ui.anim(id("lead-row"), f32::from(u8::from(hovered)));
-        p.rect(row, if current { t.hover } else { fade(t.hover, hover) }, theme::RADIUS_SM);
+        let hover = ui.anim(id(("lead-row", agent)), f32::from(u8::from(hovered)));
+        if !current {
+            p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
+        }
         let ink = mix(t.text_muted, t.text, if current { 1.0 } else { hover });
         let confirming = lead.is_some() && self.confirm_delete.as_deref() == lead;
-        icon::draw(p, icon::LEAD, (row.x + 15.0, row.y + 14.0), 14.0, if confirming { t.danger } else { ink });
+        icon::draw(p, icon::LEAD, (row.x + 21.0, row.y + 14.0), 14.0, if confirming { t.danger } else { ink });
         let warning = if confirming { "Delete the lead's chat?" } else { "Lead" };
-        p.label(warning, theme::SMALL, row.x + 30.0, row.y + 5.0, if confirming { t.danger } else { ink });
+        p.label(warning, theme::SMALL, row.x + 46.0, row.y + 5.0, if confirming { t.danger } else { ink });
 
         let (working, needs) = lead.map_or((0, 0), |lead| self.lead_counts(lead));
         let mut clicked = None;
@@ -175,14 +222,14 @@ impl Shell {
         } else if needs > 0 {
             let words = p.layout("Needs you", theme::TINY, None);
             let pill = Rect::new(row.right() - words.width() - 20.0, row.y + 4.0, words.width() + 14.0, 20.0);
-            p.rect(pill, t.accent, 10.0);
+            p.pressable(pill, t.accent, 10.0, 0.0);
             p.text(&words, pill.x + 7.0, pill.y + (pill.h - words.height()) * 0.5, t.on_accent);
         } else if working > 0 {
             let words = p.layout(&format!("{working} at work"), theme::TINY, None);
             p.text(&words, row.right() - 10.0 - words.width(), row.y + 7.0, t.text_faint);
         } else if lead.and_then(|lead| self.threads.get(lead)).is_some_and(|thread| thread.busy) {
             let pulse = ui.motion().map_or(1.0, |time| 0.5 + 0.5 * (time * 4.0).sin());
-            p.rect(Rect::new(row.right() - 15.0, row.y + 11.0, 6.0, 6.0), fade(t.accent, 0.4 + 0.6 * pulse), 3.0);
+            p.rect(Rect::new(row.right() - 15.0, row.y + 11.0, 6.0, 6.0), fade(t.mark, 0.4 + 0.6 * pulse), 3.0);
         }
         if hovered {
             ui.cursor = CursorIcon::Pointer;
@@ -290,13 +337,10 @@ impl Shell {
 
     /// The frame of a card on which the lead asks something, ending at `bottom` and `tall`, with `title`
     /// over it. Returns the card.
-    fn lead_card(p: &mut Painter, ui: &mut Ui, (x, bottom, width): (f32, f32, f32), tall: f32, title: &str) -> Rect {
+    fn lead_card(p: &mut Painter, (x, bottom, width): (f32, f32, f32), tall: f32, title: &str) -> Rect {
         let t = p.theme;
         let card = Rect::new(x, bottom - tall, width, tall);
-        let appear = ui.appear(id(("lead-card", title)));
-        let raised = Rect::new(card.x + 8.0, card.y + 8.0, card.w - 16.0, card.h);
-        p.shadow(raised, fade(t.shadow, 0.7), theme::RADIUS_LG, 22.0);
-        p.bordered(card, t.surface, theme::RADIUS_LG, 1.0, mix(t.border_strong, t.border_focus, appear));
+        asking(p, card);
         icon::draw(p, icon::LEAD, (card.x + 24.0, card.y + 25.0), 16.0, t.text);
         let mut title = p.layout(title, theme::LABEL, None);
         title.truncate(p.fonts, width - 64.0);
@@ -363,23 +407,22 @@ impl Shell {
             1 => "The lead asks for a session of yours".to_owned(),
             several => format!("The lead asks for {several} sessions of yours"),
         };
-        let card = Self::lead_card(p, ui, (x, bottom, width), 42.0 + tall + list + 56.0, &heading);
+        let since = p.here();
+        let card = Self::lead_card(p, (x, bottom, width), 42.0 + tall + list + 56.0, &heading);
         if let Some(why) = &why {
             let area = Rect::new(card.x + 42.0, card.y + 40.0, width - 58.0, tall - 14.0);
             let clip = p.push_clip(area);
             p.text(why, area.x, area.y, t.text_muted);
             p.set_clip(clip);
         }
-        let board = Rect::new(card.x + 16.0, card.y + 42.0 + tall, width - 32.0, list);
-        p.bordered(board, fade(t.hover, 0.0), theme::RADIUS, 1.0, t.border);
+        let board = Rect::new(card.x, card.y + 42.0 + tall, width, list);
         let mut open = None;
         for (at, (session, why)) in asked[..shown].iter().enumerate() {
             let row = Rect::new(board.x, board.y + at as f32 * ROW, board.w, ROW);
             let hovered = ui.hovered(row);
             let hover = ui.anim(id(("access-row", session)), f32::from(u8::from(hovered)));
-            p.rect(Rect::new(row.x + 1.0, row.y + 1.0, row.w - 2.0, row.h - 2.0), fade(t.hover, hover), theme::RADIUS);
             if at > 0 {
-                p.rect(Rect::new(row.x + 1.0, row.y, row.w - 2.0, 1.0), t.border, 0.0);
+                p.rect(Rect::new(row.x + 42.0, row.y, row.w - 60.0, 1.0), t.border, 0.0);
             }
             if let Some(mut worker) = self.worker(session, &[]) {
                 if asked.len() > 1 {
@@ -389,7 +432,7 @@ impl Shell {
                     self.provider_mark(p, provider, at, size, ink);
                 };
                 let look = RowLook { hover, state: Some(self.lead_color()), veil: self.config.streamer && !hovered };
-                session_row(p, ui, row, &worker, &mark, look);
+                asked_row(p, ui, row, &worker, &mark, look);
             }
             ui.tip(id(("access-open", session)), row, || Tip::text("Look at it first"));
             if hovered {
@@ -401,8 +444,8 @@ impl Shell {
         }
         if more > 0 {
             let row = board.y + shown as f32 * ROW;
-            p.rect(Rect::new(board.x + 1.0, row, board.w - 2.0, 1.0), t.border, 0.0);
-            p.label(&format!("and {more} more"), theme::TINY, board.x + 54.0, row + 7.0, t.text_faint);
+            p.rect(Rect::new(board.x + 42.0, row, board.w - 60.0, 1.0), t.border, 0.0);
+            p.label(&format!("and {more} more"), theme::TINY, board.x + 42.0, row + 7.0, t.text_faint);
         }
         if let Some(session) = open {
             self.open_session(&session, actions);
@@ -410,6 +453,7 @@ impl Shell {
         }
         let yes = if asked.len() == 1 { "Hand it over" } else { "Hand them over" };
         self.lead_answers(p, ui, card, (yes, None), actions);
+        come_up(p, ui, since, id(("lead-card", &heading)));
         card.y - 6.0
     }
 
@@ -432,18 +476,18 @@ impl Shell {
         } else {
             format!("The lead wants to start {} sessions", new.len())
         };
-        let card = Self::lead_card(p, ui, (x, bottom, width), 44.0 + list + 56.0, &heading);
-        let board = Rect::new(card.x + 16.0, card.y + 44.0, width - 32.0, list);
-        p.bordered(board, fade(t.hover, 0.0), theme::RADIUS, 1.0, t.border);
+        let since = p.here();
+        let card = Self::lead_card(p, (x, bottom, width), 42.0 + list + 56.0, &heading);
+        let board = Rect::new(card.x, card.y + 42.0, width, list);
         let mark = |p: &mut Painter, provider: &Connection, at: (f32, f32), size: f32, ink: Color| {
             self.provider_mark(p, provider, at, size, ink);
         };
         for (at, session) in new[..shown].iter().enumerate() {
             let row = Rect::new(board.x, board.y + at as f32 * ROW, board.w, ROW);
             if at > 0 {
-                p.rect(Rect::new(row.x + 1.0, row.y, row.w - 2.0, 1.0), t.border, 0.0);
+                p.rect(Rect::new(row.x + 42.0, row.y, row.w - 60.0, 1.0), t.border, 0.0);
             }
-            session_row(p, ui, row, &self.to_start(session), &mark, RowLook::default());
+            asked_row(p, ui, row, &self.to_start(session), &mark, RowLook::default());
             // All of what it is told, and where exactly it works.
             ui.tip(id(("brief", &session.id)), row, || {
                 let brief = session.led.as_ref().map(|led| led.waiting.as_str()).unwrap_or_default();
@@ -457,11 +501,12 @@ impl Shell {
         }
         if more > 0 {
             let row = board.y + shown as f32 * ROW;
-            p.rect(Rect::new(board.x + 1.0, row, board.w - 2.0, 1.0), t.border, 0.0);
-            p.label(&format!("and {more} more"), theme::TINY, board.x + 54.0, row + 7.0, t.text_faint);
+            p.rect(Rect::new(board.x + 42.0, row, board.w - 60.0, 1.0), t.border, 0.0);
+            p.label(&format!("and {more} more"), theme::TINY, board.x + 42.0, row + 7.0, t.text_faint);
         }
         let yes = if new.len() == 1 { "Start it".to_owned() } else { format!("Start {}", new.len()) };
         self.lead_answers(p, ui, card, (&yes, Some("Always in this chat")), actions);
+        come_up(p, ui, since, id(("lead-card", &heading)));
         card.y - 6.0
     }
 
@@ -484,7 +529,7 @@ impl Shell {
         }
         let working = workers.iter().filter(|worker| worker.stand == Stand::Working).count();
         let count = if working > 0 { format!("{working} at work") } else { workers.len().to_string() };
-        y = super::panel::section(p, (x, y, width), (icon::MESSAGE, "SESSIONS"), &count);
+        y = super::panel::section(p, (x, y, width), "Sessions", &count);
         let (mut open, mut stop, color) = (None, None, self.lead_color());
         for worker in workers.iter().take(WORKERS_SHOWN) {
             let row = Rect::new(x - 8.0, y - 4.0, width + 16.0, SIDE_ROW - 2.0);
@@ -774,7 +819,7 @@ impl Thread {
         if board.bottom() < view.y || board.y > view.bottom() || view.w <= 0.0 {
             return end;
         }
-        p.bordered(board, fade(t.surface, 0.55), theme::RADIUS_LG, 1.0, t.border);
+        p.rect(board, card_ground(&t), theme::RADIUS_LG);
         for (nth, &at) in calls.iter().enumerate() {
             let row = Rect::new(board.x, board.y + nth as f32 * ROW, board.w, ROW);
             let key = (told.base, at);

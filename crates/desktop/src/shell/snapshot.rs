@@ -2,6 +2,8 @@
 //! every scheme without opening the app. Run by hand:
 //! `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`
 //! `ATROXABOT_SNAPSHOT_SCALE=2` draws them at twice the pixels, as a high-density screen shows the app.
+//! `ATROXABOT_SNAPSHOT_THEMES=black,ocean` draws those themes only, and `ATROXABOT_SNAPSHOT_SCENES=welcome,chat`
+//! those scenes.
 
 use std::path::{Path, PathBuf};
 
@@ -58,14 +60,19 @@ const QUIET: u64 = 1_709_553_600;
 /// which end at four.
 const PEAK: u64 = 1_709_517_620;
 
+/// Whether `name` is among those the environment variable `list` asks for, which asks for all when it is not set.
+pub(super) fn asked_for(list: &str, name: &str) -> bool {
+    std::env::var(list).map_or(true, |asked| asked.split(',').any(|asked| asked.trim() == name))
+}
+
 /// The scale the snapshots are drawn at: 1, or what `ATROXABOT_SNAPSHOT_SCALE` asks for (1 to 4).
-fn scale() -> f32 {
+pub(super) fn scale() -> f32 {
     let asked = std::env::var("ATROXABOT_SNAPSHOT_SCALE").ok().and_then(|scale| scale.parse::<f32>().ok());
     asked.filter(|scale| (1.0..=4.0).contains(scale)).unwrap_or(1.0)
 }
 
 /// The size of a snapshot in pixels.
-fn pixel_size() -> (u32, u32) {
+pub(super) fn pixel_size() -> (u32, u32) {
     ((SIZE.0 as f32 * scale()).round() as u32, (SIZE.1 as f32 * scale()).round() as u32)
 }
 
@@ -85,7 +92,7 @@ fn draw_scenes() {
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
     let fonts = Fonts::load();
-    for scheme in Scheme::ALL {
+    for scheme in Scheme::ALL.into_iter().filter(|scheme| asked_for("ATROXABOT_SNAPSHOT_THEMES", scheme.key())) {
         let mut welcome = shell();
         welcome.current = None;
         welcome.files_picked(vec!["C:\\shots\\error.png".into(), "C:\\code\\parser\\notes.md".into()]);
@@ -514,6 +521,15 @@ fn draw_scenes() {
         };
         let mut slash = shell();
         slash.composer.editor.insert("/co");
+        // The same from the message box in the middle of the page of a session that has not begun.
+        let begun = |written: &str| {
+            let mut begun = shell();
+            begun.current = None;
+            begun.composer.editor.insert(written);
+            begun
+        };
+        let mut begins = begun("");
+        begins.open_menu(Menu::Model, Rect::new(1000.0, 477.0, 146.0, 30.0));
         // Between turns, Claude Code's guess at the next message waits in the empty message box; a long one is cut.
         let guessing = |guess: &str| {
             let mut guessing = shell();
@@ -755,8 +771,10 @@ fn draw_scenes() {
         // choice whose line is the longest.
         let mut out_of_limits = shell();
         out_of_limits.config.out_of_limits = Some("switch".to_owned());
-        out_of_limits.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Providers))));
-        out_of_limits.open_menu(Menu::OutOfLimits, Rect::new(865.0, 264.0, 280.0, 40.0));
+        let mut providers = Settings::new(Tab::Providers);
+        providers.at_end = true;
+        out_of_limits.modal = Some(Modal::Settings(Box::new(providers)));
+        out_of_limits.open_menu(Menu::OutOfLimits, Rect::new(916.0, 561.0, 246.0, 32.0));
         let mut diff = panel();
         let file = repository().files.remove(0);
         diff.modal = Some(Modal::Diff(Box::new(DiffView::new(file.clone()))));
@@ -790,10 +808,10 @@ fn draw_scenes() {
             shell.modal = Some(Modal::Settings(Box::new(Settings::new(tab))));
             shell
         };
-        // The Voice page of somebody who speaks to the app: a model on disk and loaded, keys, words of their
+        // The Dictation page of somebody who speaks to the app: a model on disk and loaded, keys, words of their
         // own, a provider that tidies; and the models to choose from, one of them on its way down.
         let speaks = |choosing: bool| {
-            let mut shell = settings(Tab::Voice);
+            let mut shell = settings(Tab::Dictation);
             let speech = &mut shell.config.speech;
             "parakeet-unified-en".clone_into(&mut speech.model);
             "Ctrl+Space".clone_into(&mut speech.shortcut);
@@ -835,10 +853,10 @@ fn draw_scenes() {
             shell
         };
         let mut speech_language = speaks(false);
-        speech_language.open_menu(Menu::SpeechLanguage, Rect::new(905.0, 330.0, 240.0, 40.0));
+        speech_language.open_menu(Menu::SpeechLanguage, Rect::new(1078.0, 241.0, 84.0, 32.0));
         // What becomes of the other programs' sound while the user speaks.
-        let mut speech_quiet = written(false);
-        speech_quiet.open_menu(Menu::SpeechQuiet, Rect::new(905.0, 274.0, 240.0, 40.0));
+        let mut speech_quiet = speaks(false);
+        speech_quiet.open_menu(Menu::SpeechQuiet, Rect::new(1066.0, 685.0, 96.0, 32.0));
         // The user speaks to the message box: what is heard so far, what may still change, and the row
         // that ends it; then the same while it is written down and tidied.
         let speaking = |heard: (&str, &str), phase: u8| {
@@ -846,8 +864,11 @@ fn draw_scenes() {
             shell.speak_for_a_picture(heard, phase);
             shell
         };
+        // What else can be done with an account, behind its dots.
+        let mut behind_dots = settings(Tab::Providers);
+        behind_dots.open_menu(Menu::Provided(0), Rect::new(1133.0, 279.0, 28.0, 28.0));
         let mut notify_when = settings(Tab::Notifications);
-        notify_when.open_menu(Menu::NotifyWhen, Rect::new(905.0, 330.0, 240.0, 40.0));
+        notify_when.open_menu(Menu::NotifyWhen, Rect::new(990.0, 249.0, 172.0, 32.0));
         // Updating the app, a click at a time: a newer version is out, comes down, waits for a restart; and a
         // download that could not be saved.
         let updating = |state: Updater| {
@@ -859,8 +880,8 @@ fn draw_scenes() {
         let downloading = Updater::Downloading { release: Release::unnamed(newer()), done: 43, size: 100 };
         let unwritable = "AtroxaBot cannot write to the folder it runs from (C:\\Program Files\\AtroxaBot): Access is \
             denied. Install the newest release instead.";
-        // Neither Claude Code nor Codex installed: each account offers its maker's installer; and the
-        // General page while Claude Code's installer is open in its terminal.
+        // Neither Claude Code nor Codex installed: each offers its maker's installer; and while Claude Code's
+        // is open in its terminal.
         let uninstalled = |tab: Tab| {
             let mut shell = settings(tab);
             for account in [Connection::CLAUDE_AGENT, "work"] {
@@ -870,18 +891,18 @@ fn draw_scenes() {
             shell.acp_info("agy", Err(AcpError::NotFound));
             shell
         };
-        // The General page at its foot, where Claude Code's row is.
+        // A page at its foot.
         let foot = |mut shell: Shell| {
             if let Some(Modal::Settings(settings)) = &mut shell.modal {
                 settings.at_end = true;
             }
             shell
         };
-        let mut installing = foot(uninstalled(Tab::General));
+        let mut installing = uninstalled(Tab::Providers);
         installing.installing(Cli::Claude);
         // The close button's choices, open under their dropdown.
         let mut closing = settings(Tab::General);
-        closing.open_menu(Menu::Close, Rect::new(905.0, 432.0, 240.0, 40.0));
+        closing.open_menu(Menu::Close, Rect::new(967.0, 295.0, 195.0, 32.0));
         // Streaming: the accounts show their plans and no addresses, in the settings and the top bar's menu.
         let mut private = settings(Tab::Providers);
         private.config.streamer = true;
@@ -1090,7 +1111,7 @@ fn draw_scenes() {
         worktree_menu.open_menu(Menu::Folder, Rect::new(934.0, 47.0, 98.0, 30.0));
         let mut worktrees = in_worktree();
         worktrees.config.panel = false;
-        worktrees.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Worktrees))));
+        worktrees.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Sessions))));
         // An agent on a Codex account: its models, each with the efforts Codex lists for it.
         let mut codex_models = shell();
         let on_codex = Agent {
@@ -1334,12 +1355,16 @@ fn draw_scenes() {
             ("server-form", server_form),
             ("server-page", server_page),
             ("slash", slash),
+            ("welcome-slash", begun("/co")),
+            ("welcome-long", begun(&"One line of it.\n".repeat(12))),
+            ("welcome-model", begins),
             ("mention", mention),
             ("tasks", tasks()),
             ("panel-first-turn", first()),
             ("queued", queued),
             ("limit-wait", spent),
             ("menu-out-of-limits", out_of_limits),
+            ("menu-provided", behind_dots),
             ("menu-branch", branch),
             ("diff", diff),
             ("diff-commit", commit_diff),
@@ -1350,6 +1375,9 @@ fn draw_scenes() {
             ("reply-pictures", shown),
             ("menu-autonomy", autonomy),
             ("settings-general", settings(Tab::General)),
+            ("settings-appearance", settings(Tab::Appearance)),
+            ("settings-sessions", settings(Tab::Sessions)),
+            ("settings-calls", settings(Tab::Calls)),
             ("menu-close", closing),
             ("suggestion", suggested),
             ("suggestion-long", suggested_long),
@@ -1360,20 +1388,19 @@ fn draw_scenes() {
             ("settings-providers", settings(Tab::Providers)),
             ("settings-providers-private", private),
             ("settings-providers-missing", uninstalled(Tab::Providers)),
-            ("settings-general-missing", foot(uninstalled(Tab::General))),
-            ("settings-general-installing", installing),
+            ("settings-providers-installing", installing),
             ("menu-provider-private", private_menu),
             ("streamer-off", streamed(false)),
             ("streamer-on", streamed(true)),
             ("streamer-folders", streamed_folders),
             ("streamer-spotlight", streamed_search),
             ("streamer-settings", streamed_settings),
-            ("settings-voice", settings(Tab::Voice)),
-            ("settings-voice-speaking", speaks(false)),
-            ("settings-voice-foot", foot(speaks(false))),
-            ("settings-voice-words", written(false)),
-            ("settings-voice-word", written(true)),
-            ("settings-voice-models", speaks(true)),
+            ("settings-dictation", settings(Tab::Dictation)),
+            ("settings-dictation-speaking", speaks(false)),
+            ("settings-dictation-foot", foot(speaks(false))),
+            ("settings-dictation-words", written(false)),
+            ("settings-dictation-word", written(true)),
+            ("settings-dictation-models", speaks(true)),
             ("menu-speech-language", speech_language),
             ("menu-speech-quiet", speech_quiet),
             ("speaking", speaking(("Take the parser apart and", " look at how it"), 0)),
@@ -1383,30 +1410,28 @@ fn draw_scenes() {
             ("settings-notifications", settings(Tab::Notifications)),
             ("menu-notify-when", notify_when),
             ("settings-notifications-foot", foot(settings(Tab::Notifications))),
-            ("settings-general-foot", foot(settings(Tab::General))),
             ("settings-integrations", connected),
             ("settings-skills", skilled(None)),
             ("skills-repository", skilled(Some(0))),
             ("settings-skills-updates", behind),
             ("add-provider", adding(Tab::Providers, Adding::PickProvider)),
             ("add-provider-pick", foot(adding(Tab::Providers, Adding::PickProvider))),
-            ("add-provider-key", adding(Tab::Providers, Adding::Provider(super::settings::preset("OpenRouter")))),
+            ("add-provider-key", adding(Tab::Providers, Adding::Provider(super::providers::preset("OpenRouter")))),
             ("add-account", adding(Tab::Providers, Adding::Account(ConnectionKind::ClaudeAgent))),
             ("add-codex-account", adding(Tab::Providers, Adding::Account(ConnectionKind::Codex))),
             ("add-account-pick", pick),
             ("settings-providers-fresh", fresh(Tab::Providers)),
-            ("settings-general-fresh", foot(fresh(Tab::General))),
             // The foot of the providers: the Antigravity accounts, as they are, while one is added and without
             // Antigravity installed.
             ("settings-providers-end", foot(settings(Tab::Providers))),
             ("add-antigravity-account", foot(adding(Tab::Providers, Adding::Account(ConnectionKind::Antigravity)))),
             ("add-grok-account", foot(adding(Tab::Providers, Adding::Account(ConnectionKind::Grok)))),
             ("settings-providers-end-missing", foot(uninstalled(Tab::Providers))),
-            ("settings-worktrees", worktrees),
+            ("settings-sessions-worktrees", worktrees),
             ("menu-folder-worktree", worktree_menu),
             ("panel-worktree", in_worktree()),
             ("menu-model-codex", codex_models),
-            ("add-voice", adding(Tab::Voice, Adding::Voice(1))),
+            ("add-voice", adding(Tab::Calls, Adding::Voice(1))),
             ("add-mcp", adding(Tab::Integrations, Adding::Mcp(false))),
             ("agent", editor),
             ("agent-delete", leaving),
@@ -1474,12 +1499,24 @@ fn draw_scenes() {
             }
         });
         write_png(&dir.join(format!("pill-{}.png", scheme.key())), pixel_size(), &pixels);
+        let mut small = shell();
+        small.current = None;
+        let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, ui, view| {
+            small.draw(p, ui, Rect::new(view.x, view.y, 820.0, 560.0), scheme, &mut Vec::new());
+        });
+        write_png(&dir.join(format!("welcome-narrow-{}.png", scheme.key())), pixel_size(), &pixels);
         // The smallest window: no room beside the session, so the side panel floats over it.
         let mut narrow = panel();
         let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, ui, view| {
             narrow.draw(p, ui, Rect::new(view.x, view.y, 820.0, 560.0), scheme, &mut Vec::new());
         });
         write_png(&dir.join(format!("panel-narrow-{}.png", scheme.key())), pixel_size(), &pixels);
+        // The settings in the smallest window: the page scrolls, the list of pages stays whole.
+        let mut small = settings(Tab::Providers);
+        let pixels = frame(&mut gpu, &fonts, scheme, (-1.0, -1.0), &mut |p, ui, view| {
+            small.draw(p, ui, Rect::new(view.x, view.y, 820.0, 560.0), scheme, &mut Vec::new());
+        });
+        write_png(&dir.join(format!("settings-narrow-{}.png", scheme.key())), pixel_size(), &pixels);
         // There, with tasks too, it is taller than the window: scrolled down to its end.
         let mut scrolled = tasks();
         let mut draw = |shell: &mut Shell| {
@@ -1503,7 +1540,7 @@ fn snapshots_of_the_lead() {
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
     let fonts = Fonts::load();
-    for scheme in Scheme::ALL {
+    for scheme in Scheme::ALL.into_iter().filter(|scheme| asked_for("ATROXABOT_SNAPSHOT_THEMES", scheme.key())) {
         for (name, mut shell, mouse) in super::lead_scenes::scenes() {
             save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, mouse);
         }
@@ -1518,7 +1555,7 @@ fn snapshots_of_speaking() {
     let Some(mut gpu) = Offscreen::new() else { return };
     std::fs::create_dir_all(&dir).expect("snapshot folder");
     let fonts = Fonts::load();
-    for scheme in Scheme::ALL {
+    for scheme in Scheme::ALL.into_iter().filter(|scheme| asked_for("ATROXABOT_SNAPSHOT_THEMES", scheme.key())) {
         for (name, mut shell) in super::place_scenes::scenes() {
             save(&mut gpu, &fonts, scheme, (&dir, name), &mut shell, (-1.0, -1.0));
         }
@@ -1534,6 +1571,9 @@ fn save(
     shell: &mut Shell,
     mouse: (f32, f32),
 ) {
+    if !asked_for("ATROXABOT_SNAPSHOT_SCENES", name) {
+        return;
+    }
     settle(shell);
     let pixels = frame(gpu, fonts, scheme, mouse, &mut |p, ui, view| {
         shell.draw(p, ui, view, scheme, &mut Vec::new());

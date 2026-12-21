@@ -49,7 +49,7 @@ fn worded() -> Shell {
     let mut shell = shell();
     "parakeet-unified-en".clone_into(&mut shell.config.speech.model);
     shell.speech.find(vec!["parakeet-unified-en"], Vec::new());
-    let mut page = Settings::new(Tab::Voice);
+    let mut page = Settings::new(Tab::Dictation);
     page.add(Adding::Word);
     page.scroll.shift(1040.0);
     shell.modal = Some(Modal::Settings(Box::new(page)));

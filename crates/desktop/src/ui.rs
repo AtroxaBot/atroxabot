@@ -9,7 +9,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::editor::Editor;
-use crate::paint::{Painter, Rect, fade, mix};
+use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::TextLayout;
 use crate::theme;
 use crate::tip::Tip;
@@ -49,6 +49,8 @@ pub struct Ui {
     pub cursor: CursorIcon,
     /// An overlay covering this area swallows hover for widgets beneath it.
     pub blocker: Option<Rect>,
+    /// While set, only what is within this area answers the mouse: a page that scrolls under something.
+    pub within: Option<Rect>,
     /// Set when something is mid-animation and needs another frame.
     pub animating: bool,
     /// The system asks for less motion: what shows that something works holds still ([`Ui::motion`]).
@@ -58,6 +60,8 @@ pub struct Ui {
     pub held: bool,
     /// Animated values with the frame they were last used in.
     anims: HashMap<u64, (f32, u64)>,
+    /// Values on a spring with the frame they were last used in.
+    springs: HashMap<u64, (Spring, u64)>,
     frame: u64,
     /// What the mouse rests on that has a tooltip, and since when.
     resting: Option<(u64, f32)>,
@@ -69,6 +73,34 @@ pub struct Ui {
 
 /// How long the mouse rests on something before its tooltip shows, in seconds.
 const TIP_DELAY: f32 = 0.45;
+
+/// How long a spring takes to answer, in seconds: what moves is as good as there after this long, and wholly
+/// a moment later. Quick enough that nothing is waited for.
+const RESPONSE: f32 = 0.26;
+
+/// A value on its way: where it is and how fast it goes. It is pulled to its target by a spring that is
+/// damped exactly enough not to swing past it, so it sets off gently, is quickest in the middle and comes to
+/// rest softly; sent somewhere else on its way, it turns without a jolt.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Spring {
+    at: f32,
+    speed: f32,
+}
+
+impl Spring {
+    /// Where it is `dt` seconds later on its way to `target`: worked out exactly, so that a frame that took
+    /// long lands where several short ones would have. Within `near` of the target it is there.
+    fn step(&mut self, target: f32, dt: f32, near: f32) {
+        let pull = std::f32::consts::TAU / RESPONSE;
+        let (gap, left) = (self.at - target, (-pull * dt).exp());
+        let turn = self.speed + pull * gap;
+        self.at = target + (gap + turn * dt) * left;
+        self.speed = (self.speed - pull * turn * dt) * left;
+        if (self.at - target).abs() < near && self.speed.abs() < near * pull {
+            *self = Self { at: target, speed: 0.0 };
+        }
+    }
+}
 
 impl Ui {
     /// Prepares for a new frame.
@@ -85,6 +117,7 @@ impl Ui {
         // Forget widgets that were not drawn last frame so the map stays small.
         let frame = self.frame;
         self.anims.retain(|_, (_, used)| *used == frame);
+        self.springs.retain(|_, (_, used)| *used == frame);
         self.frame += 1;
     }
 
@@ -114,7 +147,10 @@ impl Ui {
     /// Whether the mouse is over `rect` and not over an overlay.
     #[must_use]
     pub fn hovered(&self, rect: Rect) -> bool {
-        rect.contains(self.mouse) && !self.held && !self.blocker.is_some_and(|b| b.contains(self.mouse))
+        rect.contains(self.mouse)
+            && !self.held
+            && !self.blocker.is_some_and(|b| b.contains(self.mouse))
+            && self.within.is_none_or(|area| area.contains(self.mouse))
     }
 
     /// Whether `rect` was clicked (pressed and released inside) this frame.
@@ -146,6 +182,48 @@ impl Ui {
     /// it: how far it still lags says that `target` just changed, for what should be noticed.
     pub fn drift(&mut self, id: u64, target: f32) -> f32 {
         self.ease_at(id, (target, target), 3.0)
+    }
+
+    /// The share (0 to 1) stored under `id`, on a spring to `target`: how far something is open, there or
+    /// chosen. The first time it is at its target already.
+    pub fn spring(&mut self, id: u64, target: f32) -> f32 {
+        self.pull(id, (target, target), 0.002)
+    }
+
+    /// From 0 to 1 on a spring from the first frame `id` is drawn in ([`Ui::appear`], for what moves).
+    pub fn arrive(&mut self, id: u64) -> f32 {
+        self.pull(id, (1.0, 0.0), 0.002)
+    }
+
+    /// The place or length in logical pixels stored under `id`, on a spring to `target`: what changes places
+    /// glides there. The first time it is there already.
+    pub fn glide(&mut self, id: u64, target: f32) -> f32 {
+        self.pull(id, (target, target), 0.2)
+    }
+
+    /// Puts what glides under `id` at `at`, where the user holds it: let go, it glides on from there.
+    pub fn hold(&mut self, id: u64, at: f32) {
+        self.springs.insert(id, (Spring { at, speed: 0.0 }, self.frame));
+    }
+
+    /// The colour stored under `id`, blending to `target` as the other one's is asked for.
+    pub fn blend(&mut self, id: u64, target: Color) -> Color {
+        std::array::from_fn(|at| self.pull(id.wrapping_add(at as u64), (target[at], target[at]), 0.002).clamp(0.0, 1.0))
+    }
+
+    /// Moves the value under `id` (starting at `initial`) towards `target` on its spring. With less motion
+    /// asked for it is there at once.
+    fn pull(&mut self, id: u64, (target, initial): (f32, f32), near: f32) -> f32 {
+        let first = if self.still { target } else { initial };
+        let (spring, used) = self.springs.entry(id).or_insert((Spring { at: first, speed: 0.0 }, self.frame));
+        *used = self.frame;
+        if self.still {
+            *spring = Spring { at: target, speed: 0.0 };
+        } else if *spring != (Spring { at: target, speed: 0.0 }) {
+            spring.step(target, self.dt, near);
+            self.animating = true;
+        }
+        spring.at
     }
 
     /// Eases the value under `id` (starting at `initial`) towards `target`.
@@ -253,6 +331,12 @@ pub mod icon {
     pub const BRAIN: char = '\u{e3c6}';
     /// A tick.
     pub const CHECK: char = '\u{e06c}';
+    /// Two chevrons, up and down: one of several, to change.
+    pub const CHEVRONS: char = '\u{e211}';
+    /// Three dots: what else can be done with it.
+    pub const MORE: char = '\u{e0b6}';
+    /// A palette: how the app looks.
+    pub const PALETTE: char = '\u{e1dd}';
     /// Chevron pointing down.
     pub const CHEVRON_DOWN: char = '\u{e06d}';
     /// Chevron pointing left: back.
@@ -331,8 +415,6 @@ pub mod icon {
     pub const ZAP: char = '\u{e1b4}';
     /// A plug: connections.
     pub const PLUG: char = '\u{e37f}';
-    /// Sound bars: voice.
-    pub const AUDIO: char = '\u{e55a}';
     /// A list.
     pub const LIST: char = '\u{e106}';
     /// A wrench: a tool.
@@ -357,18 +439,8 @@ pub mod icon {
     pub const BELL: char = '\u{e059}';
     /// A circled question mark: a question.
     pub const QUESTION: char = '\u{e082}';
-    /// A gauge: a limit.
-    pub const GAUGE: char = '\u{e1bf}';
-    /// A loudspeaker: sound.
-    pub const VOLUME: char = '\u{e1ab}';
     /// An hourglass: how long something takes.
     pub const HOURGLASS: char = '\u{e296}';
-    /// A window: the app's own.
-    pub const APP_WINDOW: char = '\u{e426}';
-    /// A cup of coffee: stay awake.
-    pub const COFFEE: char = '\u{e096}';
-    /// A screen: what is on it.
-    pub const MONITOR: char = '\u{e11d}';
     /// A pull request, open.
     pub const PULL: char = '\u{e0e5}';
     /// A pull request, a draft.
@@ -381,40 +453,10 @@ pub mod icon {
     pub const ROUTE: char = '\u{e53e}';
     /// A hexagon: a model maker's own API.
     pub const HEXAGON: char = '\u{e0f3}';
-    /// A flame: a streak.
-    pub const FLAME: char = '\u{e0d2}';
     /// A speech bubble: a session.
     pub const MESSAGE: char = '\u{e117}';
-    /// Layers: the context, or a cache.
-    pub const LAYERS: char = '\u{e529}';
-    /// A pulse line: activity.
-    pub const ACTIVITY: char = '\u{e038}';
-    /// A keyboard: keys to press.
-    pub const KEYBOARD: char = '\u{e284}';
-    /// Two scripts: the language spoken.
-    pub const LANGUAGES: char = '\u{e0fe}';
-    /// A letter: what is typed.
-    pub const TYPE: char = '\u{e198}';
-    /// The space bar.
-    pub const SPACE: char = '\u{e3dd}';
-    /// An eraser: what is left out.
-    pub const ERASER: char = '\u{e28f}';
-    /// An arrow down and back to the left: a new line.
-    pub const NEW_LINE: char = '\u{e0a1}';
-    /// A speaker with one wave: sound that is lowered.
-    pub const VOLUME_LOW: char = '\u{e1aa}';
-    /// A stopwatch: for how long.
-    pub const TIMER: char = '\u{e1e0}';
-    /// A chip: the processor.
-    pub const CPU: char = '\u{e0a9}';
     /// Two bars: pause.
     pub const PAUSE: char = '\u{e12e}';
-    /// A padlock: held in place.
-    pub const LOCK: char = '\u{e10b}';
-    /// A book: words of one's own.
-    pub const BOOK: char = '\u{e05e}';
-    /// A wallet: what an account has left to spend.
-    pub const WALLET: char = '\u{e204}';
 }
 
 /// A square ghost button showing `glyph`, faint until hovered. Returns
@@ -439,6 +481,8 @@ pub enum ButtonStyle {
     Primary,
     /// Outlined neutral.
     Secondary,
+    /// Neutral without an outline, for what stands on a sheet.
+    Soft,
     /// Text only until hovered.
     Ghost,
     /// Outlined in the danger colour, for destructive actions.
@@ -454,14 +498,17 @@ pub fn button(p: &mut Painter, ui: &mut Ui, rect: Rect, label: &str, style: Butt
     let text_color = match style {
         _ if !enabled => t.text_faint,
         ButtonStyle::Primary => t.on_accent,
-        ButtonStyle::Secondary => t.text,
+        ButtonStyle::Secondary | ButtonStyle::Soft => t.text,
         ButtonStyle::Ghost => mix(t.text_muted, t.text, hover),
         ButtonStyle::Danger => t.danger,
     };
     match style {
-        ButtonStyle::Primary if enabled => p.rect(rect, fade(t.accent, 1.0 - 0.12 * hover), radius),
+        ButtonStyle::Primary if enabled => p.pressable(rect, t.accent, radius, hover),
         ButtonStyle::Primary => p.rect(rect, t.hover, radius),
         ButtonStyle::Secondary => p.bordered(rect, mix(t.surface, t.hover, hover), radius, 1.0, t.border_strong),
+        ButtonStyle::Soft => {
+            p.rect(rect, fade(t.text, (0.08 + 0.05 * hover) * if enabled { 1.0 } else { 0.5 }), radius);
+        }
         ButtonStyle::Ghost => p.rect(rect, fade(t.hover, hover), radius),
         ButtonStyle::Danger => {
             p.bordered(rect, fade(t.danger, 0.1 * hover), radius, 1.0, fade(t.danger, 0.45 + 0.3 * hover));
@@ -594,7 +641,7 @@ pub fn edit_secret(editor: &mut Editor, event: &KeyEvent, mods: ModifiersState, 
 mod tests {
     use winit::keyboard::{Key, NamedKey};
 
-    use super::{Editor, ModifiersState, Rect, TIP_DELAY, Tip, Ui, edit, icon, takes_text};
+    use super::{Editor, ModifiersState, Rect, Spring, TIP_DELAY, Tip, Ui, edit, icon, takes_text};
     use crate::text::{FontId, Fonts, TextLayout};
     use crate::theme;
 
@@ -620,6 +667,65 @@ mod tests {
         // Pasting and selecting put nothing on the clipboard; without the modifier the letter is typed.
         assert!(!takes_text(&typed("v"), true) && !takes_text(&typed("a"), true));
         assert!(!takes_text(&typed("c"), false) && !takes_text(&Key::Named(NamedKey::Copy), false));
+    }
+
+    /// Where the spring under `id` 1 is, frame by frame of `dt` seconds, sent to 100 from 0.
+    fn way(ui: &mut Ui, dt: f32, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|_| {
+                ui.begin(dt, 0.0);
+                ui.glide(1, 100.0)
+            })
+            .collect()
+    }
+
+    /// An interface in which the spring under `id` 1 is at 0.
+    fn at_rest() -> Ui {
+        let mut ui = Ui::default();
+        ui.begin(0.016, 0.0);
+        assert!(ui.glide(1, 0.0).abs() < f32::EPSILON && !ui.animating, "the first time it is there already");
+        ui
+    }
+
+    #[test]
+    fn a_spring_goes_gently_quickly_and_never_past() {
+        let mut ui = at_rest();
+        let way = way(&mut ui, 1.0 / 60.0, 60);
+        assert!(way.windows(2).all(|two| two[1] >= two[0]) && way.iter().all(|at| *at <= 100.0), "{way:?}");
+        // It sets off gently: the first frame is not a jump, and the one after it goes further.
+        assert!(way[0] < 9.0 && way[1] - way[0] > way[0], "{way:?}");
+        assert!(way[15] > 98.0, "as good as there in a quarter of a second: {}", way[15]);
+        assert!((way[40] - 100.0).abs() < f32::EPSILON && !ui.animating, "and at rest it asks for no more frames");
+    }
+
+    #[test]
+    fn a_spring_lands_in_the_same_place_whatever_the_screen_shows() {
+        let after = |dt: f32, frames: usize| way(&mut at_rest(), dt, frames)[frames - 1];
+        let (slow, fast) = (after(0.05, 2), after(0.1 / 24.0, 24));
+        assert!((slow - fast).abs() < 0.5, "{slow} at 20 frames a second, {fast} at 240");
+    }
+
+    #[test]
+    fn a_spring_turns_without_a_jolt_and_holds_still_when_asked() {
+        let mut ui = at_rest();
+        let up = way(&mut ui, 1.0 / 120.0, 8);
+        ui.begin(1.0 / 120.0, 0.0);
+        let turned = ui.glide(1, 0.0);
+        assert!(turned > up[7], "it still goes on a moment: {turned} after {}", up[7]);
+        // What the user holds is where they hold it, and goes on from there.
+        ui.hold(1, 40.0);
+        ui.begin(1.0 / 120.0, 0.0);
+        let let_go = ui.glide(1, 0.0);
+        assert!((35.0..40.0).contains(&let_go), "{let_go}");
+        // Less motion: there at once, and nothing asks for another frame.
+        ui.still = true;
+        ui.begin(1.0 / 120.0, 0.0);
+        assert!((ui.glide(1, 100.0) - 100.0).abs() < f32::EPSILON && (ui.arrive(2) - 1.0).abs() < f32::EPSILON);
+        assert!(!ui.animating);
+        // A step of no time moves nothing.
+        let mut spring = Spring { at: 3.0, speed: 0.0 };
+        spring.step(10.0, 0.0, 0.2);
+        assert!((spring.at - 3.0).abs() < 1e-5);
     }
 
     #[test]
@@ -692,7 +798,6 @@ mod tests {
             icon::SHIELD,
             icon::ZAP,
             icon::PLUG,
-            icon::AUDIO,
             icon::LIST,
             icon::WRENCH,
             icon::ALERT,
@@ -705,35 +810,15 @@ mod tests {
             icon::FORK,
             icon::BELL,
             icon::QUESTION,
-            icon::GAUGE,
-            icon::VOLUME,
-            icon::NEW_LINE,
-            icon::VOLUME_LOW,
             icon::HOURGLASS,
-            icon::APP_WINDOW,
-            icon::COFFEE,
-            icon::MONITOR,
             icon::PULL,
             icon::PULL_DRAFT,
             icon::PULL_CLOSED,
             icon::MERGE,
             icon::ROUTE,
             icon::HEXAGON,
-            icon::FLAME,
             icon::MESSAGE,
-            icon::LAYERS,
-            icon::ACTIVITY,
-            icon::KEYBOARD,
-            icon::LANGUAGES,
-            icon::TYPE,
-            icon::SPACE,
-            icon::ERASER,
-            icon::TIMER,
-            icon::CPU,
             icon::PAUSE,
-            icon::LOCK,
-            icon::BOOK,
-            icon::WALLET,
             icon::LEAD,
             icon::SEND,
         ];

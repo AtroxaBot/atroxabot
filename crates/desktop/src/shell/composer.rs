@@ -18,7 +18,7 @@ use winit::window::CursorIcon;
 use super::lead::Facing;
 use super::menu::{Menu, effort_label, folder_name};
 use super::question::{self, QuestionForm};
-use super::widgets::Scroll;
+use super::widgets::{Scroll, asking, come_up};
 use super::{Account, AcpAccount, Shell};
 use crate::app::Action;
 use crate::editor::Editor;
@@ -337,6 +337,7 @@ impl Shell {
         // What the user says stands at the caret as it is heard, like what an input method composes.
         let speaking = self.speaking_to_the_box();
         let live = self.live_words();
+        let (works, color) = (self.thread().is_some_and(|thread| thread.busy), Self::color_of(agent));
         let composer = &mut self.composer;
 
         // With an input method composing, show its text at the caret.
@@ -422,7 +423,15 @@ impl Shell {
         let focus = ui.anim(id("composer-focus"), f32::from(u8::from(typing)));
         let raised = Rect::new(card.x + 8.0, card.y + 10.0, card.w - 16.0, card.h);
         p.shadow_under(raised, fade(t.shadow, 0.8), theme::RADIUS_LG, 28.0, (card, theme::RADIUS_LG, t.surface));
-        p.bordered(card, t.surface, theme::RADIUS_LG, 1.0, mix(t.border_strong, t.border_focus, focus * 0.6));
+        // While the agent works, its light falls from behind the box.
+        let glow = ui.spring(id("composer-glow"), f32::from(u8::from(works)));
+        if glow > 0.0 {
+            let behind = Rect::new(card.x + 14.0, card.y + 10.0, card.w - 28.0, card.h - 20.0);
+            p.shadow(behind, fade(color, glow * if t.is_light() { 0.32 } else { 0.17 }), 30.0, 44.0);
+        }
+        let edge = mix(t.border, t.border_strong, 0.4 + 0.6 * focus);
+        let lit = mix(edge, t.text, if t.is_light() { 0.02 } else { 0.10 });
+        p.raised(card, t.surface, theme::RADIUS_LG, (lit, edge));
 
         let clip = p.push_clip(Rect::new(text_area.x - 2.0, text_area.y, text_area.w + 4.0, text_area.h));
         let selection = self.composer.editor.selection();
@@ -456,12 +465,12 @@ impl Shell {
                 let (from, to) = (range.start.max(start), range.end.min(end));
                 if from < to {
                     let (x0, x1) = (layout.caret(from).0, layout.caret(to).0);
-                    p.rect(Rect::new(origin.0 + x0, origin.1 + y + line_h - 5.0, x1 - x0, 1.5), t.accent, 0.0);
+                    p.rect(Rect::new(origin.0 + x0, origin.1 + y + line_h - 5.0, x1 - x0, 1.5), t.mark, 0.0);
                 }
             }
         }
         if ui.caret_visible() && (selection.is_empty() || preedit.is_some()) && typing {
-            p.rect(Rect::new(origin.0 + caret_x - 1.0, origin.1 + caret_y + 3.0, 2.0, line_h - 6.0), t.accent, 0.0);
+            p.rect(Rect::new(origin.0 + caret_x - 1.0, origin.1 + caret_y + 3.0, 2.0, line_h - 6.0), t.mark, 0.0);
         }
         p.set_clip(clip);
         let content_h = layout.height();
@@ -484,7 +493,7 @@ impl Shell {
         let waiting = self.draw_queue(p, ui, (x, led, width), actions);
         let top = if waiting < card.y - 8.0 { waiting } else { card.y };
         let over = (x, waiting - 2.0, width);
-        match self.facing() {
+        let drawn = match self.facing() {
             // A question is answered on a card of its own.
             Some(Facing::Ask { session, ask, passed }) if self.asks_question(&session, &ask) => {
                 let Some(mut form) = self.question.take() else { return top };
@@ -523,7 +532,10 @@ impl Shell {
             Some(Facing::Access(asked)) => self.draw_access(p, ui, over, &asked, actions),
             Some(Facing::Start(new)) => self.draw_starts(p, ui, over, &new, actions),
             None => top,
-        }
+        };
+        // The conversation makes room for what comes over the box, and takes it back, in one movement.
+        let page = id(("over-the-box", self.current.as_deref()));
+        card.y - ui.glide(page, card.y - drawn)
     }
 
     /// What stands under the text of the message box `card`, in the row whose top is `item_y`: files to
@@ -569,7 +581,7 @@ impl Shell {
             p.rect(send, mix(t.hover, t.active, hover), 15.0);
             p.rect(Rect::new(send.x + 10.0, send.y + 10.0, 10.0, 10.0), t.text, 2.5);
         } else if ready {
-            p.rect(send, fade(t.accent, 1.0 - 0.12 * hover), 15.0);
+            p.pressable(send, t.accent, 15.0, hover);
             icon::draw(p, icon::ARROW_UP, center, 18.0, t.on_accent);
         } else {
             p.rect(send, t.hover, 15.0);
@@ -1086,14 +1098,13 @@ impl Shell {
         let said = p.layout(said.trim(), theme::SMALL, Some(width - 60.0));
         let said_h = if said.width() > 0.0 { said.height().min(4.0 * said.line_height()).ceil() + 8.0 } else { 0.0 };
         let about = if ask.summary.is_empty() { ask.input.as_str() } else { ask.summary.as_str() };
-        let about = p.layout(about, Style::mono(12.5), Some(width - 64.0));
+        let about = p.layout(about, Style::mono(12.5), Some(width - 62.0));
         let about_h = about.height().min(4.0 * about.line_height());
-        let tall = 58.0 + said_h + about_h + 52.0;
+        let under = if ask.reason.is_empty() || ask.reason == ask.summary { 46.0 } else { 58.0 };
+        let tall = under + said_h + about_h + 58.0;
         let card = Rect::new(x, bottom - tall, width, tall);
-        let appear = ui.appear(id(("ask", &ask.id)));
-        let raised = Rect::new(card.x + 8.0, card.y + 8.0, card.w - 16.0, card.h);
-        p.shadow(raised, fade(t.shadow, 0.7), theme::RADIUS_LG, 22.0);
-        p.bordered(card, t.surface, theme::RADIUS_LG, 1.0, mix(t.border_strong, t.border_focus, appear));
+        let since = p.here();
+        asking(p, card);
         // What an MCP server asks for is its own: a page to open, or a go-ahead.
         let server = !ask.from.is_empty();
         let mark = if !ask.link.is_empty() {
@@ -1122,12 +1133,11 @@ impl Shell {
             p.text(&said, card.x + 42.0, card.y + 52.0 - up, t.text_muted);
             p.set_clip(clip);
         }
-        // Where nothing stands under the title but the lead's words, the frame comes up with them.
-        let up = if said_h > 0.0 && (ask.reason.is_empty() || ask.reason == ask.summary) { 12.0 } else { 0.0 };
-        let frame = Rect::new(card.x + 16.0, card.y + 54.0 - up + said_h, width - 32.0, about_h + 12.0);
-        p.bordered(frame, t.code_bg, theme::RADIUS_SM, 1.0, t.border);
-        let clip = p.push_clip(frame);
-        p.text(&about, frame.x + 10.0, frame.y + 6.0, t.text_muted);
+        // What it wants to do stands in line with the title. Where nothing stands between them, it comes up.
+        let up = if ask.reason.is_empty() || ask.reason == ask.summary { 12.0 } else { 0.0 };
+        let at = (card.x + 42.0, card.y + 58.0 - up + said_h);
+        let clip = p.push_clip(Rect::new(at.0, at.1, width - 58.0, about_h));
+        p.text(&about, at.0, at.1, t.text);
         p.set_clip(clip);
 
         let y = card.bottom() - 42.0;
@@ -1164,6 +1174,7 @@ impl Shell {
         if let Some(verdict) = verdict {
             self.decide(verdict, actions);
         }
+        come_up(p, ui, since, id(("ask", &ask.id)));
         card.y - 6.0
     }
 

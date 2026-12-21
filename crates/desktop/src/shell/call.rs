@@ -62,7 +62,7 @@ impl Shell {
         let voice = &self.config.voice;
         let (provider, key) = speaks_through(voice, &agent.voice);
         let Some(api_key) = key else {
-            self.notify(format!("Add your {} API key in Settings to call {}.", provider.label(), agent.name));
+            self.notify(format!("Add your {} API key in Settings, Calls to call {}.", provider.label(), agent.name));
             return;
         };
         let config = VoiceConfig {
