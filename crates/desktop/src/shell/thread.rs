@@ -452,6 +452,9 @@ struct Cached {
     len: usize,
 }
 
+/// A message that waits for its session: its words, whether it was spoken, and the files that go with it.
+pub(super) type Queued = (String, bool, Vec<String>);
+
 /// An open session.
 pub(super) struct Thread {
     /// The session, kept current by the engine's events.
@@ -464,10 +467,9 @@ pub(super) struct Thread {
     pub status: String,
     /// Tool calls waiting for the user's approval, oldest first.
     pub asks: Vec<Ask>,
-    /// A message to send once the running turn has stopped, or once the
-    /// session's messages are read: its words, whether it was spoken, and the
-    /// files that go with it.
-    pub queued: Option<(String, bool, Vec<String>)>,
+    /// What goes once the running turn has stopped, or once the session's messages are read, in the
+    /// order it was sent.
+    pub queued: Vec<Queued>,
     /// Messages the user sent while the agent worked, oldest first, until
     /// it takes them in (`queue.rs`).
     pub follow_ups: Vec<Waiting>,
@@ -628,7 +630,7 @@ impl Thread {
             busy: false,
             status: String::new(),
             asks: Vec::new(),
-            queued: None,
+            queued: Vec::new(),
             follow_ups: Vec::new(),
             more: 0,
             hurry: false,

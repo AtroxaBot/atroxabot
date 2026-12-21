@@ -82,7 +82,7 @@ impl Shell {
         let idle = |(id, thread): &(&String, &Thread)| {
             let wanted = open == Some(id.as_str()) || called == Some(id.as_str());
             let waiting = !thread.asks.is_empty()
-                || thread.queued.is_some()
+                || !thread.queued.is_empty()
                 || !thread.follow_ups.is_empty()
                 || thread.resume.is_some()
                 || thread.desk.is_kept();
@@ -192,7 +192,7 @@ mod tests {
         shell.rest(1_010 + KEEP, &mut actions);
         // One has a message to send once it can; the other runs something in the background.
         let waits = shell.threads.get_mut(&sessions[1]).expect("loaded");
-        (waits.live, waits.queued) = (false, Some(("Later".into(), false, Vec::new())));
+        (waits.live, waits.queued) = (false, vec![("Later".into(), false, Vec::new())]);
         let works = shell.threads.get_mut(&sessions[2]).expect("loaded");
         works.live = false;
         works.background_task("b1".into(), "cargo test".into(), false);
@@ -200,7 +200,7 @@ mod tests {
         shell.unload(u64::MAX / 2, &mut actions);
         assert!(unloaded(&actions).is_empty() && shell.threads.len() == 3, "{:?}", unloaded(&actions));
         // Both done, both go.
-        shell.threads.get_mut(&sessions[1]).expect("loaded").queued = None;
+        shell.threads.get_mut(&sessions[1]).expect("loaded").queued.clear();
         shell.threads.get_mut(&sessions[2]).expect("loaded").background_task("b1".into(), String::new(), true);
         shell.unload(u64::MAX / 2, &mut actions);
         let mut gone = unloaded(&actions);
