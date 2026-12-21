@@ -1703,6 +1703,8 @@ impl ApiEngine {
             summary: tools::summary(input),
             call: call.call_id.clone(),
             always: true,
+            // Every call of the tool from here on, not this one alone.
+            scope: call.name.clone(),
             ..Ask::default()
         };
         emit(session, AgentEvent::Permission(ask));
@@ -3603,7 +3605,10 @@ mod tests {
                 &inbox,
                 &mut session,
                 &mut |_, event| {
-                    asked += usize::from(matches!(event, AgentEvent::Permission(_)));
+                    if let AgentEvent::Permission(ask) = event {
+                        asked += 1;
+                        assert_eq!(ask.scope, ask.tool, "what \"always\" covers is said");
+                    }
                 },
                 (false, &mut 0.0),
             )

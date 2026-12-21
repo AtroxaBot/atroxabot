@@ -286,7 +286,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   second *Allow*. On a Codex account the button says what it covers where that is more than the very same
   command: *Always allow git add* stands for every `git add` until Codex is started again (Codex itself
   would ask again for the next file). That is for one plain command of a program whose first words say what
-  it does (`git`, `cargo`, `npm`, `gh` and the like); anything strung together or redirected is asked about. To say why not, write it in the message box first: *Deny with reason* (or Esc) then gives
+  it does (`git`, `cargo`, `npm`, `gh` and the like); anything strung together or redirected is asked about.
+  With an API provider it covers every call of the tool, which it names: *Always allow shell*. To say why not, write it in the message box first: *Deny with reason* (or Esc) then gives
   the agent your words with the no, so it knows what to do instead, and the box is empty again. Codex takes
   no words with a no; there they follow it as a message. A call you denied says *Not run* in the
   conversation, not that it failed; so does one Claude Code turned down itself (a rule, *Read only*, or
