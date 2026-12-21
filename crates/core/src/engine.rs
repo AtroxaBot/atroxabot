@@ -1758,6 +1758,7 @@ impl ApiEngine {
             let mut input = history(earlier, cached.then_some((wire, self.model.as_str())), self.blind(session));
             if !cached {
                 // The words are what is summarised; pictures would only cost.
+                input.retain(|item| !matches!(item, InputItem::Image { .. }));
                 for item in &mut input {
                     if let InputItem::ToolOutput { picture, .. } = item {
                         *picture = None;
@@ -3010,6 +3011,29 @@ mod tests {
         let plain = asked[1]["messages"].as_array().unwrap();
         assert!(plain[2].get("reasoning_content").is_none(), "as text and calls: {}", plain[2]);
         assert_eq!(events.iter().filter(|event| matches!(event, AgentEvent::Aside { .. })).count(), 2);
+    }
+
+    #[test]
+    fn a_conversation_that_outgrew_the_context_is_summarised_without_its_pictures() {
+        let shot = std::env::temp_dir().join(format!("atroxabot-summed-{}.png", crate::session::new_id()));
+        std::fs::write(&shot, [1, 2, 3]).expect("write");
+        let (address, requests) = recording_provider(|_| says("They showed a screen."));
+        let engine = engine_in(&std::env::temp_dir(), Client::new(&address, None), Autonomy::Full);
+        let mut session = Session::new("a");
+        session.prompt("What is this?", "");
+        if let Some(Entry::User { files, .. }) = session.entries.last_mut() {
+            files.push(shot.display().to_string());
+        }
+        session.entries.push(Entry::Reply(Arc::default()));
+        session.prompt("And now?", "");
+        let (_control, inbox) = Control::new();
+        for (fits, pictures) in [(true, 1), (false, 0)] {
+            let mut asked = session.clone();
+            engine.compact(&mut asked, &[], &inbox, &mut |_, _| {}, fits).expect("a summary");
+            let sent = requests.lock().unwrap().pop().expect("asked");
+            assert_eq!(sent.to_string().matches("image_url\":{").count(), pictures, "{sent}");
+        }
+        let _ = std::fs::remove_file(&shot);
     }
 
     #[test]
