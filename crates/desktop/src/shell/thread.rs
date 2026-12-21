@@ -1949,7 +1949,7 @@ impl Thread {
         let origin = (bubble.x + pad.0, bubble.y + pad.1);
         let clip = folded.then(|| p.push_clip(Rect::new(bubble.x, origin.1 - 2.0, bubble.w, height + 2.0)));
         self.select(p, ui, key, origin, (text_w, height));
-        self.draw_doc(p, ui, key, origin, actions);
+        self.draw_doc(p, ui, key, (origin, p.theme.text), actions);
         if let Some(clip) = clip {
             p.set_clip(clip);
         }
@@ -1982,18 +1982,17 @@ impl Thread {
         bubble.bottom() + 22.0
     }
 
-    /// Draws the words `key`, laid out already, at `origin`, and does what is clicked in them.
+    /// Draws the words `key`, laid out already, at `origin` in `ink`, and does what is clicked in them.
     fn draw_doc(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         key: (usize, usize),
-        origin: (f32, f32),
+        (origin, ink): ((f32, f32), Color),
         actions: &mut Vec<Action>,
     ) {
         let copied = self.copied.filter(|(k, _, at)| *k == key && ui.time - at < 1.5).map(|(_, code, _)| code);
         let Some(cached) = self.cache.get_mut(&key) else { return };
-        let ink = p.theme.text;
         let event = cached.doc.draw(p, ui, origin, ink, true, copied);
         if let Some(code) = event.copy_code
             && let Some(source) = cached.doc.code(code)
@@ -2213,7 +2212,7 @@ impl Thread {
                     let (since, top) = (p.here(), y);
                     let place = (x + fold.indent, y, width - fold.indent);
                     y = match block {
-                        Block::Thinking { text } => self.draw_thinking(p, ui, (key, text, writing), place),
+                        Block::Thinking { text } => self.draw_thinking(p, ui, (key, text, writing), place, actions),
                         Block::Tool(call) => self.draw_tool(p, ui, (key, call, live), place, agent),
                         Block::Text { .. } => y,
                     };
@@ -2242,10 +2241,12 @@ impl Thread {
                 Block::Text { text } => {
                     let height = self.markdown(p, key, text, width, INK_TEXT).height;
                     self.select(p, ui, key, (x, y), (width, height));
-                    self.draw_doc(p, ui, key, (x, y), actions);
+                    self.draw_doc(p, ui, key, ((x, y), p.theme.text), actions);
                     y += height + 14.0;
                 }
-                Block::Thinking { text } => y = self.draw_thinking(p, ui, (key, text, writing), (x, y, width)),
+                Block::Thinking { text } => {
+                    y = self.draw_thinking(p, ui, (key, text, writing), (x, y, width), actions);
+                }
                 Block::Tool(call) if is_agent(call) => {
                     y = self.draw_agent(p, ui, (key, call, live), (x, y, width), agent.color);
                 }
@@ -2548,6 +2549,7 @@ impl Thread {
         ui: &mut Ui,
         (key, text, writing): ((usize, usize), &str, bool),
         (x, mut y, width): (f32, f32, f32),
+        actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
         let open = self.open.contains(&key);
@@ -2585,14 +2587,7 @@ impl Thread {
             let height = self.markdown(p, key, text, width - 22.0, INK_MUTED).height;
             p.rect(Rect::new(x + 6.0, y, 2.0, height), t.border_strong, 1.0);
             self.mark_found(p, key, (x + 22.0, y));
-            let doc = self.markdown(p, key, text, width - 22.0, INK_MUTED);
-            let event = doc.draw(p, ui, (x + 22.0, y), t.text_muted, true, None);
-            if event.open_picture.is_some() {
-                self.clicked_picture = event.open_picture;
-            }
-            if event.open_diagram.is_some() {
-                self.clicked_diagram = event.open_diagram;
-            }
+            self.draw_doc(p, ui, key, ((x + 22.0, y), t.text_muted), actions);
             y += height + 12.0;
         }
         self.drew(key, false, Some(top), y);
@@ -2840,6 +2835,32 @@ mod tests {
         let (note, cut) = note_line(&p, short, 760.0);
         assert!(!cut && (note.width() - p.layout(short, theme::TINY, None).width()).abs() < f32::EPSILON);
         assert!(divider(&mut p, short, (200.0, 100.0, 760.0)).1.is_none());
+    }
+
+    #[test]
+    fn a_link_and_a_copy_button_in_a_thought_do_what_they_say() {
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut thread = Thread::new(Session::new("scout"));
+        let mut ui = Ui::default();
+        // The words of an open thought start 22 to the right and 28 down.
+        let mut click = |index: usize, text: &str, mouse: (f32, f32)| {
+            let key = (index, 0);
+            thread.open.insert(key);
+            let (mut instances, mut actions) = (Vec::new(), Vec::new());
+            let palette = theme::Scheme::Black.palette();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            ui.begin(0.016, 1.0);
+            (ui.mouse, ui.press_pos, ui.released) = (mouse, mouse, true);
+            thread.draw_thinking(&mut p, &mut ui, (key, text, false), (0.0, 0.0, 622.0), &mut actions);
+            ui.end();
+            actions
+        };
+        let opened = click(0, "[the docs](https://example.com)", (40.0, 38.0));
+        assert!(matches!(&opened[..], [Action::OpenLink(link)] if link == "https://example.com"));
+        let copied = click(1, "```\nls\n```", (580.0, 42.0));
+        assert!(matches!(&copied[..], [Action::Copy(code)] if code.trim() == "ls"));
     }
 
     #[test]
