@@ -189,13 +189,13 @@ impl SkillsPage {
         if self.open.is_empty() { self.adding } else { self.filtering }
     }
 
-    /// A key. Esc steps back (out of the field, then the repository);
-    /// returns `true` when there is nothing left to step out of.
+    /// A key. Esc steps back: from the repository on screen, else out of the form that adds one. Returns `true`
+    /// when there is nothing left to step out of.
     pub fn key(&mut self, event: &KeyEvent, mods: ModifiersState, clipboard: &mut Option<Clipboard>) -> bool {
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.open.pop().is_some() {
-                    self.filter.replace(0, "");
+                if !self.open.is_empty() {
+                    self.back();
                 } else if self.adding {
                     self.adding = false;
                 } else {
