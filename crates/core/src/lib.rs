@@ -13,6 +13,7 @@
 //!
 //! * [`skills`]: the skills every agent has, and the repositories they come from.
 //! * [`notes`]: what an agent keeps between its sessions, its own and each project's.
+//! * [`lead`]: the session of an agent that has its other sessions at hand.
 //! * [`worktree`]: a git worktree of its own for a session, and the cleaning up after it.
 //! * [`update`]: the newest release, looked for and installed when the user asks.
 //!
@@ -34,6 +35,7 @@ mod error;
 pub mod git;
 mod grok;
 mod known;
+pub mod lead;
 mod mcp;
 mod messages;
 pub mod notes;
@@ -86,7 +88,7 @@ pub use responses::{
     Completion, InputItem, Picture, ResponseRequest, Role, StreamEvent, ToolCall, ToolSpec, Usage, Wire,
 };
 pub use session::{
-    Block, Choice, ContextPart, Entry, Fork, Kept, Reply, SearchHit, Session, SessionStore, SessionSummary, Spending,
-    Spent, Todo, TodoState, ToolUse, new_id, unix_now,
+    Block, Choice, ContextPart, Entry, Fork, Kept, Lead, Led, Reply, SearchHit, Sender, Session, SessionStore,
+    SessionSummary, Spending, Spent, Todo, TodoState, ToolUse, new_id, unix_now,
 };
 pub use worktree::Worktree;

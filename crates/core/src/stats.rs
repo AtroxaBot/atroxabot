@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, write_private};
 use crate::engine::Limits;
 use crate::error::Result;
-use crate::session::{Block, Entry, Reply, Session, Spent};
+use crate::session::{Block, Entry, Reply, Sender, Session, Spent};
 
 /// Seconds in a day.
 const DAY: u64 = 86_400;
@@ -120,8 +120,8 @@ impl Tally {
         let (mut tally, mut prompts) = (Self::default(), 0);
         for entry in session.own() {
             match entry {
-                Entry::User { .. } => prompts += 1,
-                Entry::Summary { .. } | Entry::Note { .. } => {}
+                Entry::User { by: Sender::User, .. } => prompts += 1,
+                Entry::User { .. } | Entry::Summary { .. } | Entry::Note { .. } => {}
                 Entry::Reply(reply) => {
                     let used = reply.used();
                     tally.input += used.input_tokens;
@@ -303,8 +303,8 @@ impl Ledger {
             let mut prompts = 0;
             for entry in session.own() {
                 match entry {
-                    Entry::User { .. } => prompts += 1,
-                    Entry::Summary { .. } | Entry::Note { .. } => {}
+                    Entry::User { by: Sender::User, .. } => prompts += 1,
+                    Entry::User { .. } | Entry::Summary { .. } | Entry::Note { .. } => {}
                     Entry::Reply(reply) => records.extend(records_of(session, reply, std::mem::take(&mut prompts))),
                 }
             }
@@ -321,7 +321,8 @@ impl Ledger {
         let Some(Entry::Reply(reply)) = session.entries.get(at) else { return Vec::new() };
         // The user messages since the response before it are the ones it answered.
         let since = session.entries[..at].iter().rposition(is_reply).map_or(0, |before| before + 1);
-        let prompts = session.entries[since..at].iter().filter(|entry| matches!(entry, Entry::User { .. })).count();
+        let theirs = |entry: &&Entry| matches!(entry, Entry::User { by: Sender::User, .. });
+        let prompts = session.entries[since..at].iter().filter(theirs).count();
         records_of(session, reply, prompts as u64)
     }
 
@@ -592,7 +593,7 @@ mod tests {
     }
 
     fn user() -> Entry {
-        Entry::User { text: "hi".into(), note: String::new(), files: Vec::new() }
+        Entry::User { text: "hi".into(), note: String::new(), files: Vec::new(), by: Sender::default() }
     }
 
     #[test]

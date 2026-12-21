@@ -870,13 +870,19 @@ impl Builder<'_> {
             if mark.code {
                 decoration |= BACKGROUND;
             }
-            if mark.link != 0 {
+            // Another session of the app's is no page elsewhere: its name stands out as a name does.
+            let target = usize::from(mark.link).checked_sub(1).and_then(|link| inline.links.get(link));
+            let session = target.is_some_and(|link| link.starts_with("session:"));
+            let font = if session { FontId::SEMIBOLD } else { font };
+            if mark.link != 0 && !session {
                 decoration |= UNDERLINE;
             }
             if mark.strike {
                 decoration |= STRIKE;
             }
-            let ink = if mark.link != 0 {
+            let ink = if session {
+                base_ink
+            } else if mark.link != 0 {
                 INK_LINK
             } else if mark.code {
                 INK_CODE

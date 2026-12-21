@@ -404,6 +404,9 @@ pub struct Config {
     /// Whether the computer is kept from going to sleep while an agent works. It is not unless this is set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_awake: bool,
+    /// How many sessions an agent's lead has at work at once; three when unset (see [`crate::lead`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lead_at_once: Option<u32>,
     /// Settings a newer version wrote, kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

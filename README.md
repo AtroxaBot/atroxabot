@@ -126,6 +126,11 @@ The short version. [docs/FEATURES.md](docs/FEATURES.md) describes each one in fu
   reply open with a click.
 - `@` lists the folder's files, `/` the commands and skills. Ctrl+F finds text in a session.
 
+**[A lead](docs/FEATURES.md#the-lead)**
+
+- One chat per agent that knows all its other sessions: it divides what you ask, starts sessions on the
+  model you name, steers and checks them, answers what they ask where it can, and comes to you only when it needs you.
+
 **[Worktrees](docs/FEATURES.md#worktrees)**
 
 - One switch gives a session a git worktree and branch of its own, so sessions never step on each
@@ -157,7 +162,7 @@ The short version. [docs/FEATURES.md](docs/FEATURES.md) describes each one in fu
 
 **[Speaking](docs/FEATURES.md#speaking-instead-of-typing)**
 
-- Dictate into the message box, or into any program with a key you choose. It is heard on this
+- Dictate into any text box here, and into any other program, with a key you choose. It is heard on this
   computer, by a model you pick; nothing is downloaded until you do, and nothing is sent by itself.
 - [Call an agent](docs/FEATURES.md#voice-calls): it listens until you pause, answers out loud, and
   stops when you talk over it.

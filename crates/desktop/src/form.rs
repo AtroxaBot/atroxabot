@@ -10,6 +10,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::editor::{Editor, stars};
+use crate::heard;
 use crate::paint::{Painter, Rect, mix};
 use crate::text::TextLayout;
 use crate::theme;
@@ -70,6 +71,11 @@ impl Fields {
         self.editors[index] = editor;
     }
 
+    /// Field `index` itself.
+    pub fn editor(&mut self, index: usize) -> &mut Editor {
+        &mut self.editors[index]
+    }
+
     /// The index of the field that has the keyboard.
     #[must_use]
     pub fn focused(&self) -> usize {
@@ -128,11 +134,10 @@ impl Fields {
     #[must_use]
     pub fn layout(&self, p: &Painter, index: usize, width: f32) -> TextLayout {
         let wrap = self.multiline[index].then_some(width - 2.0 * FIELD_PAD.0);
-        let text = self.editors[index].text();
         if self.secret == Some(index) {
-            return p.layout(&stars(text), theme::BODY, wrap);
+            return p.layout(&stars(self.editors[index].text()), theme::BODY, wrap);
         }
-        p.layout(text, theme::BODY, wrap)
+        self.editors[index].lay_out(p, theme::BODY, wrap)
     }
 
     /// Draws field `index` as a text box in `rect` showing `layout`, and
@@ -152,9 +157,12 @@ impl Fields {
         let t = p.theme;
         // A single line longer than its box slides, so the caret stays in view; held past either end of the
         // box while marking, it slides on under the mouse.
-        let inner = rect.w - 2.0 * FIELD_PAD.0;
+        let hears = self.editors[index].heard.is_some();
+        // The sound of what is said to it takes the end of its line.
+        let sound = if hears && !self.multiline[index] { heard::ROOM } else { 0.0 };
+        let inner = rect.w - 2.0 * FIELD_PAD.0 - sound;
         // The text is as wide as its end, blanks there too.
-        let width = layout.caret(self.editors[index].text().len()).0.max(layout.width());
+        let width = layout.caret(self.editors[index].shown().len()).0.max(layout.width());
         let (single, left) = (!self.multiline[index], rect.x + FIELD_PAD.0);
         let beyond = past(ui.mouse.0, left, left + inner);
         if single && self.selecting == Some(index) && !ui.pressed && ui.down && ui.clicks < 2 && beyond != 0.0 {
@@ -171,7 +179,8 @@ impl Fields {
         let hovered = interactive && ui.hovered(rect);
         if hovered {
             ui.cursor = CursorIcon::Text;
-            if ui.pressed {
+            // While the user speaks to it, its caret is where the words go.
+            if ui.pressed && !hears {
                 self.focus = index;
                 self.selecting = Some(index);
                 let byte = byte_at(ui);
@@ -193,7 +202,7 @@ impl Fields {
         }
         // Drawn slid as far as the caret, wherever the mouse or the keys took it, needs.
         let slide = if single {
-            let caret = layout.caret(self.editors[index].cursor()).0;
+            let caret = layout.caret(self.editors[index].shown_caret()).0;
             self.editors[index].slide_to(caret, width, inner)
         } else {
             0.0
@@ -203,33 +212,43 @@ impl Fields {
         let focused = self.focus == index;
         let focus = ui.anim(id(("field", rect.x.to_bits(), index)), f32::from(u8::from(focused)));
         p.bordered(rect, t.bg, theme::RADIUS_SM, 1.0, mix(t.border_strong, t.border_focus, focus));
-        let clip = p.push_clip(Rect::new(rect.x + 6.0, rect.y + 1.0, rect.w - 12.0, rect.h - 2.0));
+        let clip = p.push_clip(Rect::new(rect.x + 6.0, rect.y + 1.0, rect.w - 12.0 - sound, rect.h - 2.0));
         let editor = &self.editors[index];
         let selection = editor.selection();
         let line_h = layout.line_height();
-        if focused && !selection.is_empty() {
+        if focused && !selection.is_empty() && !editor.hears_words() {
             // A selected line break shows as a small tail.
             for (x0, x1, y) in layout.selection_spans(selection.start, selection.end, false) {
                 p.rect(Rect::new(origin.0 + x0, origin.1 + y, x1 - x0, line_h), t.selection, 2.0);
             }
         }
-        if editor.text().is_empty() {
+        if editor.shown().is_empty() {
+            let placeholder = editor.heard.as_ref().map_or(placeholder, |heard| heard.hint);
             let mut hint = p.layout(placeholder, theme::BODY, self.multiline[index].then_some(inner));
             if !self.multiline[index] {
                 hint.truncate(p.fonts, inner);
             }
             p.text(&hint, origin.0, origin.1, t.text_faint);
         } else {
-            p.text(&layout, origin.0, origin.1, t.text);
+            editor.draw_text(p, &layout, origin);
         }
         if focused {
-            let (x, y) = layout.caret(editor.cursor());
+            let (x, y) = layout.caret(editor.shown_caret());
             self.caret = Some(Rect::new(origin.0 + x, origin.1 + y, 2.0, line_h));
-            if ui.caret_visible() && selection.is_empty() {
+            if ui.caret_visible() && (selection.is_empty() || editor.hears_words()) {
                 p.rect(Rect::new(origin.0 + x - 1.0, origin.1 + y + 3.0, 2.0, line_h - 6.0), t.accent, 0.0);
             }
         }
         p.set_clip(clip);
+        if let Some(heard) = &editor.heard {
+            let (w, h) = (heard::ROOM - 10.0, 26.0);
+            let at = Rect::new(rect.right() - w - 10.0, rect.bottom() - h - 8.0, w, h);
+            if !single {
+                // At the foot of a box of many lines, over whatever stands there.
+                p.rect(Rect::new(at.x - 8.0, at.y, at.w + 12.0, at.h), t.bg, theme::RADIUS_SM);
+            }
+            heard.draw(p, ui, at);
+        }
         self.layouts[index] = Some((layout, origin));
     }
 }

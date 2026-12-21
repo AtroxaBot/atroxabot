@@ -154,6 +154,67 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
     plugin's skill sent by its own name (`/cleanup`) goes by its full one, when no command is called
     that and only one plugin has it.
 
+## The lead
+
+Over an agent's sessions stands *Lead*: one conversation in which the agent works through its other
+sessions, so that you need not go from one to the next. Say what you want done, and it finds out what is
+there already, divides the work, starts sessions on it, follows and checks them, and reports back. It is a
+session like any other (its provider, model and effort are chosen where every session's are), with eleven tools
+the app itself answers, but for one thing: it has no folder. Each session has its own, and the lead reads in all
+of them.
+
+- **It knows every session of its agent.** It lists them with how each stands (at work and on what, waiting
+  for whom, out of usage, failed), its folder and branch, and what was said last; it reads any of them, the
+  newest part first, with its task list; and it finds where something was said. It reads what was said and
+  a line for each thing done, not what a tool returned: for that it looks in the folder. Another agent's
+  sessions it never sees.
+- **It divides the work itself.** Say five things in one breath: other projects, and pieces that touch other
+  files, go at the same time, a session each; pieces that change the same code go to one session, or one after the
+  other; and more of what a session did goes to that session. Say how you want it done, and it does it so. The app
+  gives it the facts that takes: who else is at work in a folder as a session starts there, which files each turn
+  edited, and which other session edited the same ones. Nothing is forbidden, so two sessions may work in one folder.
+- **It chooses what they think with, or you do.** *A new session for this project, on Sonnet, at low.* It starts
+  sessions on the provider, model and effort you name, and moves one it steers to others from its next turn on.
+  A name that fits several models, or none, is answered with what there is, never guessed at. What you leave open
+  is as the lead's own is, unless less or more clearly pays. A provider paid by use, where the lead runs on an
+  account, is asked about first.
+- **It starts sessions,** each in the folder its work is in. What it wants to start shows on a card over the
+  message box: what each is about, what it runs on, where it works, and its whole brief when you point at it.
+  *Start* does it, *Always in this chat* lets it start them from then on without asking (as an agent whose
+  autonomy is *Full* does), and a no takes what you wrote in the message box along as the reason. A folder you
+  never worked in is asked about all the same. In a repository each gets a worktree of its own, unless
+  the lead says it changes nothing. At most three are at work at once (*Settings, General, Lead*: one to eight); the others start as one is done, or with *Start now*.
+- **Your sessions stay yours.** It reads one you started, but writes to it only after you said yes on a card
+  in its chat, or handed it over yourself with the lead's button in that session's top bar. Several it asks for are
+  one card.
+- **Any session it steers is yours again when you want it.** Write in it, or click *Release* over its message
+  box: what it is doing goes on, the lead is told, and keeps out until you hand it over again. The lead gives a
+  session you lent it back by itself when it is done with it.
+- **It answers for you where it can.** A session that asks something asks the lead: a question it answers
+  from what you told it or what it can look up, a permission it gives for that one call, never for good. What
+  cannot be undone, leaves the computer, touches secrets, goes beyond what you asked or is a matter of taste
+  it is told to leave to you. That then stands on a card in its chat with what it says of it, and you answer it there, in
+  the session itself, or in words to the lead. What an MCP server asks, and any page to open, is always
+  yours. So is a request the lead read and did nothing with by the end of its turn, and any that comes while
+  it cannot work (you stopped it, its account is out of usage or signed out, or its process ended before it
+  read what you sent).
+- **It never waits by looking.** Its turn ends, and the app wakes it when a session finishes, fails or asks:
+  all that happened meanwhile in one message, shown as a line for each session that opens it with a click.
+  Stop the lead and it stays stopped: its sessions carry on, and what they have to say waits in the tray
+  until you click *Let it go on* or write to it. After sixty times woken without a word from you it waits too.
+- **What you see.** Its row in the sidebar says how many of its sessions are at work, or *Needs you*, and a
+  session it steers has its mark there. In its conversation the sessions it started stand on one board, each
+  with the mark of its provider, its model and effort, its folder and what it is doing now; a click opens one. What else
+  it did with a session is a line, and all it only looked at one line, which opens to the calls. The side panel
+  lists its sessions the same way, and one at work is stopped from there. `@` in its message box names a
+  session, which the lead is told by its id: no other is taken for it. What it writes to a session stands there as *Your lead*, never as
+  yours, and the session is told who wrote it. Notifications come for what needs you and for the end of the
+  work, not for every session that is done.
+- **Where it runs.** On Claude accounts, Codex accounts and API providers. Antigravity and Grok Build want a
+  person behind every message (see [ACCOUNTS.md](ACCOUNTS.md)): no lead runs on them, and sessions on them
+  it only reads. Move a session it steers to one of them and that session is yours.
+- Delete it like any session (the bin on its row): the sessions it had are yours again.
+
 ## Worktrees
 
 The folder menu has a switch, *Work in a worktree*. The session then works on a branch of its own
@@ -258,8 +319,9 @@ page lists every worktree on disk, with what it holds and how much room it takes
   or press an option's number to pick it, or type an answer of your own. The line for your own answer has
   the number after the last option: press it, or click the line, and the caret is there, where a digit is
   written like any letter (an answer can start with one) and the options' numbers fade, since they are no
-  keys there; Backspace in the empty line goes back to picking. Enter goes on, and sends once
-  every question is answered; Tab moves between questions; Esc dismisses. A question's words show as a
+  keys there; Backspace in the empty line goes back to picking. It wraps and grows with a longer answer, six
+  lines and then it scrolls; Shift+Enter starts a new one. Your dictation keys speak to it. Enter goes on,
+  and sends once every question is answered; Tab moves between questions; Esc dismisses. A question's words show as a
   reply's do: what they emphasise, their code, and as links the pages and the files they name (see *Files
   in replies*), which open with a click. An answer Codex asks for as a
   secret shows as stars while you type it, is neither shown in the conversation nor saved with it, and,
@@ -667,6 +729,15 @@ into any program.
   you speak and let go. Enter finishes and sends as soon as it is written; Esc forgets what was said. What
   you say only ever lands in the message box: sending stays yours. With AtroxaBot in front, the keys below
   are this microphone: held or tapped, your words stand at the caret, with no bar and no sound.
+- **In every other text box of the app**, with the same keys: your own answer to a question, an agent's name,
+  description and instructions, the fields of the settings, a session's title, what you search for. Whichever
+  you type in shows what is heard at its caret and the sound of it at its end. Enter finishes, and gives the
+  answer or keeps the title; Esc forgets what was said and leaves the rest as it is. Picking an option
+  instead puts the option in the place of what you were saying. Words go to the box they were begun in, also
+  when you type elsewhere by the time they are written; when that box is gone they are on the clipboard. A
+  name or a search gets no full stop. What is marked is written over, as when you type. API keys, the
+  variables of an MCP server and secret answers take no speech, and say so. With nothing to type in on
+  screen, the words are copied.
 - **In any program.** Once you chose a model, Ctrl+Space dictates wherever you are; choose other keys on
   the Voice page (any chord; on Windows modifier keys alone too), or none. Hold them while
   you speak and let go: the words are typed where your cursor is. A short press keeps listening until you
@@ -803,7 +874,8 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | 1, 2, 3 … on a question | Pick that option; the number after the last one writes an answer of your own |
 | Ctrl + / Ctrl - | Zoom |
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
-| Enter / Esc while you speak to the message box | Finish and send / forget what was said |
-| The keys you chose in Settings, Voice | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the message box |
+| Shift+Enter in your own answer to a question | A new line |
+| Enter / Esc while you speak to a text box of the app | Finish and send (or go on) / forget what was said |
+| The keys you chose in Settings, Voice | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |
 | M / Esc on a call | Mute / hang up |
 | Ctrl+Q | Quit |

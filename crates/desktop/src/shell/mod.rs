@@ -16,12 +16,21 @@ mod chart;
 mod composer;
 mod find;
 mod history;
+mod lead;
+mod lead_apart;
+mod lead_models;
+mod lead_page;
+#[cfg(test)]
+mod lead_scenes;
 mod limits;
 mod menu;
 mod panel;
 #[cfg(test)]
 mod perf;
 mod picture;
+mod place;
+#[cfg(test)]
+mod place_scenes;
 mod plan;
 mod question;
 mod queue;
@@ -41,6 +50,7 @@ mod warm;
 mod widgets;
 mod worktrees;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -49,8 +59,8 @@ use atroxabot_core::notes;
 use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
     AcpError, AcpInfo, Agent, AgentEvent, CALL_ENDED, CALL_STARTED, ClaudeError, ClaudeInfo, ClaudeMcpServer,
-    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, KnownModels, LimitWindow, Limits, Model,
-    Notifications, SearchHit, Session, SessionSummary, Verdict, unix_now,
+    CodexError, CodexInfo, Config, Connection, ConnectionKind, Error, KnownModels, Lead, LimitWindow, Limits, Model,
+    Notifications, SearchHit, Sender, Session, SessionSummary, Verdict, unix_now,
 };
 use atroxabot_voice::CallEvent;
 use winit::event::KeyEvent;
@@ -67,7 +77,7 @@ use self::settings::{Settings, Tab};
 use self::skills::SkillsView;
 use self::spotlight::{Spotlight, Target};
 use self::stats::StatsView;
-use self::thread::{Cut, Thread};
+use self::thread::{Around, Cut, Thread};
 use self::update::Updater;
 use self::widgets::{Scroll, line_field};
 use crate::app::Action;
@@ -180,6 +190,29 @@ pub(super) enum Standing {
     Unknown,
 }
 
+/// How much of what a session will be told its page shows before it begins, in characters.
+const BRIEF_SHOWN: usize = 320;
+
+/// A message on its way into a session: the user's, or what comes in their place.
+#[derive(Default)]
+struct Outgoing<'a> {
+    /// Its words.
+    text: &'a str,
+    /// The files that go with it.
+    files: &'a [String],
+    /// Who it is from.
+    by: Sender,
+    /// What the agent is told before it.
+    note: &'a str,
+    /// The user said it on a call.
+    spoken: bool,
+    /// The agent was stopped for it.
+    interrupted: bool,
+}
+
+/// What a session thinks with: its provider, model and effort, as it keeps them.
+type Thinks = (String, String, String);
+
 /// The whole user interface.
 pub struct Shell {
     /// The user's settings; the app saves them when asked to.
@@ -269,6 +302,15 @@ pub struct Shell {
     pending_folder: String,
     /// Whether it will work there in a git worktree of its own.
     pending_worktree: bool,
+    /// The names of what sessions think with, and when each was looked up:
+    /// for the rows that name them (`Shell::runs_on`).
+    model_names: RefCell<HashMap<Thinks, (Instant, String)>>,
+    /// With no session open: the page is that of the selected agent's lead, which has none yet (`lead.rs`).
+    leading: bool,
+    /// The leads the user wrote to since the app was started.
+    leads_met: HashSet<String>,
+    /// The files each session changed since then, by session.
+    changes: HashMap<String, lead_apart::Changes>,
     /// How each session's worktree stood when it was last looked at, by session.
     worktrees: HashMap<String, atroxabot_core::worktree::State>,
     /// Worktree folders left without a session that were kept (they hold changes).
@@ -349,6 +391,10 @@ impl Shell {
             was_on_call: false,
             pending_folder: String::new(),
             pending_worktree: false,
+            model_names: RefCell::default(),
+            leading: false,
+            leads_met: HashSet::new(),
+            changes: HashMap::new(),
             worktrees: HashMap::new(),
             orphans: Vec::new(),
             sizes: HashMap::new(),
@@ -701,6 +747,7 @@ impl Shell {
     fn draft_owner(&self) -> Option<String> {
         match (&self.current, &self.agent) {
             (Some(session), _) => Some(session.clone()),
+            (None, Some(agent)) if self.leading => Some(composer::lead_of(agent)),
             (None, Some(agent)) => Some(composer::next_of(agent)),
             (None, None) => None,
         }
@@ -749,6 +796,10 @@ impl Shell {
 
     /// Makes `folder` the open session's (or the next one's) and remembers it.
     fn set_folder(&mut self, folder: &str, actions: &mut Vec<Action>) {
+        if self.on_lead() {
+            // Its sessions each have one; it has none.
+            return;
+        }
         if self.thread().is_some_and(|thread| thread.busy) {
             self.notify("Wait for the reply to finish, or stop it, before changing the folder.".into());
             return;
@@ -821,7 +872,7 @@ impl Shell {
     /// Makes `agent` the selected one, with where its next session would start. Which of its
     /// sessions is open is the caller's to say.
     fn choose_agent(&mut self, agent: &str, actions: &mut Vec<Action>) {
-        (self.menu, self.renaming) = (None, None);
+        (self.menu, self.renaming, self.leading) = (None, None, false);
         if self.agent.as_deref() != Some(agent) {
             // A call is with one agent: choosing another hangs up.
             self.end_call(actions);
@@ -903,13 +954,8 @@ impl Shell {
     fn open_session(&mut self, session: &str, actions: &mut Vec<Action>) {
         (self.menu, self.renaming) = (None, None);
         // The process of the one being left stays up a while (`warm.rs`): coming back answers at once.
-        if !self.threads.contains_key(session) {
-            let known = self.sessions.iter().find(|known| known.id == session).cloned();
-            let known = known.unwrap_or_else(|| SessionSummary { id: session.to_owned(), ..SessionSummary::default() });
-            self.threads.insert(session.to_owned(), Thread::loading(&known));
-            actions.push(Action::LoadSession(session.to_owned()));
-        }
-        self.current = Some(session.to_owned());
+        self.remember(session, actions);
+        (self.current, self.leading) = (Some(session.to_owned()), false);
         self.want_models_in_use(actions);
     }
 
@@ -925,12 +971,19 @@ impl Shell {
     /// session, in the folder the one being left worked in.
     fn new_session(&mut self) {
         self.renaming = None;
+        // A lead has no folder itself: the session after it starts where the agent's do.
+        let from_lead = self.current.is_some() && self.on_lead();
+        self.leading = false;
         if let Some(previous) = self.current.take()
             && let Some(thread) = self.threads.get(&previous)
         {
             // Where the one being left worked: for one in a worktree, the folder that stands for.
             self.pending_folder = thread.session.origin();
             self.pending_worktree = thread.session.worktree.is_some();
+        }
+        if from_lead {
+            self.pending_folder = self.selected_agent().map(|agent| agent.workdir.clone()).unwrap_or_default();
+            self.pending_worktree = self.selected_agent().is_some_and(|agent| agent.worktree);
         }
     }
 
@@ -968,7 +1021,12 @@ impl Shell {
         match result {
             Ok(loaded) => {
                 let Some(thread) = self.threads.get_mut(session).filter(|thread| !thread.loaded) else { return };
-                thread.session = loaded;
+                // Who steers it may have changed while it was being read.
+                let led = std::mem::replace(&mut thread.session, loaded).led;
+                if thread.session.led != led {
+                    thread.session.led = led;
+                    actions.push(Action::SaveSession(Box::new(thread.session.clone())));
+                }
                 thread.loaded = true;
                 thread.touch();
                 let waiting = thread.queued.take();
@@ -978,6 +1036,7 @@ impl Shell {
                 if let Some((text, spoken, files)) = waiting {
                     self.send_to(session, &text, &files, (spoken, false), actions);
                 }
+                self.lead_loaded(session, actions);
             }
             Err(e) => {
                 let waiting = self.threads.remove(session).and_then(|thread| thread.queued);
@@ -1081,15 +1140,21 @@ impl Shell {
                     return;
                 }
                 let mut session = Session::new(&agent.id);
-                session.workdir.clone_from(&self.pending_folder);
-                // Asked for here, made when the message goes.
-                session.worktree = self.pending_worktree.then(atroxabot_core::Worktree::default);
+                if self.leading {
+                    // It is a lead from its first moment: that is said to it once, and is what tools it has.
+                    session.lead = Some(Lead::default());
+                    (session.title, session.named) = ("Lead".to_owned(), true);
+                } else {
+                    session.workdir.clone_from(&self.pending_folder);
+                    // Asked for here, made when the message goes.
+                    session.worktree = self.pending_worktree.then(atroxabot_core::Worktree::default);
+                }
                 // It keeps the model and effort it starts with.
                 session.keep_choice(&agent);
                 let id = session.id.clone();
                 self.sessions.insert(0, session.summary());
                 self.threads.insert(id.clone(), Thread::new(session));
-                self.current = Some(id.clone());
+                (self.current, self.leading) = (Some(id.clone()), false);
                 id
             }
         };
@@ -1101,6 +1166,7 @@ impl Shell {
         }
         // What the user sends is what happens next, not going on by itself after a usage limit.
         self.cancel_resume(&session);
+        self.user_writes(&session, actions);
         let Some(thread) = self.threads.get_mut(&session) else { return };
         // What the user sends is for the conversation: a subagent open in its place gives way to it.
         if thread.sub.is_some() {
@@ -1129,70 +1195,64 @@ impl Shell {
         self.send_to(&session, text, &files, (spoken, false), actions);
     }
 
+    /// Why `agent` cannot answer now, as the user is told: its provider is gone, is not installed or signed
+    /// in, or has no model picked. `None` when nothing is known to be in the way.
+    fn held_up(&self, agent: &Agent) -> Option<String> {
+        let Some(connection) = self.connection(agent) else {
+            return Some(format!("{}'s provider no longer exists. Pick another in the top bar.", agent.name));
+        };
+        let (missing, signed_out) = match connection.kind {
+            ConnectionKind::ClaudeAgent => match self.claude.get(&connection.id) {
+                Some(Account::Missing) => (true, false),
+                Some(Account::Ready(info)) => (false, info.account.email.is_empty()),
+                _ => (false, false),
+            },
+            ConnectionKind::Codex => match self.codex.get(&connection.id) {
+                Some(CodexAccount::Missing) => (true, false),
+                Some(CodexAccount::Ready(info)) => (false, info.account.is_none() && info.requires_auth),
+                _ => (false, false),
+            },
+            ConnectionKind::Antigravity | ConnectionKind::Grok => match self.acp.get(&connection.id) {
+                Some(AcpAccount::Missing) => (true, false),
+                Some(AcpAccount::Ready(info)) => (false, !info.signed_in),
+                _ => (false, false),
+            },
+            ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => (false, false),
+        };
+        if missing {
+            let tool = match connection.kind {
+                ConnectionKind::ClaudeAgent => "Claude Code",
+                ConnectionKind::Codex => "Codex",
+                other => other.label(),
+            };
+            return Some(format!("{tool} is not installed: install it in Settings, Providers."));
+        }
+        if signed_out {
+            return Some(format!("{} is not signed in. Sign in under Settings, Providers.", connection.name));
+        }
+        let unpicked = connection.kind == ConnectionKind::OpenAi
+            && agent.model.is_empty()
+            && self.model_choices(&connection).is_empty();
+        unpicked.then(|| format!("Pick a model for {} first: the model menu is under the message box.", agent.name))
+    }
+
     /// The agent ready to answer, with the model and effort it answers
     /// with, and its connection; `None` (with a notice) when it cannot.
     fn ready(&mut self, mut agent: Agent) -> Option<(Agent, Connection)> {
-        let Some(connection) = self.connection(&agent) else {
-            self.notify(format!("{}'s provider no longer exists. Pick another in the top bar.", agent.name));
+        let (connection, why) = (self.connection(&agent), self.held_up(&agent));
+        if let Some(why) = why {
+            self.notify(why);
             return None;
-        };
-        if connection.kind == ConnectionKind::ClaudeAgent {
-            match self.claude.get(&connection.id) {
-                Some(Account::Missing) => {
-                    self.notify("Claude Code is not installed: install it in Settings, Providers.".into());
-                    return None;
-                }
-                Some(Account::Ready(info)) if info.account.email.is_empty() => {
-                    self.notify(format!("{} is not signed in. Sign in under Settings, Providers.", connection.name));
-                    return None;
-                }
-                _ => {}
-            }
         }
-        if connection.kind == ConnectionKind::Codex {
-            match self.codex.get(&connection.id) {
-                Some(CodexAccount::Missing) => {
-                    self.notify("Codex is not installed: install it in Settings, Providers.".into());
-                    return None;
-                }
-                Some(CodexAccount::Ready(info)) if info.account.is_none() && info.requires_auth => {
-                    self.notify(format!("{} is not signed in. Sign in under Settings, Providers.", connection.name));
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        if connection.kind.is_acp() {
-            match self.acp.get(&connection.id) {
-                Some(AcpAccount::Missing) => {
-                    let tool = connection.kind.label();
-                    self.notify(format!("{tool} is not installed: install it in Settings, Providers."));
-                    return None;
-                }
-                Some(AcpAccount::Ready(info)) if !info.signed_in => {
-                    self.notify(format!("{} is not signed in. Sign in under Settings, Providers.", connection.name));
-                    return None;
-                }
-                _ => {}
-            }
-        }
+        let connection = connection?;
         // A Claude account answers with the model the message box shows, whatever its own settings say.
         if connection.kind == ConnectionKind::ClaudeAgent {
             agent.model = self.claude_model(&connection, &agent.model);
         }
         // An API needs a model named: the provider's first, when the agent names none.
         if agent.model.is_empty() && !connection.kind.is_account() {
-            match self.model_choices(&connection).into_iter().next() {
-                Some(first) => agent.model = first.value,
-                None if connection.kind == ConnectionKind::ClaudeApi => DEFAULT_CLAUDE.clone_into(&mut agent.model),
-                None => {
-                    self.notify(format!(
-                        "Pick a model for {} first: the model menu is under the message box.",
-                        agent.name
-                    ));
-                    return None;
-                }
-            }
+            let first = self.model_choices(&connection).into_iter().next();
+            agent.model = first.map_or_else(|| DEFAULT_CLAUDE.to_owned(), |first| first.value);
         }
         // It thinks as hard as was chosen, or as its model usually does.
         agent.effort =
@@ -1212,13 +1272,22 @@ impl Shell {
         (spoken, interrupted): (bool, bool),
         actions: &mut Vec<Action>,
     ) -> bool {
-        // The app's own command; every other one is the provider's to run.
-        if text == "/clear" {
+        self.dispatch(session, &Outgoing { text, files, spoken, interrupted, ..Outgoing::default() }, actions)
+    }
+
+    /// Starts a turn in `session`, whose agent is free, answering `out`. Returns whether it went (a
+    /// notice says why not).
+    fn dispatch(&mut self, session: &str, out: &Outgoing, actions: &mut Vec<Action>) -> bool {
+        let Outgoing { text, files, by, spoken, interrupted, .. } = *out;
+        let typed = by.is_user();
+        // The app's own command; every other one is the provider's to run. Only the user gives commands.
+        if text == "/clear" && typed {
             self.clear_session(session, actions);
             return true;
         }
         // A skill named without the plugin it is of goes by its full name, as the list of commands writes it.
-        let named = if self.current.as_deref() == Some(session) { self.full_command(text) } else { None };
+        let open = typed && self.current.as_deref() == Some(session);
+        let named = if open { self.full_command(text) } else { None };
         let text = named.as_deref().unwrap_or(text);
         // Nothing is sent in a session whose messages are not in memory: it would be saved without them.
         let Some(thread) = self.threads.get(session).filter(|thread| thread.loaded) else { return false };
@@ -1229,9 +1298,40 @@ impl Shell {
         };
         self.apply_choice(&thread.session, &mut agent);
         let chosen = agent.clone();
+        let is_lead = thread.session.lead.is_some();
+        if self.hands_on(&agent.connection) {
+            if is_lead {
+                let on = self.connection(&agent).map(|connection| connection.name).unwrap_or_default();
+                self.notify(format!(
+                    "{on} is only for messages you write yourself, so it cannot run a lead. Pick another provider in \
+                     the top bar."
+                ));
+                return false;
+            }
+            // Its maker's terms want a person behind every message: none but the user's own goes there.
+            if !typed {
+                return false;
+            }
+        }
         let Some((agent, connection)) = self.ready(agent) else { return false };
-        let compact = text.split_whitespace().next() == Some("/compact");
+        // A command goes as it is, with nothing before it: the news of its sessions waits for the turn's end.
+        let news = is_lead && typed && !queue::is_command(text);
+        let news = if news {
+            let named = self.mentioned(session, text);
+            [self.lead_note(session), named]
+                .into_iter()
+                .filter(|note| !note.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else {
+            String::new()
+        };
+        if is_lead {
+            self.want_lead_models(actions);
+        }
+        let compact = typed && text.split_whitespace().next() == Some("/compact");
         if compact && connection.kind == ConnectionKind::Codex {
+            self.wake(session, actions);
             self.notify(format!(
                 "{} summarises the conversation by itself when its context fills up.",
                 connection.name
@@ -1252,30 +1352,34 @@ impl Shell {
             return true;
         }
         // A skill named the way Claude Code takes one: an API agent is told to load it.
-        let skill = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next()).filter(|name| {
+        let command = text.strip_prefix('/').filter(|_| typed);
+        let skill = command.and_then(|rest| rest.split_whitespace().next()).filter(|name| {
             !connection.kind.is_account() && self.skills.installed.iter().any(|skill| skill.name == *name)
         });
         let skill_note =
             skill.map(|name| format!("(The user asks for the skill `{name}`: load it with the `skill` tool first.)"));
         let model = self.model_info(&connection.id, &agent.model).cloned();
         let thinks_with = self.thinks_with(&connection, &agent);
+        // Where a lead's sessions work now is what it reads without asking.
+        let reach = if is_lead { self.folders_of(&agent) } else { Vec::new() };
         let Some(thread) = self.threads.get_mut(session) else { return false };
         let going_on = self.going_on;
         // The agent is told once when a call begins and once when it is over.
-        let announced = self.call.as_mut().is_some_and(|call| std::mem::replace(&mut call.announced, true));
+        let announced = typed && self.call.as_mut().is_some_and(|call| std::mem::replace(&mut call.announced, true));
         let call_note = match (spoken, announced, self.was_on_call) {
-            _ if going_on => "",
+            _ if going_on || !typed => "",
             (true, false, _) => CALL_STARTED,
             (false, _, true) => CALL_ENDED,
             _ => "",
         };
-        if !going_on {
+        if !going_on && typed {
             self.was_on_call = spoken;
         }
-        let stopped_note = if interrupted { Self::interrupting_note(connection.kind, text) } else { "" };
+        let stopped_note = if interrupted && typed { Self::interrupting_note(connection.kind, text) } else { "" };
         // A command (`/compact`) must come first to run: it goes as it is.
         let limit_note = if going_on && !text.trim_start().starts_with('/') { limits::GO_ON } else { "" };
-        let note = [call_note, stopped_note, limit_note, skill_note.as_deref().unwrap_or_default()]
+        let skill_note = skill_note.as_deref().unwrap_or_default();
+        let note = [news.as_str(), out.note, call_note, stopped_note, limit_note, skill_note]
             .into_iter()
             .filter(|note| !note.is_empty())
             .collect::<Vec<_>>()
@@ -1299,13 +1403,15 @@ impl Shell {
             };
             thread.session.entries.push(atroxabot_core::Entry::Note { text });
         }
+        thread.session.reach = reach;
         // An account that never saw this conversation is told what was said.
         let foreign = thread.session.remote.is_empty() || thread.session.account != connection.id;
         if connection.kind.is_account() && foreign {
             let earlier = thread.session.digest(TAKEOVER_BUDGET);
             if !earlier.is_empty() {
+                let now = if typed { "(Now the user says:)" } else { "(Now:)" };
                 sent = format!(
-                    "(You are taking over a conversation. What was said so far:)\n\n{earlier}\n\n(Now the user says:)\n\n{sent}"
+                    "(You are taking over a conversation. What was said so far:)\n\n{earlier}\n\n{now}\n\n{sent}"
                 );
             }
             // A process may still run on the account it started with (it was
@@ -1354,13 +1460,21 @@ impl Shell {
         }
         thread.guessing = Some(guesses);
         thread.live = connection.kind.is_account();
+        if !quiet {
+            thread.began = thread.session.entries.len();
+        }
         if quiet {
             thread.session.updated = unix_now();
-        } else {
+        } else if typed {
             thread.session.prompt(text, &note);
             thread.session.attach(files);
+        } else {
+            thread.session.told(by, text, &note);
         }
+        // What is not the user's does not take the view along from where they read.
+        let follow = thread.follow;
         thread.begin_turn();
+        thread.follow = follow || typed;
         actions.push(Action::SaveSession(Box::new(thread.session.clone())));
         actions.push(Action::Send {
             agent: Box::new(agent),
@@ -1389,7 +1503,9 @@ impl Shell {
         let (end, again) = match cut {
             Cut::After(index) => (index + 1, None),
             Cut::Before(index) => match thread.session.entries.get(index) {
-                Some(atroxabot_core::Entry::User { text, files, .. }) => (index, Some((text.clone(), files.clone()))),
+                Some(atroxabot_core::Entry::User { text, files, by, .. }) if *by != Sender::App => {
+                    (index, Some((text.clone(), files.clone())))
+                }
                 _ => return,
             },
         };
@@ -1431,9 +1547,13 @@ impl Shell {
             provider: old.provider.clone(),
             model: old.model.clone(),
             effort: old.effort.clone(),
+            lead: old.lead,
+            led: old.led.clone(),
             ..Session::new(&old.agent)
         };
+        let desk = std::mem::take(&mut thread.desk);
         *thread = Thread::new(fresh);
+        thread.desk = desk;
         actions.push(Action::CloseLive(session.to_owned()));
         // What the agent left running belongs to the conversation that is gone.
         actions.push(Action::StopJobs(session.to_owned()));
@@ -1462,7 +1582,9 @@ impl Shell {
     fn move_session(&mut self, session: &str, place: usize) {
         let Some(from) = self.sessions.iter().position(|s| s.id == session) else { return };
         let agent = &self.sessions[from].agent;
-        let mut spots = self.sessions.iter().enumerate().filter(|(_, s)| s.agent == *agent).map(|(index, _)| index);
+        // The lead has a place of its own, over the others.
+        let others = self.sessions.iter().enumerate().filter(|(_, s)| s.agent == *agent && !s.lead);
+        let mut spots = others.map(|(index, _)| index);
         // Taken out and put in where the one at that spot is: before it going up, after it going down.
         if let Some(to) = spots.clone().nth(place).or_else(|| spots.next_back())
             && to != from
@@ -1481,18 +1603,27 @@ impl Shell {
     /// Stops the open session's turn, and what it was saying. Asked again when the turn had its time to
     /// stop and did not, the turn ends here ([`Shell::abandon`]): Stop always ends a turn.
     fn stop(&mut self, actions: &mut Vec<Action>) {
-        let Some(thread) = self.thread_mut().filter(|thread| thread.busy) else { return };
+        if let Some(session) = self.current.clone() {
+            self.stop_session(&session, actions);
+        }
+    }
+
+    /// Does the same for the turn of `session`, whichever is open.
+    fn stop_session(&mut self, session: &str, actions: &mut Vec<Action>) {
+        let Some(thread) = self.threads.get_mut(session).filter(|thread| thread.busy) else { return };
         if thread.stop_asked.is_some_and(|asked| asked.elapsed() >= STOP_PATIENCE) {
-            let session = thread.session.id.clone();
-            self.abandon(&session, actions);
+            self.abandon(session, actions);
             return;
         }
         thread.queued = None;
         thread.stopping = true;
         thread.stop_asked.get_or_insert_with(Instant::now);
+        // A lead that is stopped stays so: news of its sessions waits for the user (`lead.rs`).
+        thread.desk.halted = thread.session.lead.is_some();
+        thread.desk.stopped_by_lead = false;
         "Stopping…".clone_into(&mut thread.status);
-        actions.push(Action::Stop(thread.session.id.clone()));
-        if let Some(call) = &mut self.call {
+        actions.push(Action::Stop(session.to_owned()));
+        if let Some(call) = self.call.as_mut().filter(|_| self.current.as_deref() == Some(session)) {
             call.hold = true;
             actions.push(Action::StopSpeaking);
             actions.push(Action::FinishReply);
@@ -1534,26 +1665,46 @@ impl Shell {
         }
     }
 
-    /// Answers the open session's oldest pending approval.
+    /// Answers the request the open page shows: its session's oldest, or one its lead left to the user.
     fn decide(&mut self, verdict: Verdict, actions: &mut Vec<Action>) {
-        let Some(thread) = self.thread_mut() else { return };
-        if thread.asks.is_empty() {
-            return;
+        if let Some((session, ask)) = self.facing_ask() {
+            self.answer(&session, &ask.id, verdict, actions);
+            self.tidy_cards();
         }
-        let ask = thread.asks.remove(0);
+    }
+
+    /// Answers the request `ask` of `session`.
+    fn answer(&mut self, session: &str, ask: &str, verdict: Verdict, actions: &mut Vec<Action>) {
+        let Some(thread) = self.threads.get_mut(session) else { return };
+        let Some(at) = thread.asks.iter().position(|open| open.id == ask) else { return };
+        let ask = thread.asks.remove(at);
         // A yes to an MCP server's page opens it (only an http(s) one opens).
         if !ask.link.is_empty() && matches!(verdict, Verdict::Allow | Verdict::AllowAlways) {
             actions.push(Action::OpenLink(ask.link.clone()));
         }
         // A no to a tool call means it never ran: it says so, rather than that it failed. (A question
         // put away is no tool call refused.)
-        if matches!(verdict, Verdict::Deny(_))
+        if matches!(verdict, Verdict::Deny(_) | Verdict::Refuse(_))
             && ask.tool != question::TOOL
             && let Some(call) = thread.session.find_tool(&ask.call)
         {
             call.denied = true;
         }
-        actions.push(Action::Decide { session: thread.session.id.clone(), ask: ask.id, verdict });
+        // Where a no takes no reason along, the lead's goes as a message, read at the next step.
+        let why = match &verdict {
+            Verdict::Refuse(why) => Some(why.clone()),
+            _ => None,
+        };
+        actions.push(Action::Decide { session: session.to_owned(), ask: ask.id, verdict });
+        if let Some(why) = why.filter(|_| self.wordless(session)) {
+            self.follow_up_by(session, Sender::Lead, &why, Vec::new(), actions);
+        }
+    }
+
+    /// Whether the account that `session` thinks through takes no reason with a no.
+    fn wordless(&self, session: &str) -> bool {
+        let connection = self.agent_of(session).and_then(|agent| self.connection(&agent));
+        connection.is_some_and(|connection| connection.kind == ConnectionKind::Codex || connection.kind.is_acp())
     }
 
     /// Something happened in the turn of `session`.
@@ -1563,6 +1714,11 @@ impl Shell {
             if self.warned.insert(text.clone()) {
                 self.notify(text);
             }
+            return;
+        }
+        // The lead has the app do something: it is told what came of it.
+        if let AgentEvent::Host { id, name, input } = event {
+            self.lead_call(session, id, &name, &input, actions);
             return;
         }
         let speaking = self.call.as_ref().is_some_and(|call| call.session == session && !call.hold);
@@ -1610,12 +1766,15 @@ impl Shell {
         let mut ended_well = false;
         // What the user may need telling of while they look elsewhere, in the conversation's words.
         let mut news: Option<(Kind, String)> = None;
+        // What its lead may need telling of (`lead.rs`): a request, or how its turn ended.
+        let (mut asked, mut over) = (None, None);
         let ended = matches!(event, AgentEvent::TurnEnded { .. });
         match event {
             AgentEvent::Text(text) if speaking => actions.push(Action::Say(text)),
             AgentEvent::Permission(ask) => {
                 news = Some(asked_for(&ask));
-                thread.asks.push(ask);
+                thread.asks.push(ask.clone());
+                asked = Some(ask);
             }
             AgentEvent::PermissionGone(id) => thread.asks.retain(|ask| ask.id != id),
             AgentEvent::Limits(limits) => {
@@ -1696,7 +1855,7 @@ impl Shell {
                 let took = thread.started.map_or(Duration::ZERO, |at| at.elapsed());
                 let failed = problem.clone();
                 ended_well = failed.is_none() && !stopped && !out;
-                thread.end_turn(problem);
+                thread.end_turn(problem.clone());
                 actions.push(Action::SaveSession(Box::new(thread.session.clone())));
                 // A Claude account's process is asked what its context holds now (an API engine said so itself).
                 actions.push(Action::AskContext(session.to_owned()));
@@ -1727,11 +1886,24 @@ impl Shell {
                     for waiting in &mut thread.follow_ups {
                         waiting.sent = false;
                     }
+                    if !out {
+                        over = Some((stopped, problem));
+                    }
+                    // Stopped by the user, what the lead had sent is not theirs to get back. Stopped by the
+                    // lead, what the user sent goes on.
+                    let by_lead = thread.desk.stopped_by_lead;
+                    if stopped && !hurried && !by_lead {
+                        thread.follow_ups.retain(|waiting| waiting.message.by.is_user());
+                    }
                     if out {
                         // What waits stays in the tray: it goes when the session goes on.
                         out_of_usage = true;
                     } else if !thread.follow_ups.is_empty() {
-                        if stopped && !hurried { give_back = true } else { send_waiting = Some(hurried) }
+                        if stopped && !hurried && !by_lead {
+                            give_back = true;
+                        } else {
+                            send_waiting = Some(hurried);
+                        }
                     }
                 }
             }
@@ -1747,6 +1919,7 @@ impl Shell {
                     if !thread.stopping {
                         news = Some((Kind::Failed, "The agent's process stopped unexpectedly.".to_owned()));
                     }
+                    over = Some((thread.stopping, Some("The agent's process stopped unexpectedly.".to_owned())));
                     thread.end_turn(Some("The agent's process stopped unexpectedly.".to_owned()));
                     thread.more = 0;
                     for waiting in &mut thread.follow_ups {
@@ -1785,6 +1958,9 @@ impl Shell {
         }
         // While its tools run, the agent is handed what the user sent meanwhile.
         self.hand_over(session, actions);
+        if self.news_for_lead(session, asked.as_ref(), (over, out_of_usage), actions) {
+            news = None;
+        }
         if let Some((kind, said)) = news {
             self.tell(session, kind, &said, actions);
         }
@@ -1792,6 +1968,55 @@ impl Shell {
         if ended_well && self.asks_for_a_guess(session) {
             actions.push(Action::Suggest(session.to_owned()));
         }
+    }
+
+    /// What just happened in `session`, for the lead that steers it: that it `asked` for something, or
+    /// that its turn is `over` (whether it was stopped, and the problem it ended on), or stopped at a
+    /// usage limit. And a lead that is free itself now is told what waits for it. Returns whether the
+    /// user need not be told of it.
+    fn news_for_lead(
+        &mut self,
+        session: &str,
+        asked: Option<&atroxabot_core::Ask>,
+        (over, out_of_usage): (Option<(bool, Option<String>)>, bool),
+        actions: &mut Vec<Action>,
+    ) -> bool {
+        if let Some(ask) = asked {
+            return self.lead_hears_ask(session, ask, actions);
+        }
+        if over.is_none() && !out_of_usage {
+            return false;
+        }
+        self.keep_changes(session);
+        // It went on by itself, with what was sent meanwhile or after the limit.
+        let Some(thread) = self.threads.get(session).filter(|thread| !thread.busy) else { return false };
+        if thread.session.lead.is_some() {
+            let failed = matches!(&over, Some((false, Some(_)))) || out_of_usage;
+            // Out of usage with nothing to wait for, news would only start turns the account refuses.
+            if out_of_usage
+                && thread.resume.is_none()
+                && let Some(thread) = self.threads.get_mut(session)
+            {
+                thread.desk.halted = true;
+            }
+            self.leave_unsettled(session, actions);
+            self.wake(session, actions);
+            // A turn that ends while its sessions work, or while it waits for the user, is no news.
+            return !failed && self.lead_waits(session);
+        }
+        if out_of_usage {
+            if thread.resume.is_some() {
+                // It goes on by itself later: the room it had is another's meanwhile.
+                if let Some(lead) = self.steered(session) {
+                    self.pump(&lead, actions);
+                }
+                return false;
+            }
+            return self.lead_hears_end(session, atroxabot_core::lead::What::OutOfUsage, actions);
+        }
+        let (stopped, failed) = over.unwrap_or_default();
+        let what = self.ended_as(session, stopped, failed);
+        self.lead_hears_end(session, what, actions)
     }
 
     /// Whether the account of `session`, whose turn just ended well, is asked to guess the user's next
@@ -1811,7 +2036,9 @@ impl Shell {
             .limits
             .get(&thread.session.account)
             .is_some_and(|limits| limits.status == "rejected" || limits.windows.iter().any(full));
-        self.suggesting() && waits && codex && !on_call && !short
+        // Nobody is about to write in a session its lead steers, nor in a lead that waits for its own.
+        let watched = self.steered(session).is_some() || self.lead_waits(session);
+        self.suggesting() && waits && codex && !on_call && !short && !watched
     }
 
     /// Asks for the user to be told that `kind` happened in `session`, in the words `said`:
@@ -1884,7 +2111,10 @@ impl Shell {
 
     /// Deletes an agent with all its sessions and everything it noted.
     fn delete_agent(&mut self, agent: &str, actions: &mut Vec<Action>) {
-        let sessions: Vec<String> = self.sessions.iter().filter(|s| s.agent == agent).map(|s| s.id.clone()).collect();
+        // The lead first: with it there, the room one of its sessions leaves would be given to the next.
+        let mut sessions: Vec<&SessionSummary> = self.sessions.iter().filter(|s| s.agent == agent).collect();
+        sessions.sort_by_key(|session| !session.lead);
+        let sessions: Vec<String> = sessions.into_iter().map(|session| session.id.clone()).collect();
         for session in sessions {
             // Uncommitted work in a worktree is not thrown away unseen: such a folder is kept and listed.
             self.delete_session(&session, false, actions);
@@ -1930,6 +2160,7 @@ impl Shell {
         if self.call.as_ref().is_some_and(|call| call.session == session) {
             self.end_call(actions);
         }
+        let lead = self.lead_loses(session, actions);
         actions.push(Action::Stop(session.to_owned()));
         actions.push(Action::CloseLive(session.to_owned()));
         actions.push(Action::DeleteSession(session.to_owned()));
@@ -1947,6 +2178,10 @@ impl Shell {
         self.composer.forget(session);
         if self.current.as_deref() == Some(session) {
             self.current = None;
+        }
+        // The room it took is another's.
+        if let Some(lead) = lead {
+            self.pump(&lead, actions);
         }
     }
 
@@ -1974,6 +2209,7 @@ impl Shell {
         let t = p.theme;
         self.mark_place();
         self.follow_speaker(actions);
+        self.show_heard(ui, actions);
         // In streamer mode the text engine itself leaves out what is private, wherever it is drawn.
         if p.fonts.veil(self.config.streamer) {
             self.threads.values_mut().for_each(Thread::lay_out_again);
@@ -2114,12 +2350,22 @@ impl Shell {
         let area = Rect::new(canvas.x, header.bottom(), canvas.w, composer_top - header.bottom());
         let clip = p.push_clip(area);
         let empty = self.thread().is_none_or(|thread| thread.loaded && thread.session.entries.is_empty());
-        if empty {
+        if empty && self.on_lead() {
+            self.draw_lead_welcome(p, ui, area, &agent, color);
+        } else if empty {
             self.draw_welcome(p, ui, area, &agent, color);
         } else if let Some(session) = self.current.clone()
-            && let Some(thread) = self.threads.get_mut(&session)
+            && let Some(mut thread) = self.threads.remove(&session)
         {
-            thread.draw(p, ui, area, (&agent.name, color), actions);
+            // Out of the list while it is drawn: a lead's shows how the other sessions stand.
+            let left = thread.desk.left_to_user();
+            let worker = |session: &str| self.worker(session, &left);
+            let mark = |p: &mut Painter, provider: &Connection, at: (f32, f32), size: f32, ink: Color| {
+                self.provider_mark(p, provider, at, size, ink);
+            };
+            thread.draw(p, ui, area, Around { color, worker: &worker, mark: &mark }, actions);
+            self.threads.insert(session.clone(), thread);
+            let Some(thread) = self.threads.get_mut(&session) else { return };
             // A picture that was clicked opens whole, over the screen.
             if let Some(picture) = thread.clicked_picture.take() {
                 self.modal = Some(Modal::Picture(picture));
@@ -2133,6 +2379,7 @@ impl Shell {
                 self.modal = Some(Modal::Diff(Box::new(panel::DiffView::of_turn(&file))));
             }
             let fork = thread.clicked_fork.take();
+            let other = thread.clicked_session.take();
             // A pull request's card misses its title or its page: GitHub is asked, from the session's folder.
             for named in thread.wanted_pulls.drain(..) {
                 let folder = thread.session.folder().display().to_string();
@@ -2145,6 +2392,14 @@ impl Shell {
             }
             if let Some(cut) = fork {
                 self.fork(cut, actions);
+            }
+            // A session the lead names, clicked: it opens, where it still is.
+            if let Some(other) = other {
+                match self.sessions.iter().find(|known| known.id == other).map(|known| known.agent.clone()) {
+                    Some(of) if self.agent.as_deref() == Some(of.as_str()) => self.open_session(&other, actions),
+                    Some(of) => self.open_found(&of, &other, actions),
+                    None => self.notify("That session is not there any more.".into()),
+                }
             }
         }
         p.set_clip(clip);
@@ -2188,19 +2443,24 @@ impl Shell {
             }
             right = phone.x;
         }
+        // Who steers the session, where the agent has a lead.
+        right = self.draw_steering(p, ui, (right, mid), actions);
         right -= 6.0;
 
         // Where the session works: a click picks another folder. One in a
         // worktree shows the folder that stands for, on a branch of its own.
-        let folder = self.origin_in_use();
-        let label = folder_label(&folder);
-        let glyph = if self.wants_worktree() { icon::BRANCH } else { icon::FOLDER };
+        // A lead works in none: its sessions each have their own.
         // On a narrow session the chips' names give way, so the agent's name keeps its place.
         let names = (header.w * 0.16).clamp(60.0, 220.0);
-        let width = 58.0 + p.layout(label, theme::SMALL, None).width().min(names);
-        let folder_chip =
-            self.toolbar_button(p, ui, (right - width, mid - 15.0), (Some(glyph), label, names), Menu::Folder);
-        right = folder_chip.x - 6.0;
+        if !self.on_lead() {
+            let folder = self.origin_in_use();
+            let label = folder_label(&folder);
+            let glyph = if self.wants_worktree() { icon::BRANCH } else { icon::FOLDER };
+            let width = 58.0 + p.layout(label, theme::SMALL, None).width().min(names);
+            let folder_chip =
+                self.toolbar_button(p, ui, (right - width, mid - 15.0), (Some(glyph), label, names), Menu::Folder);
+            right = folder_chip.x - 6.0;
+        }
 
         // The provider: a click swaps it.
         let connection = self.connection(agent);
@@ -2246,7 +2506,8 @@ impl Shell {
             return;
         }
         if let Some(editor) = &mut self.renaming {
-            let typed = p.layout(editor.text(), theme::SMALL, None).width();
+            let sound = if editor.heard.is_some() { crate::heard::ROOM } else { 0.0 };
+            let typed = editor.lay_out(p, theme::SMALL, None).width() + sound;
             let field = Rect::new(area.x, area.y, (typed + 34.0).clamp(180.0_f32.min(area.w), area.w), area.h);
             p.bordered(field, t.surface, theme::RADIUS_SM, 1.0, t.border_focus);
             let inner = Rect::new(field.x + 9.0, field.y, field.w - 18.0, field.h);
@@ -2302,11 +2563,21 @@ impl Shell {
         let appear = ui.appear(id(("welcome", &agent.id)));
         let face = (center, top + 48.0 - 8.0 * (1.0 - appear));
         orb::agent(p, &agent.portrait, face, 84.0, color, Mood::Idle, ui.motion());
-        let name = p.layout(&agent.name, theme::TITLE, None);
+        // A session its lead made that has not begun: what it is about, and what it will be told.
+        let first = self.thread().map(|thread| &thread.session);
+        let first = first.and_then(|session| session.led.as_ref().map(|led| (&session.title, led.waiting.trim())));
+        let first = first.filter(|(_, brief)| !brief.is_empty());
+        let mut name = p.layout(first.map_or(agent.name.as_str(), |(title, _)| title), theme::TITLE, None);
+        name.truncate(p.fonts, area.w - 64.0);
         p.text(&name, center - name.width() * 0.5, top + 112.0, fade(t.text, appear));
         let mut y = top + 112.0 + name.height() + 6.0;
-        if !agent.tagline.trim().is_empty() {
-            let tagline = p.layout(agent.tagline.trim(), theme::BODY, Some((area.w - 64.0).min(520.0)));
+        let brief = first.map(|(_, brief)| match brief.char_indices().nth(BRIEF_SHOWN) {
+            Some((end, _)) => format!("{}…", brief[..end].trim_end()),
+            None => brief.to_owned(),
+        });
+        let tagline = brief.as_deref().unwrap_or(agent.tagline.trim());
+        if !tagline.is_empty() {
+            let tagline = p.layout(tagline, theme::BODY, Some((area.w - 64.0).min(520.0)));
             p.text_aligned(&tagline, center - 260.0, y, crate::text::Align::Center, 520.0, fade(t.text_muted, appear));
             y += tagline.height() + 6.0;
         }
@@ -2397,12 +2668,21 @@ impl Shell {
             return;
         }
         self.show_draft();
+        // While the user speaks to a text box of the app, Enter and Esc are about that, whatever is open.
+        let (escape, enter) = (
+            matches!(event.logical_key, Key::Named(NamedKey::Escape)),
+            matches!(event.logical_key, Key::Named(NamedKey::Enter)),
+        );
+        if event.state.is_pressed()
+            && !self.speaking_to_the_box()
+            && self.speaking_key(enter && !mods.shift_key(), escape, actions)
+        {
+            return;
+        }
         if self.menu.is_some() {
             self.menu_key(event, mods, clipboard, actions);
             return;
         }
-        let escape = matches!(event.logical_key, Key::Named(NamedKey::Escape));
-        let enter = matches!(event.logical_key, Key::Named(NamedKey::Enter));
         if let Some(mut modal) = self.modal.take() {
             let mut run = None;
             let close = match &mut modal {
@@ -2563,8 +2843,8 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) {
         // A question of the agent's takes the keys until it is answered.
-        if let Some(ask) = self.thread().and_then(|thread| thread.asks.first()).cloned()
-            && self.asks_question(&ask)
+        if let Some((session, ask)) = self.facing_ask()
+            && self.asks_question(&session, &ask)
         {
             let verdict = self.question.as_mut().and_then(|form| form.key(event, mods, clipboard, &ask.input));
             if let Some(verdict) = verdict {
@@ -2573,7 +2853,9 @@ impl Shell {
             }
             return;
         }
-        let asking = self.thread().is_some_and(|thread| !thread.asks.is_empty());
+        let asking = self.facing_ask().is_some();
+        // The lead asks for a yes or no: Enter with nothing typed says yes, as for an approval.
+        let wants = !asking && self.facing_lead();
         let empty = self.composer.editor.text().is_empty();
         let primary = if cfg!(target_os = "macos") { mods.super_key() } else { mods.control_key() };
         let nothing_marked = self.composer.editor.selection().is_empty();
@@ -2611,6 +2893,10 @@ impl Shell {
             // With nothing typed, Enter and Esc answer a waiting approval.
             Key::Named(NamedKey::Enter) if asking && empty => self.decide(Verdict::Allow, actions),
             Key::Named(NamedKey::Escape) if asking => self.deny(actions),
+            Key::Named(NamedKey::Enter) if wants && empty => self.answer_lead(true, false, actions),
+            Key::Named(NamedKey::Escape) if wants && self.thread().is_some_and(|thread| !thread.busy) => {
+                self.answer_lead(false, false, actions);
+            }
             Key::Named(NamedKey::Escape) => self.stop(actions),
             // While the agent works, Enter puts the message in line for its next step,
             // and Ctrl/Cmd+Enter has it read at once.
@@ -3284,8 +3570,8 @@ mod tests {
         let mut shell = Shell::new(Config::default(), vec![scout.clone()], saved);
         let order = |shell: &Shell| shell.sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>().join(" ");
         let mut ui = Ui::default();
-        // The sessions hang under their agent and "New session": rows of 30, the first from 154 down.
-        let row = |index: u8| (120.0, 168.0 + 30.0 * f32::from(index));
+        // The sessions hang under their agent, its lead and "New session": rows of 30, the first from 184 down.
+        let row = |index: u8| (120.0, 198.0 + 30.0 * f32::from(index));
 
         // Held and moved a hair, it is still a click: nothing moves.
         ui.mouse = row(0);
@@ -4397,7 +4683,7 @@ mod tests {
 
     fn taken(shell: &Shell, session: &str, text: &str) -> AgentEvent {
         let id = shell.threads[session].follow_ups[0].message.id.clone();
-        AgentEvent::FollowUp { id, text: text.into(), note: String::new(), files: Vec::new() }
+        AgentEvent::FollowUp { id, text: text.into(), note: String::new(), files: Vec::new(), by: Sender::User }
     }
 
     #[test]

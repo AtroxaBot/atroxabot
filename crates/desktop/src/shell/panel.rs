@@ -48,7 +48,7 @@ const TAB: &str = "    ";
 const TASKS_SHOWN: usize = 8;
 /// A control in `at` that stops a task: a small square, as the message
 /// box's own stop shows. Returns whether it was clicked.
-fn stop_control(p: &mut Painter, ui: &mut Ui, at: Rect, key: u64) -> bool {
+pub(super) fn stop_control(p: &mut Painter, ui: &mut Ui, at: Rect, key: u64) -> bool {
     let t = p.theme;
     let hovered = ui.hovered(at);
     let hover = ui.anim(id(("stop-hover", key)), f32::from(u8::from(hovered)));
@@ -195,7 +195,7 @@ fn ring_parts(held: &[(u64, Mark)], reserved: u64, whole: u64) -> Vec<(f32, Mark
 
 /// The start of a section of the panel, under a line across it: its caption, and `count` at the
 /// right. Returns where its rows start.
-fn section(p: &mut Painter, (x, y, w): (f32, f32, f32), (glyph, caption): (char, &str), count: &str) -> f32 {
+pub(super) fn section(p: &mut Painter, (x, y, w): (f32, f32, f32), (glyph, caption): (char, &str), count: &str) -> f32 {
     let t = p.theme;
     p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
     let y = y + 18.0;
@@ -571,7 +571,8 @@ impl Shell {
 
     /// Reads the repository again, if the panel is there to show it.
     pub(super) fn refresh_git(&mut self, actions: &mut Vec<Action>) {
-        if self.config.panel {
+        // A lead works in no folder, and has none shown.
+        if self.config.panel && !self.on_lead() {
             // Of another folder, the pull request is asked about once its status is in.
             let moved = self.work_folder() != self.git.folder;
             self.git_job(Job::Refresh, actions);
@@ -1048,8 +1049,9 @@ impl Shell {
         let lifted = Rect::new(rect.x, rect.y + 2.0, rect.w, rect.h);
         p.shadow_under(lifted, fade(t.shadow, 0.35), theme::CANVAS_RADIUS, 18.0, (rect, theme::CANVAS_RADIUS, t.bg));
         p.rect(rect, t.bg, theme::CANVAS_RADIUS);
-        // Another session, another folder: its repository is read.
-        if self.work_folder() != self.git.folder {
+        // Another session, another folder: its repository is read. A lead has no folder.
+        let lead = self.on_lead();
+        if !lead && self.work_folder() != self.git.folder {
             self.refresh_git(actions);
         }
         // The whole panel scrolls as one when it is taller than the window. Within the canvas's
@@ -1064,7 +1066,7 @@ impl Shell {
         }
         let top = rect.y - offset;
         let (x, w) = (rect.x + 16.0, rect.w - 32.0);
-        field_label(p, icon::LAYERS, "SESSION", x, top + 20.0);
+        field_label(p, icon::LAYERS, if lead { "LEAD" } else { "SESSION" }, x, top + 20.0);
         let (used, compacting) = self.draw_usage(p, ui, (x, top + 48.0, w));
         if ui.tells(id("context")) {
             self.ask_context_again(actions);
@@ -1074,13 +1076,42 @@ impl Shell {
         }
         let mut y = used + 8.0;
         y = self.draw_todos(p, ui, (x, y, w));
+        y = self.draw_workers(p, ui, (x, y, w), actions);
         y = self.draw_subagents(p, ui, (x, y, w), actions);
         y = self.draw_background(p, ui, (x, y, w), actions);
         // Looked up once a frame: an account's plan limits, or what an API provider's account has left.
         let provider = self.provider_in_use();
         y = self.draw_limits(p, ui, (x, y, w), provider.as_ref(), actions);
         y = self.draw_balance(p, ui, (x, y, w), provider.as_ref(), actions);
-        p.rect(Rect::new(rect.x, y, rect.w, 1.0), t.border, 0.0);
+        if !lead {
+            y = self.draw_repository(p, ui, (x, y, w), actions);
+        }
+        ui.mouse = mouse;
+        // Room under the last line, past the corner radius the view leaves out.
+        let content = y + offset - rect.y + 16.0 + theme::CANVAS_RADIUS;
+        self.panel_scroll.finish(ui, content, rect.h);
+        if content > rect.h {
+            // It fades out at its ends rather than being cut.
+            if offset > 0.5 {
+                p.gradient(Rect::new(view.x, view.y, view.w, 16.0), t.bg, fade(t.bg, 0.0), 0.0);
+            }
+            p.gradient(Rect::new(view.x, view.bottom() - 16.0, view.w, 16.0), fade(t.bg, 0.0), t.bg, 0.0);
+        }
+        p.set_clip(clip);
+        self.panel_scroll.bar(p, ui, rect, content);
+    }
+
+    /// The repository of the folder the open session works in, under a rule and its caption, or why there is
+    /// nothing to show of one. Returns where it ends.
+    fn draw_repository(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, mut y, w): (f32, f32, f32),
+        actions: &mut Vec<Action>,
+    ) -> f32 {
+        let t = p.theme;
+        p.rect(Rect::new(x - 16.0, y, w + 32.0, 1.0), t.border, 0.0);
         y += 18.0;
         field_label(p, icon::BRANCH, "GIT", x, y);
         if icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !self.git.loading) {
@@ -1106,19 +1137,7 @@ impl Shell {
             p.text(&note, x, y, t.text_faint);
             y += note.height();
         }
-        ui.mouse = mouse;
-        // Room under the last line, past the corner radius the view leaves out.
-        let content = y + offset - rect.y + 16.0 + theme::CANVAS_RADIUS;
-        self.panel_scroll.finish(ui, content, rect.h);
-        if content > rect.h {
-            // It fades out at its ends rather than being cut.
-            if offset > 0.5 {
-                p.gradient(Rect::new(view.x, view.y, view.w, 16.0), t.bg, fade(t.bg, 0.0), 0.0);
-            }
-            p.gradient(Rect::new(view.x, view.bottom() - 16.0, view.w, 16.0), fade(t.bg, 0.0), t.bg, 0.0);
-        }
-        p.set_clip(clip);
-        self.panel_scroll.bar(p, ui, rect, content);
+        y
     }
 
     /// The repository: its branch and what changed. Returns where it ends.

@@ -14,6 +14,7 @@ on it next: how it is put together, what was decided, and what is left.
 | Off the drawing thread | `crates/desktop/src/speech.rs` | `Voice` runs what the shell asks (`Speak`) and tells what happened (`SpeechEvent`). |
 | Other programs | `crates/desktop/src/elsewhere/` | The keys (`chord.rs`), and per system the watching, the paste, what stands before the cursor (`before.rs`, not on Linux), the other programs' sound (`quiet.rs`, Windows) and the bar's window. `pill.rs` draws the bar offscreen with the app's painter (`Renderer::draw_aside`). |
 | What the user sees | `crates/desktop/src/shell/speech.rs`, `shell/voice.rs` | Speaking to the message box and elsewhere; the Voice page and the models to choose from. |
+| Every other text box | `crates/desktop/src/shell/place.rs`, `heard.rs` | `Shell::typing` says where the user types, `Shell::say_into` puts the words there. An `Editor` carries what it hears (`Editor::heard`), so whatever draws one shows it. |
 
 ## Decided
 
@@ -139,6 +140,11 @@ on it next: how it is put together, what was decided, and what is left.
   it" for winit, "CERT" for serde); and looking for a session's identifiers in what was written rewrote
   plain speech ("the pointer is rendered" as "the Painter is Renderer"). A name that matters goes into
   the user's own words once, and stays.
+- **The app is no other program.** Its own boxes were pasted into like another program's until 21 December:
+  the bar stood over the screen and the words did not arrive. Now the keys speak to whichever box the user
+  types in, and the words are put into it. A new box needs a `Place`; a box that hides what is typed, or
+  holds a key, is `Typing::Hidden` and takes none, since what is dictated is kept for a while and may be
+  tidied by a provider.
 - **A person speaks, a person sends.** Dictated text lands in the message box or where the user types.
   Nothing sends it, which keeps the hands-on accounts inside their terms; the tidying is never offered
   for those accounts either.

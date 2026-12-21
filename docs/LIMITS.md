@@ -26,7 +26,15 @@ Deliberate, for now.
   unused-worktree rule cleans it up. What git ignores in a worktree (build output, a local `.env`) goes
   with it; what `.worktreeinclude` names is copied in again when the worktree is made again, anything else
   is not. Nothing is installed in a new worktree by the app: the agent does that. A session that has started cannot move into or out of a worktree; start a new one.
-- **Agents**: no agent-to-agent handoff and no scheduled jobs.
+- **Agents**: no scheduled jobs, and no handoff from one agent to another: a [lead](FEATURES.md#the-lead) works with
+  the sessions of its own agent.
+- **The lead**: an agent has one. What it asked you for (sessions to start, one of yours) and the news it was
+  not told yet live as long as the app does: after a restart it is told that the app was started again, and
+  looks for itself. A session that waited for its turn waits on until another of the lead's is done, or you click *Start now*. It does not
+  see what a session's subagents said, only that they ran. Its sessions' branches are not merged by
+  themselves: ask it to. The files it is told a turn edited are those its edit tools changed (its
+  subagents' too), not what a command it ran wrote: for that it reads the diff. That Codex takes and calls its tools was checked for real, a whole conversation of a lead on Codex
+  was not.
 - **DeepSeek**: built from its documentation and not yet run against the real API. Its peak hours skip
   Chinese public holidays, which the app does not know: in those hours of such a day a reply is counted
   at twice its cost. Of its two web searches the agent has the one made for agents (its Search API, a

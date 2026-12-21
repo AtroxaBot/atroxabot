@@ -1,4 +1,5 @@
-//! Speaking instead of typing: where the words go (the message box, or whatever program the user types in),
+//! Speaking instead of typing: where the words go (the message box, any other text box of the app (`place.rs`),
+//! or whatever program the user types in),
 //! what the keys and the microphone button do, and what shows meanwhile. The settings' page is `voice.rs`;
 //! what needs a thread or a device is the app's ([`crate::speech`]).
 //!
@@ -18,7 +19,8 @@
 //! * **Nothing said is lost.** Words that cannot be put where they should go are on the clipboard, and what
 //!   was said last can be had again.
 //! * **Words go where they were meant to.** Looking at another session ends the dictation, and its words go
-//!   to the session it was begun in.
+//!   to the session it was begun in. So does leaving a text box that is spoken to.
+//! * **This app is no other program.** Its own boxes are never pasted into: the words are put there.
 //! * **Two that listen are said.** Another program that writes where the user types while they dictate
 //!   listens to the same keys, and both write what was said: the app says so once ([`Shell::another_wrote`]),
 //!   and takes nothing away, which is the user's to settle.
@@ -32,10 +34,12 @@ use atroxabot_core::speech::{self, Pace, Paces, Quiet, SaidBefore, SpeechModel, 
 use atroxabot_voice::hear::Listen;
 use atroxabot_voice::{Cue, DictationEvent};
 
+use super::place::{Place, Typing, standing};
 use super::settings::{Settings, Tab};
 use super::{Modal, Shell};
 use crate::app::Action;
 use crate::elsewhere::{Chord, Pasted, Pressed};
+use crate::heard::{self, Heard, draw_sound, sweep};
 use crate::paint::{Painter, Rect, fade, mix};
 use crate::pill::{Mode, Pill};
 use crate::speech::{Fetched, Found, Speak, SpeechEvent};
@@ -55,9 +59,6 @@ const SAME: Duration = Duration::from_millis(150);
 const BAR: Duration = Duration::from_millis(66);
 /// How many of them are kept: more than the message box is wide.
 const BARS: usize = 160;
-/// A bar's width, and from one to the next.
-const BAR_W: f32 = 2.5;
-const BAR_STEP: f32 = 5.0;
 /// How long the pill says what became of a dictation that did not simply land where the user types.
 const TOLD: Duration = Duration::from_millis(3_800);
 /// Words that take longer than this to be there: the pill says what forgets them.
@@ -68,8 +69,19 @@ const WAITS: Duration = Duration::from_secs(2);
 enum To {
     /// The message box, for this owner of what is written ([`super::composer::next_of`]).
     Box(String),
+    /// Another text box of this app.
+    Place(Place),
     /// Wherever the user types, in another program.
     Elsewhere,
+    /// Nowhere in particular: this app is in front, with nothing to type in. The words are on the clipboard.
+    Clipboard,
+}
+
+impl To {
+    /// Whether it is shown in this window, rather than by the pill.
+    fn is_here(&self) -> bool {
+        matches!(self, Self::Box(_) | Self::Place(_))
+    }
 }
 
 /// How far a dictation is.
@@ -239,6 +251,8 @@ pub(super) struct SpeechView {
     keys: Option<(Teller, Instant)>,
     /// The keys that dictate went down in the app's own window, which waits for their way up.
     held: bool,
+    /// The text box that shows what is being said, as last drawn.
+    shown_at: Option<Place>,
     /// A model is there to speak to, for a test: none is looked for on disk.
     #[cfg(test)]
     able: bool,
@@ -278,16 +292,21 @@ impl Shell {
         self.config.speech.model_in_use().is_some()
     }
 
-    /// Whether something is said, or being written down, for the message box that shows.
+    /// Whether something is said, or being written down, for a text box of this window.
     pub fn speaking_here(&self) -> bool {
-        self.speech.now.as_ref().is_some_and(|now| now.to != To::Elsewhere)
+        self.speech.now.as_ref().is_some_and(|now| now.to.is_here())
+    }
+
+    /// Whether that is the message box.
+    pub(super) fn speaking_to_the_box(&self) -> bool {
+        self.speech.now.as_ref().is_some_and(|now| matches!(now.to, To::Box(_)))
     }
 
     /// Whether a dictation into another program goes on, from the keys going down until its words are
     /// there: Esc is this app's for that long, also while the words are written or the model is loaded, so
     /// that there is always a way out of it.
     pub fn dictating_elsewhere(&self) -> bool {
-        self.speech.now.as_ref().is_some_and(|now| now.to == To::Elsewhere)
+        self.speech.now.as_ref().is_some_and(|now| !now.to.is_here())
     }
 
     /// Whether the user dictates, into the message box or another program: from when they begin until
@@ -347,13 +366,24 @@ impl Shell {
         }
     }
 
-    /// Whether the message box is what the user works in.
-    fn in_the_box(&self) -> bool {
-        self.modal.is_none()
-            && self.renaming.is_none()
-            && self.call.is_none()
-            && !self.answering()
-            && self.agent.is_some()
+    /// Where what the user says goes, with this app in front (`focused`) or not: where they type. `None`
+    /// where that is a box nothing is spoken into.
+    fn spoken_to(&self, focused: bool) -> Option<To> {
+        if !focused {
+            return Some(To::Elsewhere);
+        }
+        match self.typing() {
+            Typing::Message(owner) => Some(To::Box(owner)),
+            Typing::Place(place) => Some(To::Place(place)),
+            Typing::Nowhere => Some(To::Clipboard),
+            Typing::Hidden => None,
+        }
+    }
+
+    /// Says that nothing is spoken into the box the user is in.
+    fn only_typed(&mut self) {
+        let why = "Keys and secrets are not spoken: type or paste this one.";
+        self.speech.told = Some((true, why.to_owned(), Instant::now()));
     }
 
     /// Says why dictating in other programs does not work here, if it does not.
@@ -376,11 +406,12 @@ impl Shell {
             return;
         }
         if !self.can_speak() {
-            if to == To::Elsewhere {
+            // What is open over the message box is not put away for it.
+            if matches!(to, To::Box(_)) {
+                self.choose_speech_model();
+            } else {
                 let why = "Choose a speech model in AtroxaBot's settings first.";
                 self.speech.told = Some((true, why.to_owned(), Instant::now()));
-            } else {
-                self.choose_speech_model();
             }
             return;
         }
@@ -424,14 +455,14 @@ impl Shell {
     }
 
     /// They are done; with `send`, the message goes off as soon as it is written.
-    fn spoken_out(&mut self, send: bool, actions: &mut Vec<Action>) {
+    pub(super) fn spoken_out(&mut self, send: bool, actions: &mut Vec<Action>) {
         let Some(now) = &mut self.speech.now else { return };
         now.send |= send;
         if now.phase != Phase::Listening {
             return;
         }
         (now.phase, now.done) = (Phase::Writing, Some(Instant::now()));
-        let elsewhere = now.to == To::Elsewhere;
+        let elsewhere = !now.to.is_here();
         actions.push(Action::Speech(Speak::Stop));
         if elsewhere {
             self.cue(Cue::Stop, actions);
@@ -449,11 +480,20 @@ impl Shell {
             self.deliver(&heard, actions);
             return;
         }
-        let elsewhere = now.to == To::Elsewhere;
+        let elsewhere = !now.to.is_here();
         self.speech.now = None;
         actions.push(Action::Speech(Speak::Cancel));
         if elsewhere {
             self.cue(Cue::Cancel, actions);
+        }
+    }
+
+    /// Forgets what is being said, also what was written down and only waits to be tidied: the user did
+    /// something else instead of saying it.
+    pub(super) fn say_nothing(&mut self, actions: &mut Vec<Action>) {
+        self.speech.next = None;
+        if self.speech.now.take().is_some() {
+            actions.push(Action::Speech(Speak::Cancel));
         }
     }
 
@@ -513,7 +553,7 @@ impl Shell {
             }
             Some(true) => {}
             Some(false) => {
-                if to == To::Elsewhere {
+                if !matches!(to, To::Box(_)) {
                     let why = "Not heard: the words before it were still being written.";
                     self.speech.told = Some((true, why.to_owned(), Instant::now()));
                 }
@@ -522,17 +562,19 @@ impl Shell {
     }
 
     /// One of the user's dictation keys was pressed at `at`, in whatever program they are; `focused` when it
-    /// is this one. With this app in front and the message box what the user works in, the keys are the
-    /// microphone of that box: no pill, no sound, and the words stand at the caret. Anywhere else, in this
-    /// app too (the settings, a name being changed), the words go where the user types.
+    /// is this one. With this app in front the keys are the microphone of the text box the user types in, the
+    /// message box or any other (a question's answer, an agent's instructions, a name being changed): no
+    /// pill, no sound, and the words stand at the caret. Anywhere else the words go where the user types.
     fn speech_key(&mut self, pressed: Pressed, at: Instant, focused: bool, actions: &mut Vec<Action>) {
         match pressed {
             Pressed::Down => {
-                let to = match (focused && self.in_the_box(), self.draft_owner()) {
-                    (true, Some(owner)) => To::Box(owner),
-                    _ => To::Elsewhere,
-                };
-                self.press_to_speak(to, at, actions);
+                // While something is said, they end that, wherever the user is by now.
+                let listens = self.speech.now.as_ref().is_some_and(|now| now.phase == Phase::Listening);
+                match self.spoken_to(focused) {
+                    Some(to) => self.press_to_speak(to, at, actions),
+                    None if listens => self.press_to_speak(To::Clipboard, at, actions),
+                    None => self.only_typed(),
+                }
             }
             Pressed::Up => self.let_go_to_speak(self.config.speech.hands_free, at, actions),
             Pressed::Aborted | Pressed::Escape => self.unsay(actions),
@@ -542,7 +584,11 @@ impl Shell {
                 if listening && pressed != Pressed::Begin {
                     self.spoken_out(false, actions);
                 } else if self.speech.now.is_none() && pressed != Pressed::End {
-                    self.speak(To::Elsewhere, at, actions);
+                    let Some(to) = self.spoken_to(focused) else {
+                        self.only_typed();
+                        return;
+                    };
+                    self.speak(to, at, actions);
                     if let Some(now) = &mut self.speech.now {
                         (now.locked, now.locked_at) = (true, at);
                     }
@@ -557,7 +603,10 @@ impl Shell {
                 if last.is_empty() {
                     self.speech.told = Some((true, "Nothing was dictated yet.".to_owned(), Instant::now()));
                 } else {
-                    actions.push(Action::Speech(Speak::Paste { text: last, paste: true, space: false }));
+                    match self.spoken_to(focused) {
+                        Some(to) => self.put(&to, &last, false, actions),
+                        None => self.only_typed(),
+                    }
                 }
             }
             Pressed::Written => self.another_wrote(),
@@ -854,7 +903,7 @@ impl Shell {
                 }
             }
             DictationEvent::Listening => {
-                if now.is_some_and(|now| now.to == To::Elsewhere) {
+                if now.is_some_and(|now| !now.to.is_here()) {
                     self.cue(Cue::Start, actions);
                 }
             }
@@ -900,10 +949,11 @@ impl Shell {
                 self.speech.next = None;
                 let Some(now) = self.speech.now.take() else { return };
                 actions.push(Action::Speech(Speak::Cancel));
-                if now.to == To::Elsewhere {
-                    self.speech.told = Some((true, why, Instant::now()));
-                } else {
+                // A notice would be under whatever is open over the message box.
+                if matches!(now.to, To::Box(_)) {
                     self.notify(why);
+                } else {
+                    self.speech.told = Some((true, why, Instant::now()));
                 }
             }
         }
@@ -926,26 +976,55 @@ impl Shell {
                 actions.push(Action::Speech(Speak::Keep(text.to_owned(), days)));
             }
         }
-        match now.to {
-            To::Elsewhere if text.is_empty() => {}
+        self.put(&now.to, text, self.config.speech.space, actions);
+        // Only what the user looks at goes off.
+        match &now.to {
+            To::Box(owner) if now.send && self.draft_owner().as_deref() == Some(owner) => {
+                let (text, files) = self.take_draft();
+                if !text.trim().is_empty() || !files.is_empty() {
+                    self.send(&text, false, files, actions);
+                }
+            }
+            To::Place(place @ Place::Answer { .. }) if now.send && self.typing() == Typing::Place(place.clone()) => {
+                self.give_answer(actions);
+            }
+            To::Place(place @ Place::Title(_)) if now.send && self.typing() == Typing::Place(place.clone()) => {
+                self.finish_rename(true, actions);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts `text` where `to` says; in another program followed by a `space`.
+    fn put(&mut self, to: &To, text: &str, space: bool, actions: &mut Vec<Action>) {
+        if text.is_empty() {
+            return;
+        }
+        match to {
+            To::Box(owner) => self.composer.dictated(owner, text, &self.config.speech),
+            To::Place(place) if self.say_into(place, text, actions) => {}
             To::Elsewhere => {
-                let (paste, space) = (self.config.speech.paste, self.config.speech.space);
+                let paste = self.config.speech.paste;
                 actions.push(Action::Speech(Speak::Paste { text: text.to_owned(), paste, space }));
             }
-            To::Box(owner) => {
-                self.composer.dictated(&owner, text, &self.config.speech);
-                // Only what the user looks at goes off.
-                if now.send && self.draft_owner().as_deref() == Some(&owner) {
-                    let (text, files) = self.take_draft();
-                    if !text.trim().is_empty() || !files.is_empty() {
-                        self.send(&text, false, files, actions);
-                    }
-                }
+            // Its box is gone, or there was none: the words are not.
+            To::Place(_) | To::Clipboard => {
+                actions.push(Action::Speech(Speak::Paste { text: text.to_owned(), paste: false, space: false }));
             }
         }
     }
 
-    /// Enter or Esc while something is said for the message box. Returns whether the key was taken.
+    /// Enter on the question that waits: on to the next one, or, with every one answered, the answers go.
+    fn give_answer(&mut self, actions: &mut Vec<Action>) {
+        let Some((_, ask)) = self.facing_ask() else { return };
+        let verdict = self.question.as_mut().and_then(|form| form.advance(&ask.input));
+        if let Some(verdict) = verdict {
+            self.question = None;
+            self.decide(verdict, actions);
+        }
+    }
+
+    /// Enter or Esc while something is said for a text box of this window. Returns whether the key was taken.
     pub(super) fn speaking_key(&mut self, enter: bool, escape: bool, actions: &mut Vec<Action>) -> bool {
         if !self.speaking_here() {
             return false;
@@ -958,10 +1037,15 @@ impl Shell {
         enter || escape
     }
 
-    /// The user looks at another session, or calls: what they said belongs where they began.
+    /// The user looks at another session, or types in another box, or calls: what they said belongs where
+    /// they began.
     pub(super) fn follow_speaker(&mut self, actions: &mut Vec<Action>) {
-        let Some(Dictating { to: To::Box(owner), phase: Phase::Listening, .. }) = &self.speech.now else { return };
-        let left = self.draft_owner().as_deref() != Some(owner);
+        let Some(Dictating { to, phase: Phase::Listening, .. }) = &self.speech.now else { return };
+        let left = match to {
+            To::Box(owner) => self.draft_owner().as_deref() != Some(owner),
+            To::Place(place) => self.typing() != Typing::Place(place.clone()),
+            To::Elsewhere | To::Clipboard => return,
+        };
         if left || self.call.is_some() {
             self.spoken_out(false, actions);
         }
@@ -969,17 +1053,52 @@ impl Shell {
 
     /// What is being said right now for the message box that shows.
     pub(super) fn live_words(&self) -> Option<Live> {
-        let now = self.speech.now.as_ref().filter(|now| now.to != To::Elsewhere)?;
-        let first = if now.sure.is_empty() { now.guess.trim_start() } else { now.sure.as_str() };
-        // As they will stand there: with the space before the first word, and without its capital where a
-        // sentence goes on.
-        let stands = self.composer.before_the_caret();
-        let first = speech::fitted(first, stands, &self.config.speech);
-        let before = speech::after(stands, &first);
-        if now.sure.is_empty() {
-            return (!first.is_empty()).then(|| Live { sure: String::new(), guess: format!("{before}{first}") });
+        let now = self.speech.now.as_ref().filter(|now| matches!(now.to, To::Box(_)))?;
+        let (sure, guess) = standing(self.composer.before_the_caret(), &now.sure, &now.guess, &self.config.speech);
+        (!sure.is_empty() || !guess.is_empty()).then_some(Live { sure, guess })
+    }
+
+    /// Has the text box that is spoken to show what is heard this frame, and no other one.
+    pub(super) fn show_heard(&mut self, ui: &Ui, actions: &mut Vec<Action>) {
+        // Begun with the mouse, on the message box's microphone: it is let go of here.
+        let spoken = |now: &&mut Dictating| matches!(now.to, To::Place(_));
+        if let Some(now) = self.speech.now.as_mut().filter(spoken)
+            && now.by_mouse
+            && !ui.down
+        {
+            now.by_mouse = false;
+            self.let_go_to_speak(true, Instant::now(), actions);
         }
-        Some(Live { sure: format!("{before}{first}"), guess: now.guess.clone() })
+        if let Some(before) = self.speech.shown_at.take()
+            && let Some(editor) = self.box_at(&before)
+        {
+            editor.heard = None;
+        }
+        let Some(Dictating { to: To::Place(place), phase, levels, sure, guess, silent, .. }) = &self.speech.now else {
+            return;
+        };
+        let listening = *phase == Phase::Listening;
+        let heard = Heard {
+            sure: sure.clone(),
+            guess: guess.clone(),
+            bars: levels.bars.iter().rev().take(heard::BARS).rev().copied().collect(),
+            moving: levels.on_its_way(),
+            listening,
+            hint: match phase {
+                Phase::Listening if *silent => "Nothing comes from your microphone. Is it muted?",
+                Phase::Listening => "Listening",
+                Phase::Writing if self.speech.engine == Engine::Loading => "Getting the model ready",
+                Phase::Writing => "Writing",
+                Phase::Tidying(_) => "Tidying",
+            },
+        };
+        let (place, how) = (place.clone(), self.config.speech.clone());
+        if let Some(editor) = self.box_at(&place) {
+            let before = &editor.text()[..editor.selection().start];
+            let (sure, guess) = standing(before, &heard.sure, &heard.guess, &how);
+            editor.heard = Some(Heard { sure, guess, ..heard });
+            self.speech.shown_at = Some(place);
+        }
     }
 
     /// The microphone in the message box, at `rect`: held, it listens until it is let go of; clicked, until
@@ -1004,9 +1123,15 @@ impl Shell {
         // it let go of them.
         let free = self.speech.now.as_ref().is_none_or(|now| now.phase == Phase::Listening);
         if ui.pressed && ui.hovered(rect) && free {
-            let to = self.draft_owner().map(To::Box);
-            if let Some(to) = to {
-                self.press_to_speak(to, Instant::now(), actions);
+            // While a question waits, what is typed is its answer: so is what is said.
+            let to = match self.typing() {
+                Typing::Place(place @ Place::Answer { .. }) => Some(To::Place(place)),
+                Typing::Hidden => None,
+                _ => self.draft_owner().map(To::Box),
+            };
+            match to {
+                Some(to) => self.press_to_speak(to, Instant::now(), actions),
+                None => self.only_typed(),
             }
             if let Some(now) = &mut self.speech.now {
                 now.by_mouse = true;
@@ -1093,10 +1218,17 @@ impl Shell {
     /// What the pill over the other programs shows, while the user dictates in one of them or something is to
     /// be told of it.
     pub fn pill(&self) -> Option<Pill> {
-        if let Some(now) = self.speech.now.as_ref().filter(|now| now.to == To::Elsewhere) {
+        // Words that take their time: what goes on, and that Esc is the way out of it.
+        let waits = |now: &Dictating| now.done.is_some_and(|done| done.elapsed() >= WAITS);
+        // A text box of this app shows what it hears itself. Only what is in the way is told here too.
+        let tells = |now: &&Dictating| match &now.to {
+            To::Elsewhere | To::Clipboard => true,
+            To::Place(_) => (now.silent && now.phase == Phase::Listening) || waits(now),
+            To::Box(_) => false,
+        };
+        if let Some(now) = self.speech.now.as_ref().filter(tells) {
             let listening = now.phase == Phase::Listening;
-            // Words that take their time: what goes on, and that Esc is the way out of it.
-            let waited = now.done.is_some_and(|done| done.elapsed() >= WAITS);
+            let waited = waits(now);
             let waits = |what: &str, out: &str| if waited { format!("{what}, {out}") } else { what.to_owned() };
             let hint = match &now.phase {
                 Phase::Listening if now.silent => "Nothing comes from your microphone. Is it muted?".to_owned(),
@@ -1118,8 +1250,8 @@ impl Shell {
                 } else {
                     (now.since.elapsed().as_secs_f32() * 0.8).fract()
                 },
-                sure: now.sure.clone(),
-                guess: now.guess.clone(),
+                sure: if now.to.is_here() { String::new() } else { now.sure.clone() },
+                guess: if now.to.is_here() { String::new() } else { now.guess.clone() },
                 hint,
             });
         }
@@ -1135,6 +1267,10 @@ impl Shell {
     /// ago it began.
     #[cfg(test)]
     pub(super) fn speak_for_a_picture(&mut self, (sure, guess): (&str, &str), phase: u8) {
+        // The question's card is made as it is first drawn.
+        if let Some((session, ask)) = self.facing_ask() {
+            self.asks_question(&session, &ask);
+        }
         let began = Instant::now().checked_sub(Duration::from_secs(7)).unwrap_or_else(Instant::now);
         let mut levels = Levels::new();
         levels.bars = (0..BARS)
@@ -1145,7 +1281,7 @@ impl Shell {
             .collect();
         self.speech.now = Some(Dictating {
             take: 1,
-            to: self.draft_owner().map_or(To::Elsewhere, To::Box),
+            to: self.spoken_to(true).unwrap_or(To::Clipboard),
             phase: match phase {
                 0 => Phase::Listening,
                 1 => Phase::Writing,
@@ -1166,45 +1302,8 @@ impl Shell {
     }
 }
 
-/// Draws how loud it was, the newest at the right end of `area`, the next one `moving` (`0..=1`) on its way
-/// in. What lies further back than there is sound is a row of dots.
-fn draw_sound(p: &mut Painter, area: Rect, bars: &VecDeque<f32>, moving: f32, strength: f32) {
-    if area.w < 20.0 {
-        return;
-    }
-    let t = p.theme;
-    let clip = p.push_clip(area);
-    let (mid, shown) = (area.y + area.h * 0.5, (area.w / BAR_STEP) as usize + 2);
-    for back in 0..shown {
-        let x = area.right() - BAR_W - (back as f32 + moving - 1.0) * BAR_STEP;
-        let level = bars.len().checked_sub(back + 1).map_or(0.0, |at| bars[at]);
-        let h = BAR_W + level * (area.h - 6.0 - BAR_W);
-        // It comes from the dark at the left.
-        let edge = ((x - area.x) / 56.0).clamp(0.0, 1.0);
-        let ink = mix(t.text_faint, t.text, (level * 1.6).min(1.0));
-        p.rect(Rect::new(x, mid - h * 0.5, BAR_W, h), fade(ink, edge * strength), BAR_W * 0.5);
-    }
-    p.set_clip(clip);
-}
-
-/// A light that goes along `area` again and again.
-fn sweep(p: &mut Painter, area: Rect, time: f32) {
-    let t = p.theme;
-    let clip = p.push_clip(area);
-    let (mid, shown) = (area.y + area.h * 0.5, (area.w / BAR_STEP) as usize + 1);
-    let light = (time * 0.75).fract() * 1.4 - 0.2;
-    for at in 0..shown {
-        let x = area.x + at as f32 * BAR_STEP;
-        let near = 1.0 - (((x - area.x) / area.w - light).abs() / 0.14).min(1.0);
-        if near > 0.0 {
-            p.rect(Rect::new(x, mid - BAR_W * 0.5, BAR_W, BAR_W), fade(t.text, near * near), BAR_W * 0.5);
-        }
-    }
-    p.set_clip(clip);
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use atroxabot_core::{Agent, Config};
 
     use super::*;
@@ -1225,7 +1324,9 @@ mod tests {
 
     #[test]
     fn dictating_in_another_program_clicks_as_it_starts_ends_and_is_forgotten() {
+        // With nobody to talk to and nothing open, nothing here is typed in.
         let mut shell = Shell::new(Config::default(), Vec::new(), Vec::new());
+        shell.modal = None;
         assert!(shell.config.speech.sounds, "the sounds are on until they are turned off");
         let mut actions = Vec::new();
         let mut tell = |shell: &mut Shell, event: SpeechEvent| {
@@ -1272,7 +1373,7 @@ mod tests {
     }
 
     /// A shell with an agent whose message box shows, a speech model to speak to, and a moment to count from.
-    fn speaker() -> (Shell, Instant) {
+    pub fn speaker() -> (Shell, Instant) {
         let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
         shell.start(&mut Vec::new());
         shell.speech.able = true;
@@ -1281,7 +1382,7 @@ mod tests {
 
     /// The user's keys do `pressed`, `ms` milliseconds after `from`, with this app in front or not. Returns
     /// what the app is asked to do about speaking.
-    fn key(shell: &mut Shell, pressed: Pressed, (from, ms): (Instant, u64), focused: bool) -> Vec<String> {
+    pub fn key(shell: &mut Shell, pressed: Pressed, (from, ms): (Instant, u64), focused: bool) -> Vec<String> {
         let mut actions = Vec::new();
         let event = SpeechEvent::Keys(pressed, from + Duration::from_millis(ms));
         shell.speech_event(event, focused, &mut actions);
@@ -1289,7 +1390,7 @@ mod tests {
     }
 
     /// The engine has written down `text`.
-    fn said(shell: &mut Shell, text: &str) -> Vec<String> {
+    pub fn said(shell: &mut Shell, text: &str) -> Vec<String> {
         let mut actions = Vec::new();
         let event = SpeechEvent::Dictation(DictationEvent::Said(text.to_owned()));
         shell.speech_event(event, false, &mut actions);
@@ -1297,7 +1398,7 @@ mod tests {
     }
 
     /// What `actions` ask of speaking, by name: starting, stopping, forgetting and pasting.
-    fn asked(actions: &[Action]) -> Vec<String> {
+    pub fn asked(actions: &[Action]) -> Vec<String> {
         let name = |action: &Action| match action {
             Action::Speech(Speak::Start { .. }) => Some("start".to_owned()),
             Action::Speech(Speak::Stop) => Some("stop".to_owned()),

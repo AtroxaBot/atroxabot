@@ -252,8 +252,7 @@ impl Settings {
             return self.models(p, ui, (x, y, w), shell, actions);
         }
         let t = p.theme;
-        let about = "Speak instead of typing: in the message box, and in any other program. What you say is heard \
-                     on this computer.";
+        let about = "Speak instead of typing, here and in any other program. What you say is heard on this computer.";
         let mut y = Self::title(p, (x, y, w), "Voice", about);
         // A row with a switch at its right. Returns whether the switch was flipped.
         let switch = |p: &mut Painter, ui: &mut Ui, y: f32, (glyph, title, detail): (char, &str, &str), on: bool| {

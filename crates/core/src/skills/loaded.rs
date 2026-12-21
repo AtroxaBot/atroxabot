@@ -180,7 +180,7 @@ mod tests {
     }
 
     fn user(text: &str) -> Entry {
-        Entry::User { text: text.into(), note: String::new(), files: Vec::new() }
+        Entry::User { text: text.into(), note: String::new(), files: Vec::new(), by: crate::Sender::User }
     }
 
     fn seen(session: &Session) -> Vec<(String, bool, u32, u32)> {

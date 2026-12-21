@@ -84,7 +84,8 @@ impl Shell {
             let waiting = !thread.asks.is_empty()
                 || thread.queued.is_some()
                 || !thread.follow_ups.is_empty()
-                || thread.resume.is_some();
+                || thread.resume.is_some()
+                || thread.desk.is_kept();
             thread.loaded && !wanted && !thread.live && !thread.at_work() && !waiting
         };
         let since = |(id, thread): (&String, &Thread)| (thread.left.max(thread.session.updated), id.clone());

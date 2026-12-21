@@ -234,6 +234,10 @@ impl Shell {
         if let Some(connection) = self.config.connection(to) {
             self.want_models(&connection, actions);
         }
+        // Where only the user may write, the session is theirs: its lead cannot steer it there.
+        if let Some(session) = self.current.clone().filter(|_| self.hands_on(to)) {
+            self.take_back(&session, actions);
+        }
         self.choose_thinking(agent, actions);
     }
 
@@ -426,7 +430,8 @@ impl Shell {
     /// The user takes `session` back: it no longer goes on by itself.
     pub(super) fn cancel_resume(&mut self, session: &str) {
         if let Some(thread) = self.threads.get_mut(session) {
-            thread.resume = None;
+            // A lead that is not to go on by itself is not woken by news either, until the user says so.
+            thread.desk.halted |= thread.resume.take().is_some() && thread.session.lead.is_some();
             thread.tries = 0;
         }
     }

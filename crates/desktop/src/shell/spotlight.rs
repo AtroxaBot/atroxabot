@@ -162,7 +162,7 @@ impl Spotlight {
 
     /// What was typed changed from `before`: the messages are searched off
     /// this thread, while titles match at once.
-    fn changed(&mut self, before: &str, actions: &mut Vec<Action>) {
+    pub fn changed(&mut self, before: &str, actions: &mut Vec<Action>) {
         let query = self.editor.text().trim().to_owned();
         if query == before.trim() {
             return;
@@ -182,6 +182,11 @@ impl Spotlight {
         if generation == self.generation {
             self.hits = hits;
         }
+    }
+
+    /// The line what is looked for is typed in.
+    pub fn editor(&mut self) -> &mut Editor {
+        &mut self.editor
     }
 
     /// Text committed by an input method.

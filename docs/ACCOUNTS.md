@@ -103,6 +103,10 @@ is written to keep them there:
   that account in a folder of no project and without MCP servers, and stops it once it has answered
   (about two seconds; checks of several accounts take turns, and Claude Code answers from what it fetched
   in the last minute). AtroxaBot never calls Anthropic's usage address itself.
+- **An agent's [lead](FEATURES.md#the-lead)** has tools the app itself answers. They go to Claude Code the way the
+  official SDK's in-process MCP servers do (`sdkMcpServers` in `initialize`, then `mcp_message` over the same
+  pipes): no server is started, and only a lead's process has them. A lead and its sessions are Claude Code
+  sessions of the account you chose, started because you asked for the work, at most as many at once as you set.
 - **The skill library** reaches Claude Code through its documented `--plugin-dir` flag, which loads a
   plugin for that session only: nothing is installed into, or read from, an account's folder.
 - **The suggested next message** is Claude Code's own `--prompt-suggestions` flag (the Agent SDK's
@@ -130,8 +134,9 @@ If you distribute AtroxaBot to others, read Anthropic's
 inside a product has conditions (the Commercial Terms, among them), and they can change.
 
 The `crates/claude-agent` crate is the port of the Agent SDK's transport: one process per open session,
-newline-delimited JSON on its standard input and output, permission prompts answered from the app. Every
-message is sent as typed by a person (`origin`), and `--replay-user-messages` has Claude Code say when a
+newline-delimited JSON on its standard input and output, permission prompts answered from the app. A
+message you wrote is sent as typed by a person (`origin`); one of an agent's lead, or news the app gives a
+lead, is sent without that mark and says in its words who it is from. And `--replay-user-messages` has Claude Code say when a
 message sent during a turn is taken in (under the `uuid` it was sent with). How such a message is read
 (after the running tool calls, or as a turn of its own right after; `queued_turn_count` in the result says
 so), how an interrupt keeps or drops it (`cancel_queued`) and how `/clear` resets the context were checked
@@ -191,6 +196,8 @@ A Codex account is the Codex CLI you installed, used the way OpenAI documents fo
   (`mxc`), which needs no administrator and changes nothing on disk, or where Windows or Codex is too old for
   it `unelevated`, which adds an entry to the permissions of the folders the agent may write in. A sandbox
   you chose in Codex's configuration is left as it is, and nothing is written there.
+- **An agent's [lead](FEATURES.md#the-lead)** has its tools as `dynamicTools` of its thread, which the app server asks
+  the app to run (`item/tool/call`). Codex calls these experimental.
 - A message sent while Codex works is put into the running turn (`turn/steer`), where it reads it at its
   next step; one it does not take in is sent again as the next message. *Send now* stops the turn and
   sends it right after.

@@ -91,6 +91,8 @@ pub struct Workspace {
     pub memory: Option<PathBuf>,
     /// The folder of the installed skills, which it may read.
     pub library: Option<PathBuf>,
+    /// The folders it may read besides its own: for a lead, those its sessions work in.
+    pub reach: Vec<PathBuf>,
     /// The skills it has, as they were when its session began.
     pub skills: Arc<Vec<Skill>>,
     /// Whether the model cannot look at pictures: `read` then says so
@@ -272,19 +274,21 @@ pub fn risk(name: &str, input: &Value, workspace: &Workspace) -> Risk {
     let path = path.map_or_else(|| workspace.dir.clone(), |path| resolve(path, workspace));
     let notes = workspace.memory.as_deref().is_some_and(|memory| path.starts_with(memory));
     let library = workspace.library.as_deref().is_some_and(|library| path.starts_with(library));
-    // The sessions' worktrees are kept in the data folder, and are checkouts like any other.
-    let private =
-        !notes && Config::dir().is_ok_and(|dir| path.starts_with(&dir) && !path.starts_with(dir.join("worktrees")));
+    // The sessions' worktrees are kept in the data folder, and are checkouts like any other; so is the desk
+    // a lead sits at.
+    let open = |dir: &Path| [dir.join("worktrees"), dir.join("desk")].iter().any(|open| path.starts_with(open));
+    let private = !notes && Config::dir().is_ok_and(|dir| path.starts_with(&dir) && !open(&dir));
     let inside = notes || path.starts_with(&workspace.dir);
     // What its own commands printed, kept whole for it to look through.
     let kept = kept_outputs().is_some_and(|outputs| path.starts_with(outputs));
+    let theirs = workspace.reach.iter().any(|folder| path.starts_with(folder));
     match name {
         // Only ever the session's own background commands.
         skills::TOOL | "job" => Risk::Safe,
         // A skill's files are read, never changed, by an agent.
         "read" | "list" | "search" if library || kept => Risk::Safe,
         "read" | "list" | "search" | "write" | "edit" if private => Risk::Forbidden,
-        "read" | "list" | "search" if inside => Risk::Safe,
+        "read" | "list" | "search" if inside || theirs => Risk::Safe,
         "write" | "edit" if notes => Risk::Safe,
         "write" | "edit" if inside => Risk::Edit,
         _ => Risk::Ask,
@@ -316,6 +320,54 @@ pub fn summary(input: &Value) -> String {
     let text = keys.iter().find_map(|key| field(key));
     let line = text.unwrap_or_default().lines().next().unwrap_or_default();
     line.chars().take(160).collect()
+}
+
+/// What a call of the tool `name` with `input` is doing, for the user: `Editing escapes.md`, `Running cargo
+/// test`. Whichever engine named the tool, and whatever it calls what the tool is given.
+#[must_use]
+pub fn doing(name: &str, input: &Value) -> String {
+    let field = |keys: &[&str]| {
+        let text = keys.iter().find_map(|key| input.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()));
+        text.and_then(|text| text.lines().find(|line| !line.trim().is_empty())).unwrap_or_default().trim()
+    };
+    let with = |what: &str, about: &str, bare: &str| {
+        if about.is_empty() { bare.to_owned() } else { format!("{what} {about}") }
+    };
+    let file = || field(&["file_path", "path", "notebook_path"]).rsplit(['/', '\\']).next().unwrap_or_default();
+    let known = name.to_lowercase();
+    let is = |words: &[&str]| words.iter().any(|word| known.contains(word));
+    let said = if let Some(tool) = name.strip_prefix("mcp__") {
+        format!("Using {}", tool.rsplit("__").next().unwrap_or(tool).replace('_', " "))
+    } else if is(&["todo", "taskcreate", "taskupdate", "plan"]) {
+        "Planning".to_owned()
+    } else if is(&["bash", "shell", "command", "exec"]) {
+        // A command that says what it is for says it better than itself.
+        let about = field(&["description"]);
+        if about.is_empty() {
+            with("Running", field(&["command", "cmd"]), "Running a command")
+        } else {
+            about.to_owned()
+        }
+    } else if is(&["web", "fetch"]) {
+        with("Looking online:", field(&["query", "url"]), "Looking online")
+    } else if is(&["edit", "patch"]) {
+        with("Editing", file(), "Editing files")
+    } else if is(&["write"]) {
+        with("Writing", file(), "Writing a file")
+    } else if is(&["grep", "search", "glob", "find"]) {
+        with("Searching for", field(&["pattern", "query"]), "Searching")
+    } else if is(&["list"]) {
+        "Looking through files".to_owned()
+    } else if is(&["read"]) {
+        with("Reading", file(), "Reading files")
+    } else if known == "skill" {
+        with("Using the skill", field(&["skill", "name"]), "Using a skill")
+    } else if is(&["task", "agent"]) {
+        with("With a subagent:", field(&["description"]), "Working with a subagent")
+    } else {
+        with(name, &summary(input), name)
+    };
+    said.chars().take(160).collect()
 }
 
 /// Runs a tool and returns what the model reads, or `Err` with the reason
@@ -1691,6 +1743,16 @@ mod tests {
             assert_eq!(risk(skills::TOOL, &json!({ "name": "pdf" }), &ws), Risk::Safe);
             // A session's worktree is kept there too, and is a folder to work in like any other.
             let tree = private.join("worktrees").join("parser-1a2b");
+            // A lead reads there without asking, and still asks before it changes anything.
+            let lead = Workspace { reach: vec![private.join("worktrees")], ..ws.clone() };
+            let there = json!({ "path": tree.join("a.rs").display().to_string() });
+            assert_eq!((risk("read", &there, &ws), risk("read", &there, &lead)), (Risk::Ask, Risk::Safe));
+            assert_eq!(risk("edit", &there, &lead), Risk::Ask);
+            // A session that works in the home folder opens nothing of the app's to it.
+            let wide = Workspace { reach: private.parent().map(Path::to_owned).into_iter().collect(), ..ws.clone() };
+            assert_eq!(risk("read", &json!({ "path": config.to_str().unwrap() }), &wide), Risk::Forbidden);
+            let desk = Workspace { dir: private.join("desk"), ..ws.clone() };
+            assert_eq!(risk("list", &json!({ "path": private.join("desk") }), &desk), Risk::Safe);
             let inside = Workspace { dir: tree.join("src"), ..ws.clone() };
             let file = |name: &str| json!({ "path": tree.join(name).to_str().unwrap() });
             assert_eq!(risk("write", &file("src/a.rs"), &inside), Risk::Edit);
@@ -1700,6 +1762,23 @@ mod tests {
             assert_eq!(risk("read", &json!({ "path": sneaky.to_str().unwrap() }), &inside), Risk::Forbidden);
         }
         fs::remove_dir_all(&ws.dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_call_is_doing_reads_as_words() {
+        let said = |name: &str, input: Value| doing(name, &input);
+        assert_eq!(said("Edit", json!({ "file_path": r"C:\\code\\docs\\escapes.md" })), "Editing escapes.md");
+        assert_eq!(said("write", json!({ "path": "src/new.rs" })), "Writing new.rs");
+        assert_eq!(said("Bash", json!({ "command": "\ncargo test\nls" })), "Running cargo test");
+        assert_eq!(said("shell", json!({ "command": "cargo test", "description": "Run the tests" })), "Run the tests");
+        assert_eq!(said("Grep", json!({ "pattern": "fn parse_" })), "Searching for fn parse_");
+        assert_eq!(said("WebFetch", json!({ "url": "https://a.io" })), "Looking online: https://a.io");
+        assert_eq!(said("mcp__linear__list_issues", json!({})), "Using list issues");
+        assert_eq!(said("TodoWrite", json!({})), "Planning");
+        assert_eq!(said("Read", Value::Null), "Reading files");
+        assert_eq!(said("Imagine", json!({ "prompt": "a tree" })), "Imagine a tree");
+        assert_eq!(said("Imagine", json!("x")), "Imagine");
+        assert_eq!(said("Bash", json!({ "command": "é".repeat(500) })).chars().count(), 160);
     }
 
     #[test]

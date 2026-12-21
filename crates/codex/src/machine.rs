@@ -238,7 +238,7 @@ impl Machine {
                 Decision::Decline => json!({"denied": {"rejection": "The user declined."}}),
             }}),
             Reply::Permissions(wanted) => permissions_granted(wanted, decision),
-            Reply::Answers => return Err(unknown()),
+            Reply::Answers | Reply::Tool => return Err(unknown()),
         };
         let line = json!({"id": id, "result": result});
         self.asked.remove(request_id);
@@ -255,6 +255,18 @@ impl Machine {
         let answers: Map<String, Value> =
             answers.iter().map(|(question, answers)| (question.clone(), json!({"answers": answers}))).collect();
         let line = json!({"id": id, "result": {"answers": answers}});
+        self.asked.remove(request_id);
+        Ok(line)
+    }
+
+    /// The line that answers a call of the caller's tool: what it `said`, or why it `failed`.
+    pub(crate) fn host_answer(&mut self, request_id: &str, said: &str, failed: bool) -> Result<Value, Error> {
+        let unknown = || Error::UnknownRequest(request_id.to_owned());
+        let (id, reply) = self.asked.get(request_id).ok_or_else(unknown)?;
+        if *reply != Reply::Tool {
+            return Err(unknown());
+        }
+        let line = tool_said(id, said, failed);
         self.asked.remove(request_id);
         Ok(line)
     }
@@ -552,15 +564,20 @@ impl Machine {
         if let Some(sandbox) = self.sandboxes.first() {
             params.insert("config".into(), json!({"windows.sandbox": sandbox}));
         }
-        match filled(self.options.resume.as_ref()) {
-            Some(thread) => {
-                params.insert("threadId".into(), thread.into());
-                // The earlier turns are the caller's to keep; the whole history would make a huge line.
-                params.insert("excludeTurns".into(), true.into());
-                self.request("thread/resume", params.into(), Awaiting::Resume)
-            }
-            None => self.request("thread/start", params.into(), Awaiting::Start),
+        if let Some(thread) = filled(self.options.resume.as_ref()) {
+            params.insert("threadId".into(), thread.into());
+            // The earlier turns are the caller's to keep; the whole history would make a huge line.
+            params.insert("excludeTurns".into(), true.into());
+            return self.request("thread/resume", params.into(), Awaiting::Resume);
         }
+        if !self.options.host_tools.is_empty() {
+            let tools = self.options.host_tools.iter().map(|tool| {
+                json!({"type": "function", "name": tool.name, "description": tool.description,
+                       "inputSchema": tool.schema})
+            });
+            params.insert("dynamicTools".into(), tools.collect());
+        }
+        self.request("thread/start", params.into(), Awaiting::Start)
     }
 
     /// Codex refused to open the thread, saying `why`. Whether that was over something the session can do
@@ -660,6 +677,16 @@ impl Machine {
                 self.asked.insert(key, (id, Reply::Answers));
                 out.events.push(Event::Question(request));
             }
+            // The caller's tools are the session's own: a sub-agent does not reach through them.
+            Asked::Tool(call, thread)
+                if Some(&thread) == self.thread.as_ref() && !self.options.host_tools.is_empty() =>
+            {
+                self.asked.insert(key, (id, Reply::Tool));
+                out.events.push(Event::HostCall(call));
+            }
+            Asked::Tool(..) => {
+                out.lines.push(tool_said(&id, "Only the main conversation has this tool.", true));
+            }
             Asked::Elicitation => {
                 out.lines.push(json!({"id": id, "result": {"action": "decline", "content": null, "_meta": null}}));
             }
@@ -681,6 +708,11 @@ pub(crate) fn request_line(method: &str, id: u64, params: Value) -> Value {
         request.insert("params".into(), params);
     }
     request.into()
+}
+
+/// The answer to the request `id`, a call of the caller's tool.
+fn tool_said(id: &Value, said: &str, failed: bool) -> Value {
+    json!({"id": id, "result": {"success": !failed, "contentItems": [{"type": "inputText", "text": said}]}})
 }
 
 /// `value` unless it is missing or empty.
@@ -740,7 +772,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::{Approval, ApprovalKind, TokenUsage};
+    use crate::{Approval, ApprovalKind, HostCall, HostTool, TokenUsage};
 
     const THREAD: &str = "01a1cb92-b7b0-75c2-8488-611c6d419a4a";
     const TURN: &str = "01a1cb92-b7d1-7f63-afd5-752fc44d7bdf";
@@ -1520,15 +1552,48 @@ mod tests {
         let declined = json!({"id": 15, "result": {"action": "decline", "content": null, "_meta": null}});
         assert_eq!(out, Output { lines: vec![declined], ..Output::default() });
 
-        let methods =
-            ["item/tool/call", "account/chatgptAuthTokens/refresh", "attestation/generate", "some/new/request"];
-        for (id, method) in [json!(16), json!("srv-17"), json!(18), json!(19)].into_iter().zip(methods) {
+        let methods = ["account/chatgptAuthTokens/refresh", "attestation/generate", "some/new/request"];
+        for (id, method) in [json!(16), json!("srv-17"), json!(18)].into_iter().zip(methods) {
             let out = receive(&mut machine, &json!({"method": method, "id": id, "params": {"reason": "unauthorized"}}));
             let refused = json!({"id": id, "error": {"code": -32601, "message": "not supported by this client"}});
             assert_eq!(out, Output { lines: vec![refused], ..Output::default() }, "{method}");
         }
         // Nothing of it waits for the caller.
         assert!(matches!(machine.respond("16", Decision::Accept), Err(Error::UnknownRequest(_))));
+    }
+
+    #[test]
+    fn a_tool_of_the_callers_is_called_and_answered() {
+        let call = |id: u64, thread: &str| {
+            let params =
+                json!({"threadId": thread, "turnId": TURN, "callId": "c", "tool": "look", "arguments": {"at": 1}});
+            json!({"method": "item/tool/call", "id": id, "params": params})
+        };
+        // Nobody asked for one: it fails at once, and nothing waits.
+        let out = receive(&mut running(), &call(30, THREAD));
+        assert!(out.events.is_empty() && out.lines[0]["result"]["success"] == false);
+
+        let mut machine = running();
+        machine.options.host_tools = vec![HostTool { name: "look".into(), ..HostTool::default() }];
+        let out = receive(&mut machine, &call(31, THREAD));
+        let expected = HostCall { request_id: "31".into(), tool: "look".into(), input: json!({"at": 1}) };
+        assert_eq!(out.events, [Event::HostCall(expected)]);
+        assert!(matches!(machine.respond("31", Decision::Accept), Err(Error::UnknownRequest(_))));
+        let line = machine.host_answer("31", "Seen.", false).unwrap();
+        let said = json!({"success": true, "contentItems": [{"type": "inputText", "text": "Seen."}]});
+        assert_eq!(line, json!({"id": 31, "result": said}));
+        assert!(machine.host_answer("31", "Twice.", false).is_err());
+        // A sub-agent is told no.
+        let out = receive(&mut machine, &call(32, "sub-thread"));
+        assert!(out.events.is_empty() && out.lines[0]["result"]["success"] == false);
+        // They go with a new thread, and not with one that is taken up again: it has them.
+        let opened = machine.open();
+        assert_eq!(
+            (&opened["method"], &opened["params"]["dynamicTools"][0]["name"]),
+            (&json!("thread/start"), &json!("look"))
+        );
+        machine.options.resume = Some("old".into());
+        assert!(machine.open()["params"].get("dynamicTools").is_none());
     }
 
     #[test]

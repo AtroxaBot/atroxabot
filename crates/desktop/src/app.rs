@@ -24,7 +24,7 @@ use atroxabot_core::worktree;
 use atroxabot_core::{
     AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, Balance, ClaudeAgent, ClaudeError, ClaudeInfo,
     ClaudeMcpServer, Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error,
-    FollowUp, Kept, KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Session,
+    FollowUp, Kept, KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Sender, Session,
     SessionStore, SessionSummary, Verdict,
 };
 use atroxabot_voice::{Call, CallEvent, CallOptions, DictationEvent, VoiceConfig};
@@ -113,6 +113,15 @@ pub enum WorkerEvent {
         /// The session (boxed: it dwarfs the other events) with what the writer needs to add to its
         /// files rather than write them again, or why it could not be read.
         result: Result<Box<(Session, Kept)>, Error>,
+    },
+    /// What a lead asked to see of the sessions was read.
+    Looked {
+        /// The lead's session.
+        session: String,
+        /// The call that asked.
+        ask: String,
+        /// What it says, or why there is nothing.
+        found: Result<String, String>,
     },
     /// Something happened on the voice call.
     Call(CallEvent),
@@ -275,6 +284,15 @@ pub enum Action {
         ask: String,
         /// The answer.
         verdict: Verdict,
+    },
+    /// Read what an agent's lead asked to see of the sessions, and answer its call.
+    Look {
+        /// The lead's session.
+        session: String,
+        /// The call's id.
+        ask: String,
+        /// What to look for.
+        look: Box<atroxabot_core::lead::Look>,
     },
     /// Summarise the conversation of an API session now (`/compact`).
     Compact {
@@ -704,7 +722,8 @@ impl App {
             scheme,
             palette: *scheme.palette(),
             fade: None,
-            shown: false,
+            // A test runs the app without showing it.
+            shown: cfg!(test),
             cursor: CursorIcon::Default,
             ime_area: None,
             zoom,
@@ -1218,6 +1237,10 @@ impl App {
                 self.shell.connectors_loaded(&connection, result);
             }
             WorkerEvent::SearchResults { generation, hits } => self.shell.search_results(generation, hits),
+            WorkerEvent::Looked { session, ask, found } => {
+                let verdict = found.map_or_else(Verdict::Refuse, Verdict::Answer);
+                self.run(Action::Decide { session, ask, verdict });
+            }
             WorkerEvent::Stats(ledger) => self.shell.stats_loaded(*ledger),
             WorkerEvent::Git { folder, report } => self.shell.git_report(&folder, report),
             WorkerEvent::Files { folder, files } => self.shell.files_listed(&folder, files),
@@ -1308,6 +1331,17 @@ impl App {
                 } else if let Some(live) = self.live.get(&session) {
                     live.decide(&ask, verdict);
                 }
+            }
+            Action::Look { session, ask, look } => {
+                let store = self.sessions_dir.clone().map(SessionStore::at);
+                // After what was saved so far is written, as a session is opened.
+                let (written, wait) = mpsc::channel();
+                self.writer.send(Job::Written(written));
+                self.spawn(move || {
+                    let _ = wait.recv();
+                    let found = store.ok_or_else(|| "the sessions cannot be read".to_owned());
+                    WorkerEvent::Looked { session, ask, found: found.and_then(|store| look.run(&store)) }
+                });
             }
             Action::CloseLive(session) => {
                 if let Some(live) = self.live.remove(&session) {
@@ -1708,7 +1742,13 @@ impl App {
         text: &str,
     ) {
         let id = session.id.clone();
-        let files = sent_along(&session);
+        if session.lead.is_some()
+            && let Err(e) = atroxabot_core::lead::lay_desk()
+        {
+            // The engine says it better, where it cannot start without.
+            log::error(format!("could not make the lead's desk: {e}"));
+        }
+        let (files, by) = sent_along(&session);
         if connection.kind.is_account() {
             if !self.live.contains_key(&id) {
                 self.renew(&id);
@@ -1744,7 +1784,7 @@ impl App {
             }
             let servers = &self.shell.config.mcp;
             let sent = if let Some(live) = self.live.get(&id) {
-                live.send(text, &files)
+                live.send(text, &files, by)
             } else {
                 let started = match connection.kind {
                     ConnectionKind::Codex => {
@@ -1771,7 +1811,7 @@ impl App {
                     }
                 };
                 started.and_then(|live| {
-                    let sent = live.send(text, &files);
+                    let sent = live.send(text, &files, by);
                     self.live.insert(id.clone(), live);
                     sent
                 })
@@ -1815,8 +1855,8 @@ impl App {
         if let Err(why) = outcome {
             log::error(format!("session {session}: Claude Code did not take another model or effort: {why}"));
         }
-        let files = sent_along(&saved);
-        let sent = outcome.is_ok() && self.live.get(session).is_some_and(|live| live.send(&text, &files).is_ok());
+        let (files, by) = sent_along(&saved);
+        let sent = outcome.is_ok() && self.live.get(session).is_some_and(|live| live.send(&text, &files, by).is_ok());
         if !sent {
             self.run(Action::CloseLive(session.to_owned()));
             self.send(&agent, &connection, model, saved, &text);
@@ -1849,8 +1889,14 @@ impl App {
             || model.as_ref().is_some_and(|model| {
                 !model.input_types.is_empty() && !model.input_types.iter().any(|kind| kind == "image")
             });
+        // A lead looks at what its sessions did, in their folders and worktrees.
+        workspace.reach = atroxabot_core::lead::reach(session);
         let system = if session.system.is_empty() {
-            agent.api_system_prompt(&session.folder(), &session.project(), &session.worktree_note())
+            let lead = session.lead.map_or("", |_| atroxabot_core::lead::PROMPT);
+            format!(
+                "{}{lead}",
+                agent.api_system_prompt(&session.folder(), &session.project(), &session.worktree_note())
+            )
         } else {
             session.system.clone()
         };
@@ -2213,10 +2259,10 @@ enum Live {
 }
 
 impl Live {
-    /// Sends the user's message, with the files that go with it.
-    fn send(&self, text: &str, files: &[String]) -> Result<(), String> {
+    /// Sends a message, with the files that go with it. Claude Code is told whether the user wrote it.
+    fn send(&self, text: &str, files: &[String], by: Sender) -> Result<(), String> {
         match self {
-            Self::Claude(agent) => agent.send(text, files).map_err(|e| e.to_string()),
+            Self::Claude(agent) => agent.send(text, files, by).map_err(|e| e.to_string()),
             Self::Codex(agent) => agent.send(text, files).map_err(|e| e.to_string()),
             Self::Acp(agent) => agent.send(text, files).map_err(|e| e.to_string()),
         }
@@ -2295,10 +2341,10 @@ fn attachable(picked: Vec<PathBuf>) -> Vec<String> {
 }
 
 /// The files the latest prompt of `session` sends along.
-fn sent_along(session: &Session) -> Vec<String> {
+fn sent_along(session: &Session) -> (Vec<String>, Sender) {
     match session.entries.last() {
-        Some(atroxabot_core::Entry::User { files, .. }) => files.clone(),
-        _ => Vec::new(),
+        Some(atroxabot_core::Entry::User { files, by, .. }) => (files.clone(), *by),
+        _ => (Vec::new(), Sender::User),
     }
 }
 
@@ -2663,6 +2709,9 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
         std::thread::park();
     }
 }
+
+#[cfg(all(test, windows))]
+mod lead_live;
 
 #[cfg(test)]
 mod tests {

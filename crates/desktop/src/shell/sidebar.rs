@@ -7,6 +7,7 @@ use atroxabot_core::{Agent, unix_now};
 use winit::window::CursorIcon;
 
 use super::agent_form::AgentForm;
+use super::lead_page::LeadRow;
 use super::settings::{Settings, Tab};
 use super::widgets::veiled;
 use super::{Modal, Shell, ago};
@@ -83,6 +84,7 @@ impl Shell {
         let clip = p.push_clip(list);
         let mut y = list.y - offset;
         let (mut select, mut open, mut delete, mut fresh, mut edit) = (None, None, None, false, None::<Agent>);
+        let mut to_lead = false;
         // The session being dragged, the one a press just took hold of, and the place the drag is over.
         let dragged = self.drag.as_ref().filter(|(_, moved)| *moved).map(|(session, _)| session.clone());
         let (mut held, mut place) = (None, None);
@@ -144,13 +146,24 @@ impl Shell {
             if !selected {
                 continue;
             }
-            // The selected agent's sessions hang under it, on a thin rail.
+            // The selected agent's sessions hang under it, on a thin rail: its lead first, always there.
             let rail_top = y;
+            let lead = self.lead_of(&agent.id).map(|lead| lead.id.as_str());
+            let sessions = sessions.filter(|session| !session.lead);
+            let lead_row = Rect::new(list.x + INSET + 28.0, y, width - 28.0, SESSION_H - 2.0);
+            y += SESSION_H;
+            if lead_row.bottom() >= list.y && lead_row.y <= list.bottom() {
+                match self.draw_lead_row(p, ui, (lead_row, list), &agent.id) {
+                    Some(LeadRow::Open) => to_lead = true,
+                    Some(LeadRow::Delete(lead)) => delete = Some(lead),
+                    None => {}
+                }
+            }
             let fresh_row = Rect::new(list.x + INSET + 28.0, y, width - 28.0, SESSION_H - 2.0);
             y += SESSION_H;
             if fresh_row.bottom() >= list.y && fresh_row.y <= list.bottom() {
                 let hovered = ui.hovered(fresh_row) && list.contains(ui.mouse);
-                let current = self.current.is_none();
+                let current = self.current.is_none() && !self.leading;
                 let hover = ui.anim(id("new-session"), f32::from(u8::from(hovered)));
                 p.rect(fresh_row, if current { t.hover } else { fade(t.hover, hover) }, theme::RADIUS_SM);
                 let color = mix(t.text_muted, t.text, if current { 1.0 } else { hover });
@@ -194,6 +207,8 @@ impl Shell {
                 let waiting = thread.is_some_and(|thread| !thread.busy && thread.at_work());
                 // Right: a delete button while hovered, a pulse while it works, a dot while it waits.
                 let mut on_control = false;
+                // One the lead steers has its mark there, which pulses as the dot does.
+                let steered = session.led.as_ref().is_some_and(|by| !by.held && lead == Some(by.by.as_str()));
                 let right = if (hovered && !carried) || confirming {
                     let bin = Rect::new(row.right() - 26.0, row.y + 3.0, 22.0, 22.0);
                     on_control = bin.contains(ui.mouse);
@@ -209,6 +224,15 @@ impl Shell {
                         delete = Some(session.id.clone());
                     }
                     30.0
+                } else if steered {
+                    let ink = if working {
+                        let pulse = ui.motion().map_or(1.0, |time| 0.5 + 0.5 * (time * 4.0).sin());
+                        fade(t.accent, 0.45 + 0.55 * pulse)
+                    } else {
+                        fade(t.text_faint, 0.8)
+                    };
+                    icon::draw(p, icon::LEAD, (row.right() - 13.0, row.y + 14.0), 12.0, ink);
+                    26.0
                 } else if working {
                     let pulse = ui.motion().map_or(1.0, |time| 0.5 + 0.5 * (time * 4.0).sin());
                     let dot = Rect::new(row.right() - 15.0, row.y + 11.0, 6.0, 6.0);
@@ -230,21 +254,17 @@ impl Shell {
                     session.title.as_str()
                 };
                 // A fork has the title of the session it came from: a mark tells the two apart.
-                let lead = if session.forked && !confirming { 17.0 } else { 0.0 };
+                let forked = session.forked && !confirming;
+                let indent = if forked { 17.0 } else { 0.0 };
                 let mut title = p.layout(title, theme::SMALL, None);
-                title.truncate(p.fonts, row.w - 12.0 - right - lead);
+                title.truncate(p.fonts, row.w - 12.0 - right - indent);
                 let color =
                     if confirming { t.danger } else { mix(t.text_muted, t.text, if current { 1.0 } else { hover }) };
-                if lead > 0.0 {
-                    icon::draw(
-                        p,
-                        icon::FORK,
-                        (row.x + 16.0, row.y + row.h * 0.5),
-                        12.0,
-                        mix(t.text_faint, color, 0.35),
-                    );
+                if forked {
+                    let ink = mix(t.text_faint, color, 0.35);
+                    icon::draw(p, icon::FORK, (row.x + 16.0, row.y + row.h * 0.5), 12.0, ink);
                 }
-                let at = (row.x + 10.0 + lead, row.y + (row.h - title.height()) * 0.5);
+                let at = (row.x + 10.0 + indent, row.y + (row.h - title.height()) * 0.5);
                 // What else the user works on is theirs to show: by pointing at it, or opening it.
                 let shows = current || hovered || carried || confirming || session.title.is_empty();
                 if self.config.streamer && !shows {
@@ -317,6 +337,8 @@ impl Shell {
             self.select_agent(&agent, actions);
         } else if let Some(session) = open {
             self.open_session(&session, actions);
+        } else if to_lead {
+            self.open_lead(actions);
         } else if fresh {
             self.new_session();
         }
