@@ -20,19 +20,21 @@ use atroxabot_core::speech::{Before, Speech, placed};
 use super::chord::{Chord, Mods, Pressed, Watcher};
 use super::{Pasted, Picture, Screen};
 use crate::log;
+use crate::win32::{
+    CloseClipboard, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClipboardData,
+    GetCurrentProcess, GetCursorPos, GetMessageW, GetModuleHandleW, GlobalLock, GlobalSize, GlobalUnlock, Handle, Msg,
+    OpenClipboard, Point, RegisterClassW, RegisterClipboardFormatW, WM_APP, WindowClass, wide,
+};
 
 pub mod before;
 mod com;
 mod promise;
 pub mod quiet;
 
-type Handle = *mut c_void;
-type Procedure = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
 type HookProcedure = unsafe extern "system" fn(i32, usize, isize) -> isize;
 
 const WM_QUIT: u32 = 0x0012;
 const WM_TIMER: u32 = 0x0113;
-const WM_APP: u32 = 0x8000;
 /// Orders wait for the thread.
 const ORDERS: u32 = WM_APP + 1;
 /// A key that means nothing is to be pressed, so that letting go of Alt or Win opens no menu.
@@ -105,43 +107,11 @@ const LARGEST: usize = 64 * 1024 * 1024;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
-struct Point {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
 struct Area {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
-}
-
-#[repr(C)]
-struct Msg {
-    window: Handle,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    point: Point,
-    private: u32,
-}
-
-#[repr(C)]
-struct WindowClass {
-    style: u32,
-    procedure: Procedure,
-    class_extra: i32,
-    window_extra: i32,
-    instance: Handle,
-    icon: Handle,
-    cursor: Handle,
-    background: Handle,
-    menu_name: *const u16,
-    class_name: *const u16,
 }
 
 /// `KBDLLHOOKSTRUCT`.
@@ -221,28 +191,9 @@ unsafe extern "system" {
     fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
     fn GetLastInputInfo(info: *mut LastInput) -> i32;
-    fn GetMessageW(message: *mut Msg, window: Handle, min: u32, max: u32) -> i32;
     fn PeekMessageW(message: *mut Msg, window: Handle, min: u32, max: u32, remove: u32) -> i32;
-    fn DispatchMessageW(message: *const Msg) -> isize;
     fn PostThreadMessageW(thread: u32, message: u32, wparam: usize, lparam: isize) -> i32;
     fn SetTimer(window: Handle, id: usize, every: u32, call: *const c_void) -> usize;
-    fn RegisterClassW(class: *const WindowClass) -> u16;
-    fn CreateWindowExW(
-        ex_style: u32,
-        class: *const u16,
-        name: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        parent: Handle,
-        menu: Handle,
-        instance: Handle,
-        param: *mut c_void,
-    ) -> Handle;
-    fn DestroyWindow(window: Handle) -> i32;
-    fn DefWindowProcW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
     fn ShowWindow(window: Handle, how: i32) -> i32;
     fn SetWindowPos(window: Handle, after: Handle, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn UpdateLayeredWindow(
@@ -256,20 +207,15 @@ unsafe extern "system" {
         blend: *const Blend,
         flags: u32,
     ) -> i32;
-    fn GetCursorPos(point: *mut Point) -> i32;
     fn MonitorFromPoint(point: Point, otherwise: u32) -> Handle;
     fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
     fn GetForegroundWindow() -> Handle;
     fn GetClassNameW(window: Handle, name: *mut u16, length: i32) -> i32;
     fn GetWindowThreadProcessId(window: Handle, process: *mut u32) -> u32;
-    fn OpenClipboard(owner: Handle) -> i32;
-    fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
     fn EnumClipboardFormats(after: u32) -> u32;
-    fn GetClipboardData(format: u32) -> Handle;
     fn SetClipboardData(format: u32, memory: Handle) -> Handle;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
-    fn RegisterClipboardFormatW(name: *const u16) -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -295,18 +241,13 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> Handle;
     fn GetCurrentThreadId() -> u32;
     fn GetCurrentThread() -> Handle;
     fn SetThreadPriority(thread: Handle, priority: i32) -> i32;
     fn GetTickCount() -> u32;
     fn GlobalAlloc(flags: u32, size: usize) -> Handle;
     fn GlobalFree(memory: Handle) -> Handle;
-    fn GlobalLock(memory: Handle) -> *mut c_void;
-    fn GlobalUnlock(memory: Handle) -> i32;
-    fn GlobalSize(memory: *const c_void) -> usize;
     fn OpenProcess(access: u32, inherit: i32, process: u32) -> Handle;
-    fn GetCurrentProcess() -> Handle;
     fn CloseHandle(handle: Handle) -> i32;
 }
 
@@ -314,11 +255,6 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
     fn GetTokenInformation(token: Handle, class: i32, info: *mut c_void, length: u32, needed: *mut u32) -> i32;
-}
-
-/// `text` as Windows takes it.
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 /// What the thread is told.

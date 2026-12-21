@@ -127,9 +127,10 @@ mod windows {
     use std::thread::JoinHandle;
 
     use super::TrayEvent;
-
-    type Handle = *mut c_void;
-    type Procedure = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
+    use crate::win32::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetModuleHandleW,
+        Handle, Msg, Point, RegisterClassW, WM_APP, WindowClass, wide,
+    };
 
     /// The hidden window's class; another start of the app finds it by it.
     const CLASS: &str = if cfg!(test) { "AtroxaBotTrayTest" } else { "AtroxaBotTray" };
@@ -143,7 +144,6 @@ mod windows {
     /// What the icon says of its notification: it timed out or was closed, or it was clicked.
     const NIN_BALLOONTIMEOUT: u32 = WM_USER + 4;
     const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
-    const WM_APP: u32 = 0x8000;
     /// What the icon sends: its mouse message in `lparam`.
     const CALLBACK: u32 = WM_APP + 1;
     /// Put the icon in the tray.
@@ -184,38 +184,6 @@ mod windows {
     const OPEN: usize = 1;
     const QUIT: usize = 2;
 
-    #[repr(C)]
-    struct WindowClass {
-        style: u32,
-        procedure: Procedure,
-        class_extra: i32,
-        window_extra: i32,
-        instance: Handle,
-        icon: Handle,
-        cursor: Handle,
-        background: Handle,
-        menu_name: *const u16,
-        class_name: *const u16,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    struct Msg {
-        window: Handle,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        point: Point,
-        private: u32,
-    }
-
     /// `NOTIFYICONDATAW`, whole (976 bytes on 64-bit Windows).
     #[repr(C)]
     struct NotifyIconData {
@@ -238,28 +206,9 @@ mod windows {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn RegisterClassW(class: *const WindowClass) -> u16;
-        fn CreateWindowExW(
-            ex_style: u32,
-            class: *const u16,
-            name: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            width: i32,
-            height: i32,
-            parent: Handle,
-            menu: Handle,
-            instance: Handle,
-            param: *mut c_void,
-        ) -> Handle;
-        fn DefWindowProcW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
-        fn GetMessageW(message: *mut Msg, window: Handle, min: u32, max: u32) -> i32;
         fn TranslateMessage(message: *const Msg) -> i32;
-        fn DispatchMessageW(message: *const Msg) -> isize;
         fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
         fn PostQuitMessage(code: i32);
-        fn DestroyWindow(window: Handle) -> i32;
         fn FindWindowW(class: *const u16, name: *const u16) -> Handle;
         fn RegisterWindowMessageW(name: *const u16) -> u32;
         fn CreatePopupMenu() -> Handle;
@@ -276,16 +225,10 @@ mod windows {
         fn DestroyMenu(menu: Handle) -> i32;
         fn SetForegroundWindow(window: Handle) -> i32;
         fn AllowSetForegroundWindow(process: u32) -> i32;
-        fn GetCursorPos(point: *mut Point) -> i32;
         fn LoadImageW(instance: Handle, name: *const u16, kind: u32, width: i32, height: i32, flags: u32) -> Handle;
         fn LoadIconW(instance: Handle, name: *const u16) -> Handle;
         fn DestroyIcon(icon: Handle) -> i32;
         fn GetSystemMetrics(index: i32) -> i32;
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> Handle;
     }
 
     #[link(name = "shell32")]
@@ -306,11 +249,6 @@ mod windows {
         static WAITING: RefCell<Option<mpsc::Receiver<Balloon>>> = const { RefCell::new(None) };
         /// The message Explorer sends when it restarts.
         static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
-    }
-
-    /// `s` as a NUL-terminated UTF-16 string.
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
     }
 
     /// A notification for the icon to show.

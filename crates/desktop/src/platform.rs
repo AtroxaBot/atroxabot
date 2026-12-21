@@ -13,6 +13,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(windows)]
+use crate::win32::{GetCurrentProcess, wide};
+
 pub use atroxabot_core::process::no_window;
 
 /// The Windows creation flag that opens no console window.
@@ -270,7 +273,6 @@ pub fn tie_children() -> io::Result<()> {
         fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
         fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, length: u32) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
-        fn GetCurrentProcess() -> *mut c_void;
     }
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const BREAKAWAY_OK: u32 = 0x0800;
@@ -489,12 +491,6 @@ fn hold_awake() -> io::Result<std::process::Child> {
     command.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
 }
 
-/// `s` as NUL-terminated UTF-16 for Win32, without inner NULs.
-#[cfg(target_os = "windows")]
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().filter(|&c| c != 0).chain([0]).collect()
-}
-
 /// Whether the system asks apps for less motion: Windows' "Animation effects" off, macOS' "Reduce
 /// motion" on, or GNOME's "Enable animations" off. `false` when it cannot be told. Runs a helper
 /// outside Windows, so call it on a worker thread.
@@ -709,22 +705,13 @@ fn dib_rgb(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 /// every Windows GUI process loads.
 #[cfg(target_os = "windows")]
 mod win_clipboard {
-    use std::ffi::c_void;
     use std::time::Duration;
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn OpenClipboard(owner: *mut c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn GetClipboardData(format: u32) -> *mut c_void;
-        fn RegisterClipboardFormatW(name: *const u16) -> u32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(memory: *mut c_void) -> i32;
-        fn GlobalSize(memory: *const c_void) -> usize;
-    }
+    use crate::win32::{
+        CloseClipboard, GetClipboardData, GlobalLock, GlobalSize, GlobalUnlock, OpenClipboard,
+        RegisterClipboardFormatW, wide,
+    };
+
     /// A device-independent bitmap: what Windows makes of any copied picture.
     const CF_DIB: u32 = 8;
 
@@ -749,7 +736,7 @@ mod win_clipboard {
         if !opened {
             return None;
         }
-        let name = super::wide("PNG");
+        let name = wide("PNG");
         // SAFETY: the name is NUL-terminated UTF-16 that outlives the call, and the clipboard is
         // open on this thread from here until it is closed, as `data` needs.
         unsafe {
