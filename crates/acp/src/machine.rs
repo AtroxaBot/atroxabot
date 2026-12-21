@@ -683,6 +683,8 @@ impl Machine {
         let mut waiting = Vec::new();
         for command in mem::take(&mut self.held) {
             match command {
+                // The message it is to stop still waits (for the model, say): that goes, and is stopped then.
+                Command::Interrupt if !self.turn && !waiting.is_empty() => waiting.push(Command::Interrupt),
                 Command::Interrupt => self.interrupt(out),
                 // Behind a message that waits, the later ones wait too.
                 Command::Send(message) if !waiting.is_empty() || self.stopping || self.tuning => {
@@ -1585,6 +1587,30 @@ mod tests {
         let out = machine.command(say("hi", "m1"));
         assert_eq!(methods(&out), ["session/set_mode"]);
         assert_eq!(out.lines[0]["params"], json!({"sessionId": "s1", "modeId": "auto"}));
+    }
+
+    #[test]
+    fn a_stop_reaches_a_message_that_waits_for_its_model() {
+        let options = Options { mode: Some("auto".into()), ..Options::default() };
+        let setup = json!({"sessionId": "s1", "modes": {"currentModeId": "default",
+            "availableModes": [{"id": "default"}, {"id": "auto"}]}});
+        // Asked for while the session opens, or while its mode is set.
+        for early in [true, false] {
+            let mut machine = machine(&options);
+            machine.hello();
+            answer(&mut machine, 1, CAN);
+            if early {
+                machine.command(say("hi", "m1"));
+                machine.command(Command::Interrupt);
+            }
+            let mut out = answer(&mut machine, 2, &setup.to_string());
+            if !early {
+                out = machine.command(say("hi", "m1"));
+                assert!(machine.command(Command::Interrupt).lines.is_empty());
+            }
+            assert_eq!(methods(&out), ["session/set_mode"]);
+            assert_eq!(methods(&answer(&mut machine, 3, "{}")), ["session/prompt", "session/cancel"]);
+        }
     }
 
     #[test]
