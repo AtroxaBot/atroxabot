@@ -266,6 +266,8 @@ mod tests {
         key(&mut shell, Pressed::Down, (t, 9_000), true);
         assert!(shell.speaking_key(false, true, &mut actions));
         assert!(!shell.speaking_here() && shell.answering() && own(&mut shell, 1).is_empty());
+        shell.ime_preedit("に".into(), None);
+        assert!(shell.composer.preedit.is_none(), "what an input method is at goes to the answer");
 
         // The last one answered, all of it goes.
         key(&mut shell, Pressed::Down, (t, 12_000), true);

@@ -3137,7 +3137,7 @@ impl Shell {
 
     /// Text an input method is composing, with its cursor.
     pub fn ime_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) {
-        if self.modal.is_none() && self.renaming.is_none() && !self.finding() {
+        if self.modal.is_none() && self.renaming.is_none() && !self.finding() && !self.answering() {
             self.composer.preedit = if text.is_empty() { None } else { Some((text, cursor)) };
         }
     }
