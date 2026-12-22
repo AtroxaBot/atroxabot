@@ -190,7 +190,7 @@ impl Composer {
     /// the arrows move the caret as ever.
     pub fn recall(&mut self, older: bool, sent: &[&str]) -> bool {
         let at = self.recalled.as_ref().filter(|(_, shown)| shown == self.editor.text()).map(|(at, _)| *at);
-        let blank = self.editor.text().is_empty() && self.preedit.is_none();
+        let blank = self.is_blank();
         let next = match (at, older) {
             (Some(at), true) => at + 1,
             (Some(0), false) => {
@@ -226,19 +226,39 @@ impl Composer {
         }
     }
 
+    /// Whether nothing is written in the message that shows.
+    pub fn is_blank(&self) -> bool {
+        self.editor.text().is_empty() && self.preedit.is_none()
+    }
+
     /// Puts a message that was not sent back, before what is being written.
     pub fn restore(&mut self, text: &str, files: Vec<String>) {
-        let draft = self.editor.take();
-        let joined = match (text.trim().is_empty(), draft.trim().is_empty()) {
-            (_, true) => text.to_owned(),
-            (true, false) => draft,
-            (false, false) => format!("{text}\n\n{draft}"),
-        };
-        // Put back, not written: undo does not take it away again.
-        self.editor.set(&joined);
-        let files: Vec<String> = files.into_iter().filter(|file| !self.files.contains(file)).collect();
-        self.files.splice(0..0, files);
+        put_back(&mut self.editor, &mut self.files, text, files);
     }
+
+    /// The same in the message written for `owner`, whichever shows.
+    pub fn give_back(&mut self, owner: &str, text: &str, files: Vec<String>) {
+        if self.owner == owner || self.owner.is_empty() {
+            self.restore(text, files);
+        } else {
+            let draft = self.drafts.entry(owner.to_owned()).or_default();
+            put_back(&mut draft.editor, &mut draft.files, text, files);
+        }
+    }
+}
+
+/// Puts `text` and `files` before what a message being written holds.
+fn put_back(editor: &mut Editor, held: &mut Vec<String>, text: &str, files: Vec<String>) {
+    let draft = editor.take();
+    let joined = match (text.trim().is_empty(), draft.trim().is_empty()) {
+        (_, true) => text.to_owned(),
+        (true, false) => draft,
+        (false, false) => format!("{text}\n\n{draft}"),
+    };
+    // Put back, not written: undo does not take it away again.
+    editor.set(&joined);
+    let files: Vec<String> = files.into_iter().filter(|file| !held.contains(file)).collect();
+    held.splice(0..0, files);
 }
 
 /// Draws what the agent guesses the user writes next, in the empty message

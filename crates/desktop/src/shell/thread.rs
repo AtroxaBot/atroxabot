@@ -31,7 +31,7 @@ use super::lead::{Desk, Worker};
 use super::lead_page::{MarkOf, Told};
 use super::limits::Resume;
 use super::menu::folder_name;
-use super::queue::Waiting;
+use super::queue::{Back, Waiting};
 use super::steps::{self, Fold, Said, Steps};
 use super::widgets::Scroll;
 use crate::app::Action;
@@ -493,6 +493,8 @@ pub(super) struct Thread {
     pub follow_ups: Vec<Waiting>,
     /// How many of them Claude Code answers next, in turns of their own.
     pub more: u64,
+    /// How many such turns are still to come, while none of them has begun.
+    pub due: u64,
     /// The turn is being stopped so that the agent reads them at once.
     pub hurry: bool,
     /// How many tokens the context held when its engine was last asked, during a turn, what it holds.
@@ -651,6 +653,7 @@ impl Thread {
             queued: Vec::new(),
             follow_ups: Vec::new(),
             more: 0,
+            due: 0,
             hurry: false,
             context_asked: 0,
             started: None,
@@ -986,6 +989,11 @@ impl Thread {
                 Arc::make_mut(reply).problem = problem;
             }
         }
+    }
+
+    /// The waiting messages the engine was asked for back, out of the line.
+    pub fn take_asked(&mut self) -> Vec<Waiting> {
+        self.follow_ups.extract_if(.., |waiting| matches!(waiting.back, Back::Asked { .. })).collect()
     }
 
     /// Claude Code said a task of its runs in the background (`ended` false)

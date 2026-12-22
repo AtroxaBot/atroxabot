@@ -26,8 +26,9 @@ const GRACE: Duration = Duration::from_secs(5);
 const UNTELLING: [&str; 3] = ["at ", "Bun v", "Node.js v"];
 
 type Callback = Box<dyn FnMut(Event) + Send>;
-/// What is done once a control request is answered: with `Err` and the reason when it was refused.
-type Answered = Box<dyn FnOnce(Result<(), String>) + Send>;
+/// What is done once a control request is answered: with what the answer says, or `Err` and the reason when
+/// it was refused.
+type Answered = Box<dyn FnOnce(Result<Value, String>) + Send>;
 
 /// The answer to an [`Event::Permission`].
 #[derive(Debug, Clone, PartialEq)]
@@ -288,14 +289,21 @@ impl Session {
         settings: &Value,
         done: impl FnOnce(Result<(), String>) + Send + 'static,
     ) -> Result<(), Error> {
-        let id = format!("req_{}", self.shared.next_request.fetch_add(1, Ordering::Relaxed));
-        lock(&self.shared.waiting).insert(id.clone(), Box::new(done));
         let request = json!({"subtype": "apply_flag_settings", "settings": settings});
-        let sent = self.shared.write(&json!({"type": "control_request", "request_id": id, "request": request}));
-        if sent.is_err() {
-            lock(&self.shared.waiting).remove(&id);
-        }
-        sent
+        self.request_then(&request, move |answer| done(answer.map(drop)))
+    }
+
+    /// Takes back the message that was sent under `uuid` ([`Session::send_message`]), as the official SDK's
+    /// `cancelAsyncMessage` does. `done` is called once, on the reader thread: with `true` when it still
+    /// waited and is never read, with `false` when it was taken in already, the binary refused (one that
+    /// does not know the request; an [`Event::Error`] says so too) or the process ended first.
+    ///
+    /// # Errors
+    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails; `done` is then dropped
+    /// uncalled.
+    pub fn take_back(&self, uuid: &str, done: impl FnOnce(bool) + Send + 'static) -> Result<(), Error> {
+        let request = json!({"subtype": "cancel_async_message", "message_uuid": uuid});
+        self.request_then(&request, move |answer| done(answer.is_ok_and(|said| said["cancelled"] == true)))
     }
 
     /// Answers the [`Event::Permission`] with this `request_id`.
@@ -331,6 +339,21 @@ impl Session {
     /// their way may still arrive before it.
     pub fn close(&self) {
         stop(&self.shared.stdin, &self.shared.child, GRACE);
+    }
+
+    /// Sends a control request and has `done` called with its answer, on the reader thread.
+    fn request_then(
+        &self,
+        request: &Value,
+        done: impl FnOnce(Result<Value, String>) + Send + 'static,
+    ) -> Result<(), Error> {
+        let id = format!("req_{}", self.shared.next_request.fetch_add(1, Ordering::Relaxed));
+        lock(&self.shared.waiting).insert(id.clone(), Box::new(done));
+        let sent = self.shared.write(&json!({"type": "control_request", "request_id": id, "request": request}));
+        if sent.is_err() {
+            lock(&self.shared.waiting).remove(&id);
+        }
+        sent
     }
 
     /// Sends a control request. Its outcome arrives on the reader thread: success is dropped, failure becomes
@@ -553,11 +576,11 @@ impl Shared {
         if lock(&self.waiting).is_empty() {
             return;
         }
-        let Some((id, refused)) = answer(line) else { return };
+        let Some((id, said)) = answer(line) else { return };
         // Not while the lock is held: what is done may send the next request.
         let done = lock(&self.waiting).remove(&id);
         if let Some(done) = done {
-            done(refused.map_or(Ok(()), Err));
+            done(said);
         }
     }
 
@@ -837,6 +860,66 @@ mod tests {
         println!("mistyped: {:?}", change(json!({"effortLevel": 7})));
     }
 
+    /// Uses the owner's Claude usage (one short turn): run by hand when Claude Code changes, to confirm that a
+    /// message sent while a command runs can be taken back until it was read, and is then never read.
+    #[test]
+    #[ignore = "talks to the real Claude Code binary"]
+    fn live_take_back() {
+        let (sender, events) = mpsc::channel();
+        let options = Options {
+            cwd: Some(std::env::temp_dir()),
+            system_prompt: SystemPrompt::Custom("Do what the user asks, then answer in one short line.".into()),
+            model: Some("haiku".into()),
+            effort: Some("low".into()),
+            allowed_tools: vec!["Bash(sleep 6)".into()],
+            env: std::env::var("ATROXABOT_TEST_CLAUDE_DIR")
+                .map(|dir| vec![("CLAUDE_CONFIG_DIR".to_owned(), dir)])
+                .unwrap_or_default(),
+            ..Options::default()
+        };
+        let session = Session::connect(&options, move |event| drop(sender.send(event))).unwrap();
+        session.send("Run exactly this command with Bash: sleep 6. Then say every fruit I named.").unwrap();
+        let (wrong, right) = ("6f0c1f8e-1111-4222-8333-000000000001", "6f0c1f8e-1111-4222-8333-000000000002");
+        let take_back = |uuid: &str| {
+            let (done, outcome) = mpsc::channel();
+            session.take_back(uuid, move |back| _ = done.send(back)).unwrap();
+            outcome.recv_timeout(Duration::from_secs(60)).expect("it was not answered")
+        };
+        let (mut said, mut sent) = (String::new(), false);
+        loop {
+            match events.recv_timeout(Duration::from_secs(180)).expect("the turn takes too long") {
+                Event::Assistant { blocks, .. } => {
+                    for block in blocks {
+                        match block {
+                            Block::ToolUse { .. } if !sent => {
+                                sent = true;
+                                session.send_message(&json!("I name the mango."), Some(wrong), true).unwrap();
+                                session.send_message(&json!("I name the papaya."), Some(right), true).unwrap();
+                                std::thread::sleep(Duration::from_secs(1));
+                                assert!(take_back(wrong), "it waited");
+                                assert!(!take_back(wrong), "it is gone");
+                            }
+                            Block::Text(text) => said.push_str(&text),
+                            _ => {}
+                        }
+                    }
+                }
+                Event::Result(result) => {
+                    assert!(!result.is_error, "{result:?}");
+                    if result.queued_turn_count == 0 {
+                        break;
+                    }
+                }
+                Event::Closed { exit_code, error } => panic!("closed early: {exit_code:?} {error:?}"),
+                _ => {}
+            }
+        }
+        println!("{said}");
+        assert!(sent && !take_back(right), "it was read");
+        let said = said.to_lowercase();
+        assert!(said.contains("papaya") && !said.contains("mango"), "{said}");
+    }
+
     /// Uses the owner's Claude usage (four short replies): run by hand when Claude Code changes, to confirm
     /// that a conversation is resumed as a copy of its own, cut after a message (`--fork-session` with
     /// `--resume-session-at`), and that the one it was copied from is left as it was.
@@ -995,7 +1078,7 @@ mod tests {
         shared.answered(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"req_2","response":{}}}"#,
         );
-        assert_eq!(outcomes.try_recv(), Ok(("req_2".to_owned(), Ok(()))));
+        assert_eq!(outcomes.try_recv(), Ok(("req_2".to_owned(), Ok(json!({})))));
         assert_eq!(outcomes.try_recv(), Ok(("req_1".to_owned(), Err("no".to_owned()))));
         assert!(outcomes.try_recv().is_err());
         // The process ends: what still waits is told so.

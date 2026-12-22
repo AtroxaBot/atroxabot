@@ -642,7 +642,7 @@ impl Shell {
             let when = if thread.busy { "at its next step" } else { "when its usage limit lifts" };
             let id = atroxabot_core::new_id();
             let message = FollowUp { id, text: text.to_owned(), files: Vec::new(), by: Sender::Lead };
-            thread.follow_ups.push(Waiting { message, sent: false });
+            thread.follow_ups.push(Waiting::new(message));
             self.mark(session, actions, |led| {
                 if let Some(led) = led {
                     led.asked = lead::asked_line(text);

@@ -1931,7 +1931,13 @@ impl Shell {
         {
             thread.begin_turn();
         }
+        // One of the turns that were still to come has begun.
+        if matches!(event, AgentEvent::Working | AgentEvent::ReplyStarted | AgentEvent::FollowUp { .. }) {
+            thread.due = 0;
+        }
         let (mut resend, mut give_back, mut send_waiting, mut out_of_usage) = (Vec::new(), false, None, false);
+        // Messages that were asked for back when the turn that had them ended.
+        let mut unread: Vec<queue::Waiting> = Vec::new();
         // The turn ended as it should: neither stopped, nor failed, nor out of usage.
         let mut ended_well = false;
         // What the user may need telling of while they look elsewhere, in the conversation's words.
@@ -1987,6 +1993,10 @@ impl Shell {
             }
             // Taken in: it is in the conversation now.
             AgentEvent::FollowUp { id, .. } => thread.follow_ups.retain(|waiting| waiting.message.id != id),
+            AgentEvent::Returned { id, back } => {
+                self.returned(session, &id, back, actions);
+                return;
+            }
             AgentEvent::Queued(count) => thread.more = count,
             AgentEvent::Background { id, what, ended } => thread.background_task(id, what, ended),
             AgentEvent::Subagents(ids) => thread.subagents_at_work(ids),
@@ -2038,7 +2048,8 @@ impl Shell {
                     actions.push(Action::FinishReply);
                 }
                 resend = std::mem::take(&mut thread.queued);
-                if std::mem::take(&mut thread.more) > 0 {
+                thread.due = std::mem::take(&mut thread.more);
+                if thread.due > 0 {
                     // Claude Code answers what was sent meanwhile next, in a turn of its own.
                     thread.begin_turn();
                 } else {
@@ -2053,9 +2064,8 @@ impl Shell {
                         (_, _, None) => Some((Kind::Finished, last_words(&thread.session).to_owned())),
                     };
                     // What the turn did not take in was not read: it goes again, or back to the user.
-                    for waiting in &mut thread.follow_ups {
-                        waiting.sent = false;
-                    }
+                    unread = thread.take_asked();
+                    thread.follow_ups.iter_mut().for_each(queue::Waiting::unsend);
                     if !out {
                         over = Some((stopped, problem));
                     }
@@ -2091,11 +2101,10 @@ impl Shell {
                     }
                     over = Some((thread.stopping, Some("The agent's process stopped unexpectedly.".to_owned())));
                     thread.end_turn(Some("The agent's process stopped unexpectedly.".to_owned()));
-                    thread.more = 0;
+                    (thread.more, thread.due) = (0, 0);
                     resend = std::mem::take(&mut thread.queued);
-                    for waiting in &mut thread.follow_ups {
-                        waiting.sent = false;
-                    }
+                    unread = thread.take_asked();
+                    thread.follow_ups.iter_mut().for_each(queue::Waiting::unsend);
                 }
                 // What it ran in the background went with it: the conversation says so.
                 if thread.background_lost() {
@@ -2104,6 +2113,7 @@ impl Shell {
             }
             _ => {}
         }
+        self.hand_back(session, unread);
         if give_back {
             self.restore_follow_ups(session);
         }
@@ -3209,7 +3219,10 @@ impl Shell {
                     actions.push(Action::Copy(text));
                 }
             }
-            // In an empty message box the arrows go through what was sent before, as in a terminal.
+            // In an empty message box the up arrow brings back what still waits to be read, and else the
+            // arrows go through what was sent before, as in a terminal.
+            Key::Named(NamedKey::ArrowUp)
+                if !primary && !mods.shift_key() && !mods.alt_key() && self.recall_waiting(actions) => {}
             Key::Named(key @ (NamedKey::ArrowUp | NamedKey::ArrowDown))
                 if !primary && !mods.shift_key() && !mods.alt_key() && self.recall(*key == NamedKey::ArrowUp) => {}
             // With nothing typed, Enter and Esc answer a waiting approval.
@@ -5398,6 +5411,85 @@ mod tests {
         );
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         assert!(sent_texts(&actions).is_empty() && !shell.threads[&session].busy);
+    }
+
+    /// The ids of the messages the engine was asked for back.
+    fn asked_back(actions: &[Action]) -> Vec<String> {
+        let id = |a: &Action| if let Action::TakeBack { id, .. } = a { Some(id.clone()) } else { None };
+        actions.iter().filter_map(id).collect()
+    }
+
+    #[test]
+    fn the_up_arrow_brings_back_what_waits_to_be_read() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        let session = working(&mut shell, &mut actions);
+        assert!(!shell.recall_waiting(&mut actions), "nothing waits: the arrow is for what was sent before");
+        // Still the app's: the last one comes back at once, with its file, and the other waits on.
+        shell.send("First", false, Vec::new(), &mut actions);
+        shell.send("Second", false, vec!["C:\\shots\\a.png".into()], &mut actions);
+        actions.clear();
+        assert!(shell.recall_waiting(&mut actions));
+        assert_eq!((shell.composer.editor.text(), shell.composer.files.len()), ("Second", 1));
+        assert!(actions.is_empty() && shell.threads[&session].follow_ups.len() == 1);
+        // With words in the box the arrow is the caret's.
+        assert!(!shell.recall_waiting(&mut actions));
+        drop(shell.take_draft());
+
+        // Handed to the agent: it is asked for, once, and comes back when the engine says so.
+        shell.agent_event(&session, call("t1"), &mut actions);
+        actions.clear();
+        assert!(shell.recall_waiting(&mut actions) && shell.recall_waiting(&mut actions));
+        let [id] = &asked_back(&actions)[..] else { panic!("asked for once") };
+        assert!(shell.composer.is_blank() && shell.threads[&session].follow_ups.len() == 1);
+        shell.agent_event(&session, AgentEvent::Returned { id: id.clone(), back: true }, &mut actions);
+        assert_eq!(shell.composer.editor.text(), "First");
+        assert!(shell.threads[&session].follow_ups.is_empty() && shell.threads[&session].busy);
+
+        // Read meanwhile: it stays the agent's, and the arrow is for earlier messages again.
+        drop(shell.take_draft());
+        shell.send("Third", false, Vec::new(), &mut actions);
+        actions.clear();
+        assert!(shell.recall_waiting(&mut actions));
+        let id = asked_back(&actions).remove(0);
+        shell.agent_event(&session, AgentEvent::Returned { id, back: false }, &mut actions);
+        assert!(shell.composer.is_blank() && !shell.recall_waiting(&mut actions));
+        let event = taken(&shell, &session, "Third");
+        shell.agent_event(&session, event, &mut actions);
+        assert!(shell.threads[&session].follow_ups.is_empty());
+    }
+
+    #[test]
+    fn a_message_asked_for_back_is_never_sent_as_well() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        let session = working(&mut shell, &mut actions);
+        shell.agent_event(&session, call("t1"), &mut actions);
+        // The turn ends before the engine answers: the message is the user's again, and its late answer is nothing.
+        shell.send("Wrong", false, Vec::new(), &mut actions);
+        actions.clear();
+        assert!(shell.recall_waiting(&mut actions));
+        let id = asked_back(&actions).remove(0);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        shell.agent_event(&session, AgentEvent::Returned { id, back: true }, &mut actions);
+        assert_eq!(shell.composer.editor.text(), "Wrong");
+        assert!(sent_texts(&actions).is_empty() && !shell.threads[&session].busy);
+
+        // Claude Code was to answer it next: it is back, so that turn never comes.
+        drop(shell.take_draft());
+        shell.send("Go", false, Vec::new(), &mut actions);
+        shell.agent_event(&session, call("t2"), &mut actions);
+        shell.send("Wrong too", false, Vec::new(), &mut actions);
+        actions.clear();
+        assert!(shell.recall_waiting(&mut actions));
+        let id = asked_back(&actions).remove(0);
+        shell.agent_event(&session, AgentEvent::Queued(1), &mut actions);
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert!(shell.threads[&session].busy && shell.composer.is_blank());
+        shell.agent_event(&session, AgentEvent::Returned { id, back: true }, &mut actions);
+        assert!(!shell.threads[&session].busy, "nothing is to come");
+        assert_eq!(shell.composer.editor.text(), "Wrong too");
+        assert!(sent_texts(&actions).is_empty());
     }
 
     #[test]

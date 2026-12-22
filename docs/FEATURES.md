@@ -108,7 +108,8 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
   straight away. Reasoning and a tool's details are searched once they are open.
 - **Earlier messages.** In an empty message box the up arrow brings back the last message you sent in the
   session, and again the one before; the down arrow comes forward again. Once you change what came back,
-  the arrows move the caret as ever.
+  the arrows move the caret as ever. A message that still waits to be read comes back first, out of the
+  tray, to be changed before the agent sees it.
 - **A long message.** The message box grows to eight lines, then scrolls: with the wheel or the bar at its
   right, and back to the caret as soon as you type or move it.
 - **Sidebar order.** A session stays where it is, however busy it gets: a new one starts on top, and you
@@ -282,8 +283,9 @@ page lists every worktree on disk, with what it holds and how much room it takes
 - **Messages while it works.** The message box stays open. Enter puts what you wrote in a tray above the
   message box, and the agent reads it at its next step, as soon as the tools it is running are done, then
   carries on (the message appears in the conversation where it was read). If the turn ends first, it is
-  the next message; several waiting go as one. Until the agent has it, a waiting message can be edited
-  (the pen puts it back in the message box) or removed.
+  the next message; several waiting go as one. Until the agent has read it, a waiting message can be
+  edited (the pen puts it back in the message box) or removed. The up arrow in an empty message box brings
+  the last one back too.
   - *Send now* (Ctrl/Cmd+Enter) stops the step in progress, so the agent reads it at once, with
     everything it did so far.
   - Stop (Esc) stops the turn and puts what waits back in the message box. On a Claude account a
@@ -296,6 +298,9 @@ page lists every worktree on disk, with what it holds and how much room it takes
     closed, with all it ran in the background, and the next message starts another that takes the
     conversation up again.
   - A command (`/compact`) waits for the turn to end.
+  - A message the agent was handed (a check mark in the tray) can be taken back on a Claude account and with
+    an API provider, as long as it was not read: the app asks the engine for it. Codex, Antigravity and Grok
+    put it into the turn at once, so there it can no longer be changed.
   - On a Claude account this is Claude Code's own queue: the app hands a message over while a tool runs,
     and Claude Code says when it takes it in. Claude Code also carries on by itself when something sent to
     the background (a subagent, a command) ends after the turn did: a line in the conversation says what

@@ -293,6 +293,14 @@ pub enum AgentEvent {
         /// Who wrote it.
         by: Sender,
     },
+    /// The answer to asking for a message back that the engine was handed and had not read
+    /// ([`Control::take_back`], [`crate::ClaudeAgent::take_back`]).
+    Returned {
+        /// The id it was sent under ([`FollowUp::id`]).
+        id: String,
+        /// Whether it is back, and never read. If not, the engine has it.
+        back: bool,
+    },
     /// How many messages the user sent during the turn are still to be
     /// answered, in turns of their own that follow at once. Comes just
     /// before [`AgentEvent::TurnEnded`], and only when there are some.
@@ -631,6 +639,7 @@ impl Session {
                 self.entries.push(Entry::User { text, note, files, by: *by });
             }
             AgentEvent::Queued(_)
+            | AgentEvent::Returned { .. }
             | AgentEvent::Commands(_)
             | AgentEvent::Offer { .. }
             | AgentEvent::Background { .. }
@@ -734,6 +743,15 @@ impl Control {
     /// it never reached is not reported, and the app sends it again.
     pub fn follow_up(&self, message: FollowUp) {
         lock(&self.follow_ups).push(message);
+    }
+
+    /// Takes the follow-up `id` back, if the turn has not read it yet; whether it did.
+    #[must_use]
+    pub fn take_back(&self, id: &str) -> bool {
+        let mut waiting = lock(&self.follow_ups);
+        let before = waiting.len();
+        waiting.retain(|message| message.id != id);
+        waiting.len() < before
     }
 
     /// Stops the turn: the request is dropped and a running command killed.
@@ -2542,6 +2560,9 @@ mod tests {
         assert!(ApiEngine::take_follow_ups(&mut session, &inbox, &mut emit));
         assert!(!ApiEngine::take_follow_ups(&mut session, &inbox, &mut emit), "taken once");
         // A stopped turn takes nothing in: the app sends it again.
+        assert!(!control.take_back("f1"), "read already");
+        control.follow_up(FollowUp { id: "f3".into(), ..FollowUp::default() });
+        assert!(control.take_back("f3") && !control.take_back("f3"), "never read, and back once");
         control.follow_up(FollowUp { id: "f2".into(), ..FollowUp::default() });
         control.stop();
         assert!(!ApiEngine::take_follow_ups(&mut session, &inbox, &mut emit));

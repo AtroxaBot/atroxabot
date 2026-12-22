@@ -388,6 +388,21 @@ impl ClaudeAgent {
         self.session.send_message(&content, Some(&uuid), typed)
     }
 
+    /// Takes the follow-up `id` back, if Claude Code has not taken it in yet. `done` is called once, on a
+    /// reader thread, with whether it is back: if not, it is read, or was.
+    ///
+    /// # Errors
+    /// The process has ended; `done` is then not called.
+    pub fn take_back(&self, id: &str, done: impl FnOnce(bool) + Send + 'static) -> Result<(), sdk::Error> {
+        let (uuid, follow_ups) = (wire_uuid(id), Arc::clone(&self.follow_ups));
+        self.session.take_back(&uuid.clone(), move |back| {
+            if back && let Ok(mut waiting) = follow_ups.lock() {
+                waiting.remove(&uuid);
+            }
+            done(back);
+        })
+    }
+
     /// Stops the turn in progress; the session stays usable. Follow-ups not
     /// taken in yet are dropped when `cancel_queued`, and answered next otherwise.
     pub fn interrupt(&self, cancel_queued: bool) {

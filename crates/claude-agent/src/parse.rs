@@ -21,9 +21,9 @@ pub(crate) fn is_refusal(error: &str) -> bool {
     error.starts_with(REFUSED)
 }
 
-/// The control request of ours that a line of output answers and, when the binary refused it, why. `None`
-/// for any other line.
-pub(crate) fn answer(line: &str) -> Option<(String, Option<String>)> {
+/// The control request of ours that a line of output answers and what it says: `Err` with the reason when
+/// the binary refused it. `None` for any other line.
+pub(crate) fn answer(line: &str) -> Option<(String, Result<Value, String>)> {
     let line = line.trim();
     if !line.starts_with('{') || !line.contains("control_response") {
         return None;
@@ -34,8 +34,12 @@ pub(crate) fn answer(line: &str) -> Option<(String, Option<String>)> {
     }
     let response = field(&data, "response");
     let refused = field(response, "subtype").as_str() == Some("error");
-    let why = refused.then(|| opt_text(response, "error").unwrap_or_else(|| "unknown error".into()));
-    Some((text(response, "request_id"), why))
+    let said = if refused {
+        Err(opt_text(response, "error").unwrap_or_else(|| "unknown error".into()))
+    } else {
+        Ok(field(response, "response").clone())
+    };
+    Some((text(response, "request_id"), said))
 }
 
 /// What a line of output amounts to.
@@ -1104,9 +1108,9 @@ mod tests {
         assert_eq!(event(vague), Event::Error("control request  failed: unknown error".into()));
         assert_eq!(parse_line(r#"{"type":"control_response"}"#), Parsed::Nothing);
         // Which request an answer is to, and why it was refused.
-        assert_eq!(answer(ok), Some(("req_1".into(), None)));
-        assert_eq!(answer(failed), Some(("req_2".into(), Some("nope".into()))));
-        assert_eq!(answer(vague), Some((String::new(), Some("unknown error".into()))));
+        assert_eq!(answer(ok), Some(("req_1".into(), Ok(json!({})))));
+        assert_eq!(answer(failed), Some(("req_2".into(), Err("nope".into()))));
+        assert_eq!(answer(vague), Some((String::new(), Err("unknown error".into()))));
         let said = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"control_response"}]}}"#;
         assert_eq!((answer(said), answer("control_response"), answer("{\"type\":")), (None, None, None));
         let ready = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req_1","response":{

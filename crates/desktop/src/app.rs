@@ -276,6 +276,14 @@ pub enum Action {
         /// The message.
         message: Box<FollowUp>,
     },
+    /// Ask for a message back that the turn of a session was handed. The answer comes as an
+    /// [`AgentEvent::Returned`].
+    TakeBack {
+        /// The session's id.
+        session: String,
+        /// The message's id.
+        id: String,
+    },
     /// Answer an approval of a session's turn.
     Decide {
         /// The session's id.
@@ -1337,6 +1345,19 @@ impl App {
                     live.follow_up(*message);
                 } else if let Some(turn) = self.turns.get(&session) {
                     turn.follow_up(*message);
+                }
+            }
+            Action::TakeBack { session, id } => {
+                let mut emit = self.emitter(&session);
+                let asked = if let Some(Live::Claude(live)) = self.live.get(&session) {
+                    let (mut emit, id) = (self.emitter(&session), id.clone());
+                    live.take_back(&id.clone(), move |back| emit(AgentEvent::Returned { id, back })).is_ok()
+                } else {
+                    false
+                };
+                if !asked {
+                    let back = self.turns.get(&session).is_some_and(|turn| turn.take_back(&id));
+                    emit(AgentEvent::Returned { id, back });
                 }
             }
             Action::Decide { session, ask, verdict } => {

@@ -6,7 +6,9 @@
 //! the next message. "Send now" stops the step in progress so the agent reads
 //! it at once, with everything it did so far (Antigravity and Grok take it into the
 //! running turn without being stopped); Stop puts what waits back in the
-//! message box. Until it is handed over a message can be edited or removed.
+//! message box. Until the agent has read it a message can be edited or removed,
+//! also with the up arrow in an empty message box: one that was handed over is
+//! asked for back first ([`Back`]), which Claude Code and the API engine can do.
 
 use atroxabot_core::{ConnectionKind, FollowUp, INTERRUPTING, Sender};
 
@@ -27,9 +29,25 @@ const SHOWN: usize = 4;
 pub(super) struct Waiting {
     /// The message, with the id the engine reports it by.
     pub message: FollowUp,
-    /// Handed to the agent, which reads it at its next step: it can no
-    /// longer be edited or taken back.
+    /// Handed to the agent, which reads it at its next step.
     pub sent: bool,
+    /// Whether the user wants it back from there.
+    pub back: Back,
+}
+
+/// How it stands with taking back a message the agent was handed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Back {
+    /// Nobody asked.
+    #[default]
+    Unasked,
+    /// The engine is asked for it: to edit, or to be gone.
+    Asked {
+        /// It goes to the message box, not away.
+        edit: bool,
+    },
+    /// The engine has read it, or is about to.
+    Refused,
 }
 
 /// Whether `text` is a command (`/compact`), which runs as a turn of its own.
@@ -38,6 +56,16 @@ pub(super) fn is_command(text: &str) -> bool {
 }
 
 impl Waiting {
+    /// `message`, which the agent was not handed yet.
+    pub(super) fn new(message: FollowUp) -> Self {
+        Self { message, sent: false, back: Back::default() }
+    }
+
+    /// The turn it was handed to is over and did not read it: it waits as before.
+    pub(super) fn unsend(&mut self) {
+        (self.sent, self.back) = (false, Back::default());
+    }
+
     /// Whether it goes alone, as a turn of its own: a command, which only the user gives.
     fn alone(&self) -> bool {
         self.message.by.is_user() && is_command(&self.message.text)
@@ -79,7 +107,7 @@ impl Shell {
     ) {
         let Some(thread) = self.threads.get_mut(session) else { return };
         let message = FollowUp { id: atroxabot_core::new_id(), text: text.to_owned(), files, by };
-        thread.follow_ups.push(Waiting { message, sent: false });
+        thread.follow_ups.push(Waiting::new(message));
         self.hand_over(session, actions);
     }
 
@@ -148,7 +176,7 @@ impl Shell {
             && let Some(thread) = self.threads.get_mut(session)
         {
             // Not sent (a notice says why): it waits again, first in line.
-            let unsent = going.into_iter().map(|w| Waiting { sent: false, ..w });
+            let unsent = going.into_iter().map(|w| Waiting::new(w.message));
             thread.follow_ups.splice(0..0, unsent);
         }
     }
@@ -173,6 +201,82 @@ impl Shell {
         }
     }
 
+    /// Whether the turn of `session` can be asked for a message back that it was handed. Codex, Antigravity
+    /// and Grok put one into the turn at once.
+    fn gives_back(&self, session: &str) -> bool {
+        let Some(thread) = self.threads.get(session).filter(|thread| thread.busy && !thread.stopping) else {
+            return false;
+        };
+        let on = self.config.connection(&thread.sent_on).map(|connection| connection.kind);
+        matches!(on, Some(ConnectionKind::ClaudeAgent | ConnectionKind::ClaudeApi | ConnectionKind::OpenAi))
+    }
+
+    /// Takes the waiting message `id` of `session` out of line: into the message box to `edit`, or away. One
+    /// the agent was handed is asked for first, and goes once it is back ([`Shell::returned`]).
+    fn withdraw(&mut self, session: &str, id: &str, edit: bool, actions: &mut Vec<Action>) {
+        let gives_back = self.gives_back(session);
+        let Some(thread) = self.threads.get_mut(session) else { return };
+        let Some(at) = thread.follow_ups.iter().position(|waiting| waiting.message.id == id) else { return };
+        let waiting = &mut thread.follow_ups[at];
+        if !waiting.sent {
+            let FollowUp { text, files, .. } = thread.follow_ups.remove(at).message;
+            if edit {
+                self.composer.give_back(session, &text, files);
+            }
+        } else if gives_back && waiting.back == Back::Unasked {
+            waiting.back = Back::Asked { edit };
+            actions.push(Action::TakeBack { session: session.to_owned(), id: id.to_owned() });
+        }
+    }
+
+    /// The up arrow in an empty message box: the last message of the user's that waits comes back to be
+    /// edited. Returns whether there is one that can, or that is on its way back.
+    pub(super) fn recall_waiting(&mut self, actions: &mut Vec<Action>) -> bool {
+        let Some(session) = self.current.clone().filter(|_| self.composer.is_blank()) else { return false };
+        let gives_back = self.gives_back(&session);
+        let Some(thread) = self.threads.get(&session) else { return false };
+        let can = |waiting: &&Waiting| {
+            waiting.message.by.is_user() && (!waiting.sent || (gives_back && waiting.back != Back::Refused))
+        };
+        let Some(id) = thread.follow_ups.iter().rev().find(can).map(|waiting| waiting.message.id.clone()) else {
+            return false;
+        };
+        self.withdraw(&session, &id, true, actions);
+        true
+    }
+
+    /// The engine of `session` answered whether the message `id` is `back`.
+    pub(super) fn returned(&mut self, session: &str, id: &str, back: bool, actions: &mut Vec<Action>) {
+        let Some(thread) = self.threads.get_mut(session) else { return };
+        let asked = |waiting: &Waiting| waiting.message.id == id && matches!(waiting.back, Back::Asked { .. });
+        // Gone from the line when its turn ended meanwhile: the user has it already.
+        let Some(at) = thread.follow_ups.iter().position(asked) else { return };
+        if !back {
+            thread.follow_ups[at].back = Back::Refused;
+            return;
+        }
+        let waiting = thread.follow_ups.remove(at);
+        // The turn that was to answer it never comes.
+        let idle = thread.due == 1;
+        thread.due = thread.due.saturating_sub(1);
+        if idle {
+            thread.end_turn(None);
+        }
+        self.hand_back(session, vec![waiting]);
+        if idle {
+            self.send_follow_ups(session, false, actions);
+        }
+    }
+
+    /// Puts those of `waiting` the user asked for to edit in the message box of `session`.
+    pub(super) fn hand_back(&mut self, session: &str, waiting: Vec<Waiting>) {
+        for Waiting { message, back, .. } in waiting.into_iter().rev() {
+            if back == (Back::Asked { edit: true }) {
+                self.composer.give_back(session, &message.text, message.files);
+            }
+        }
+    }
+
     /// The open session's waiting messages, as rows from `bottom` up, in
     /// the column at `x`, `width` wide. Returns where they begin.
     pub(super) fn draw_queue(
@@ -184,6 +288,7 @@ impl Shell {
     ) -> f32 {
         let t = p.theme;
         let Some(session) = self.current.clone() else { return bottom };
+        let gives_back = self.gives_back(&session);
         let Some(thread) = self.threads.get(&session).filter(|thread| !thread.follow_ups.is_empty()) else {
             return bottom;
         };
@@ -210,12 +315,16 @@ impl Shell {
                 (true, false) => icon::HISTORY,
             };
             icon::draw(p, glyph, (row.x + 18.0, mid), 13.0, fade(t.text_faint, appear));
-            // Its controls at the right, in the same places on every row: what was
-            // handed over can only be hurried.
+            // Its controls at the right, in the same places on every row: what was handed over can
+            // only be hurried, where it cannot be asked for back.
             let mut right = row.right() - 8.0;
             for (glyph, what) in [(icon::X, Pick::Remove as fn(String) -> Pick), (icon::PEN, Pick::Edit)] {
                 right -= 26.0;
-                let offered = !waiting.sent && (users || glyph == icon::X);
+                let offered = if waiting.sent {
+                    users && gives_back && waiting.back == Back::Unasked
+                } else {
+                    users || glyph == icon::X
+                };
                 if offered && icon_button(p, ui, Rect::new(right, mid - 13.0, 26.0, 26.0), glyph, true) {
                     pick = Some(what(waiting.message.id.clone()));
                 }
@@ -242,19 +351,8 @@ impl Shell {
         }
         match pick {
             Some(Pick::Now) => self.hurry(&session, actions),
-            Some(Pick::Edit(id)) => {
-                if let Some(thread) = self.threads.get_mut(&session)
-                    && let Some(at) = thread.follow_ups.iter().position(|w| w.message.id == id && !w.sent)
-                {
-                    let waiting = thread.follow_ups.remove(at);
-                    self.composer.restore(&waiting.message.text, waiting.message.files);
-                }
-            }
-            Some(Pick::Remove(id)) => {
-                if let Some(thread) = self.threads.get_mut(&session) {
-                    thread.follow_ups.retain(|w| w.message.id != id || w.sent);
-                }
-            }
+            Some(Pick::Edit(id)) => self.withdraw(&session, &id, true, actions),
+            Some(Pick::Remove(id)) => self.withdraw(&session, &id, false, actions),
             None => {}
         }
         tray.y - 8.0
