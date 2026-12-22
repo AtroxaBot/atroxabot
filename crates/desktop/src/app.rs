@@ -633,18 +633,20 @@ impl App {
         set_icon(&window);
         // Chinese, Japanese and Korean input methods deliver text through IME events.
         window.set_ime_allowed(true);
-        let display = event_loop.owned_display_handle();
-        let renderer = block_on(Renderer::new(Arc::clone(&window), display.clone())).map_err(StartupError::Gpu)?;
-
         let sessions_dir = SessionStore::open()
             .inspect_err(|e| log::error(format!("sessions will not be saved: {e}")))
             .ok()
             .map(|store| store.dir().to_owned());
-        let agents = Records::agents().inspect_err(|e| log::error(format!("agents will not be saved: {e}"))).ok();
         let reporter = proxy.clone();
         let mut writer = Writer::start(sessions_dir.clone(), move |text: String| {
             let _ = reporter.send_event(WorkerEvent::Problem(text));
         });
+        // Most of the start is the GPU's driver: the sessions are read meanwhile.
+        let listed = writer.list_sessions();
+        let display = event_loop.owned_display_handle();
+        let renderer = block_on(Renderer::new(Arc::clone(&window), display.clone())).map_err(StartupError::Gpu)?;
+
+        let agents = Records::agents().inspect_err(|e| log::error(format!("agents will not be saved: {e}"))).ok();
         // Agents are a handful of small files: read here, before the first frame.
         let (saved, unreadable) = match agents.as_ref().map(Records::list::<Agent>) {
             Some(Ok((agents, errors))) => (agents, errors.len()),
@@ -654,7 +656,7 @@ impl App {
             }
             None => (Vec::new(), 0),
         };
-        let (sessions, lost) = writer.list_sessions();
+        let (sessions, lost) = listed.recv().unwrap_or_default();
         let mut shell = Shell::new(config, saved.into_iter().filter(|agent| !agent.is_newer()).collect(), sessions);
         shell.unlisted = lost > 0;
         if unreadable + lost > 0 {
@@ -2646,12 +2648,11 @@ impl Writer {
         job.run(self.inline.as_mut(), &*self.report);
     }
 
-    /// The saved sessions, newest first, and how many files could not be
-    /// read. Waits for the writes queued before it, which only happens at startup.
-    fn list_sessions(&mut self) -> (Vec<SessionSummary>, usize) {
+    /// Has the saved sessions listed, newest first, with how many files could not be read.
+    fn list_sessions(&mut self) -> mpsc::Receiver<(Vec<SessionSummary>, usize)> {
         let (reply, sessions) = mpsc::channel();
         self.send(Job::ListSessions(reply));
-        sessions.recv().unwrap_or_default()
+        sessions
     }
 }
 
