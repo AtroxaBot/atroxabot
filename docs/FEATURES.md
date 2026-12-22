@@ -159,7 +159,10 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
   picture larger than a model is shown anyway (over 2000 pixels a side, or 3.5 MB) is sent as a smaller
   copy, made once and kept in the app's folder: a screenshot stays a PNG, a photo becomes a JPEG. That
   costs fewer tokens and no detail the model would have seen. A click on a picture in the conversation opens it over the screen, as large as fits but never
-  larger than it is; a click beside it, the cross or Esc puts it away.
+  larger than it is. A click on it there zooms in on what you click, and the next shows all of it again;
+  the wheel zooms about the mouse, and dragging moves it. It stays sharp, as it is drawn from the picture's
+  own pixels, up to eight times its size. The bar at its foot says how large it is, and zooms and fits too
+  (or +, - and 0). A click beside it, the cross or Esc puts it away.
 - **`@` for files.** Typing `@` lists the files of the session's folder (what git tracks or would;
   without a repository, what is there, short of hidden and dependency folders). Type on to narrow it,
   arrows move, Tab or Enter writes the file's path into the message, Esc closes the list. `@../` goes up
@@ -704,16 +707,22 @@ server-side compaction on its own API, by a request of the app's elsewhere.
     stopped, or the session's next message goes with another account), a line in the conversation says
     which task or subagent was stopped with it, and that subagent's card says it was. What a subagent runs in the background is the subagent's: it shows in
     the subagent, not as lines in your conversation. Nothing of it outlives the app.
-  - The git repository of the session's folder: the branch (a click switches it), how far it is from what
-    it tracks, and the changed files with their added and removed lines (a click opens the diff). What
-    was committed is no change any more, so under the changes (*Everything is committed*, once nothing
-    is left) the commits that wait to be pushed are listed, the newest first: each with the first line of
-    its message and the lines it added and removed, the newest five until *Show all* is clicked. Resting
-    the mouse on one shows its message in full, who wrote it, when, and how many files it changed; a click
-    opens all it changed as a diff. For a branch that tracks nothing these are the commits no remote has.
-    It works with any remote: GitHub, Azure DevOps, or your own server.
+  - The git repository of the session's folder: the branch (a click switches it), how it stands against the
+    remote, and the changed files with their added and removed lines (a click opens the diff). What was
+    committed is no change any more, and moves down: to *To push* until it is pushed, then to *Pushed*,
+    where it stays for 24 hours (*Committed* in a repository without a remote). Each commit shows the first
+    line of its message, the newest five until *Show all* is clicked. Resting the mouse on one shows its
+    message in full, who wrote it, when, and how many files it changed; a click opens all it changed as a
+    diff. *On other branches* names those that hold commits no remote has, and how many.
+    The arrow on a pushed commit (under the mouse) and beside the branch opens its page on the web: on
+    GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg and Gitea. The rest works with any remote.
+    Where a branch is on the remote is looked up there, also when it was pushed without being told to
+    follow it, and a branch the remote deleted after a merge says so: what you commit on it since is listed
+    as still to push, what the merge took in (squashed too) is not.
     Committing and pushing are the agent's: the panel only shows. It uses your installed `git` and reads
-    the repository again when a turn ends and when you come back to the window. A branch on a GitHub pull
+    the repository again as the agent works (after a command or an edit), when a turn ends and when you
+    come back to the window. What the remote has is as git last heard: the refresh button asks it now
+    (`git fetch`, with the sign-in git has), and says when it was last heard from. A branch on a GitHub pull
     request shows it in its icon (green while open, a draft's dashed, purple once merged, red once closed) and in a
     line under it that opens its page; the title shows under the mouse. That is asked of your installed
     GitHub CLI (`gh`, signed in by you), only for a repository with a remote, at most every 20 seconds
@@ -776,7 +785,11 @@ into any program.
 - **In any program.** Once you chose a model, Ctrl+Space dictates wherever you are; choose other keys on
   the Dictation page (any chord; on Windows modifier keys alone too), or none. Hold them while
   you speak and let go: the words are typed where your cursor is. A short press keeps listening until you
-  press again (a switch). Esc forgets it at any moment until the words are there: while you speak, while
+  press again (a switch). You can paste a picture, or go to another window, and go on speaking: after a
+  short press nothing more is needed, and keys that are held while you switch windows may be let go of. What
+  you say to AtroxaBot stays for AtroxaBot, wherever you look meanwhile: the bar shows over the other
+  program that it still listens, and for whom; press the keys to finish, there or back in the app. What you
+  began in another program goes where you type as you finish. Esc forgets it at any moment until the words are there: while you speak, while
   they are written and while the model is still being loaded. A small bar at the top of the screen (or the
   bottom) shows that you are heard and what was heard so far, then what it waits for, and after two seconds
   of waiting that Esc is the way out. Keys pressed while the last words are still being written start the
@@ -907,7 +920,7 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | Enter | Send (while the agent works: put in line for its next step) |
 | Ctrl+Enter | *Send now*: stop the step in progress and send what waits |
 | Esc | Stop the turn; close a menu, list, card, picture or diagram |
-| + / - / 0 on a diagram opened large | Zoom in / out / fit |
+| + / - / 0 on a picture or a diagram opened large | Zoom in / out / fit |
 | Tab | Take the suggested next message |
 | `@` / `/` | List the folder's files / the commands and skills |
 | Ctrl+V | Paste a picture or copied files |
@@ -918,6 +931,6 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | ↑ / ↓ on a question | Through its options and the line for your own answer; where several may be picked, Space picks |
 | Shift+Enter in your own answer to a question | A new line |
 | Enter / Esc while you speak to a text box of the app | Finish and send (or go on) / forget what was said |
-| The keys you chose in Settings, Dictation | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |
+| The keys you chose in Settings, Dictation | In any program: hold to dictate there, a short press to keep listening, also in another window; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |
 | M / Esc on a call | Mute / hang up |
 | Ctrl+Q | Quit |

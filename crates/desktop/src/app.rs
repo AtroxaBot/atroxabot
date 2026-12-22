@@ -650,6 +650,8 @@ impl App {
         let display = event_loop.owned_display_handle();
         let renderer = block_on(Renderer::new(Arc::clone(&window), display.clone())).map_err(StartupError::Gpu)?;
 
+        let images = ImageAtlas::new(renderer.most_side());
+
         let agents = Records::agents().inspect_err(|e| log::error(format!("agents will not be saved: {e}"))).ok();
         // Agents are a handful of small files: read here, before the first frame.
         let (saved, unreadable) = match agents.as_ref().map(Records::list::<Agent>) {
@@ -697,7 +699,7 @@ impl App {
             refresh,
             fonts: Fonts::load(),
             atlas: GlyphAtlas::default(),
-            images: ImageAtlas::default(),
+            images,
             instances: Vec::new(),
             voice: Voice::new(proxy.clone()),
             pill: Floating::default(),
@@ -907,7 +909,7 @@ impl App {
                     self.end_notice();
                 }
                 if !focused {
-                    self.shell.lost_the_keyboard(&mut actions);
+                    self.shell.lost_the_keyboard();
                 }
                 self.ui.focused = focused;
                 // What was seen of it without the keyboard says nothing of now.
@@ -1967,7 +1969,7 @@ impl App {
         match block_on(Renderer::new(Arc::clone(&self.window), self.display.clone())) {
             Ok(mut renderer) => {
                 self.atlas.clear();
-                self.images = ImageAtlas::default();
+                self.images = ImageAtlas::new(renderer.most_side());
                 self.gpu_retry = None;
                 let size = self.window.inner_size();
                 renderer.resize(size.width, size.height);
@@ -2102,6 +2104,7 @@ impl App {
         self.apply(actions);
         // One worker per frame's misses, decoding them in turn, so a page
         // of images never decodes dozens at once.
+        self.images.close_unused();
         let mut wanted = self.images.take_wanted();
         if let Some(last) = wanted.pop() {
             let proxy = self.proxy.clone();

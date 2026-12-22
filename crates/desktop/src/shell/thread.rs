@@ -2763,7 +2763,7 @@ fn unfold(p: &mut Painter, since: usize, fold: Fold, (x, width): (f32, f32), (to
 }
 
 /// The icon that says what kind of tool `name` is, whichever engine named it.
-fn tool_icon(name: &str) -> char {
+pub(super) fn tool_icon(name: &str) -> char {
     let name = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if has(&["todo", "plan", "taskcreate", "taskupdate", "tasklist", "taskget"]) {

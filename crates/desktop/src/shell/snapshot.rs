@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, PullRequest, PullState, Report};
+use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, PullRequest, PullState, Report, Web};
 use atroxabot_core::skills::{self, Catalog, Elsewhere, Group, Origin, Skill, Source};
 use atroxabot_core::speech::{OwnWord, Pace, Said};
 use atroxabot_core::stats::{Ledger, Record, day_of};
@@ -799,23 +799,60 @@ fn draw_scenes() {
         // All of the work is committed: the commits that wait to be pushed, and what one changed.
         let committed = || {
             let mut shell = panel();
-            let clean = GitStatus { ahead: 7, files: Vec::new(), unpushed: commits(7), ..repository() };
+            let clean =
+                GitStatus { ahead: 7, files: Vec::new(), unpushed: commits(7), pushed: Vec::new(), ..repository() };
             shell.git.status = Some(clean);
             shell
         };
         let mut all_commits = committed();
         all_commits.git.all_unpushed = true;
+        // All of it is pushed: it stays in sight for a day, and what waits on other branches is said.
+        let all_pushed = || {
+            let mut shell = panel();
+            shell.git.status = Some(GitStatus {
+                ahead: 0,
+                files: Vec::new(),
+                unpushed: Vec::new(),
+                pushed: commits(7),
+                elsewhere: vec![("feature/spans".into(), 2)],
+                ..repository()
+            });
+            shell
+        };
+        let mut other_branches = all_pushed();
+        other_branches.open_menu(Menu::Branch, Rect::new(1120.0, 318.0, 288.0, 36.0));
+        // Its branch was merged and deleted on the remote, and work went on; and one with no remote at all.
+        let mut dropped = panel();
+        dropped.git.status = Some(GitStatus { gone: true, files: Vec::new(), pushed: Vec::new(), ..repository() });
+        let mut no_remote = panel();
+        no_remote.git.status = Some(GitStatus {
+            branch: "main".into(),
+            files: Vec::new(),
+            pushed: commits(4),
+            branches: vec!["main".into()],
+            ..GitStatus::default()
+        });
         let mut many_commits = panel();
         many_commits.git.all_unpushed = true;
         many_commits.git.status = Some(GitStatus { ahead: 64, unpushed: commits(3), ..repository() });
         let mut commit_diff = committed();
         let commit = commits(1).remove(0);
-        commit_diff.modal = Some(Modal::Diff(Box::new(DiffView::of_commit(commit.clone()))));
+        commit_diff.modal = Some(Modal::Diff(Box::new(DiffView::of_commit(
+            commit.clone(),
+            Some("https://github.com/me/parser/commit/9b04e17".into()),
+        ))));
         commit_diff.git_report(&repo, Report::Diff { path: commit.hash, text: Ok(DIFF.into()) });
         // A picture of the conversation, opened whole (the app's own icon stands in for one).
         let mut picture = shell();
         let icon = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon/256.png");
-        picture.modal = Some(Modal::Picture(icon.into()));
+        picture.modal = Some(Modal::Picture(Box::new(super::picture::Look::new(icon.into()))));
+        // And one looked at from near: from its own pixels.
+        let near = |near: f32, moved| {
+            let mut shell = shell();
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/screenshots/tasks.webp");
+            shell.modal = Some(Modal::Picture(Box::new(super::picture::Look::from_near(path.into(), near, moved))));
+            shell
+        };
         let mut autonomy = shell();
         autonomy.modal = Some(Modal::Agent(Box::new(AgentForm::new(autonomy.selected_agent()))));
         autonomy.open_menu(Menu::FormAutonomy, Rect::new(725.0, 472.0, 297.0, 40.0));
@@ -1352,6 +1389,10 @@ fn draw_scenes() {
             ("stats-providers", further),
             ("stats-loading", loading),
             ("panel", panel()),
+            ("panel-pushed", all_pushed()),
+            ("panel-branches", other_branches),
+            ("panel-dropped", dropped),
+            ("panel-no-remote", no_remote),
             ("panel-no-git", plain),
             ("panel-pull-open", on_pull(PullState::Open)),
             ("panel-pull-draft", on_pull(PullState::Draft)),
@@ -1390,6 +1431,9 @@ fn draw_scenes() {
             ("panel-committed-all", all_commits),
             ("panel-committed-older", many_commits),
             ("picture", picture),
+            ("picture-near", near(1.0, (200.0, 100.0))),
+            ("picture-between", near(0.7, (0.0, 0.0))),
+            ("picture-pixels", near(5.0, (0.0, 0.0))),
             ("reply-pictures", shown),
             ("menu-autonomy", autonomy),
             ("settings-general", settings(Tab::General)),
@@ -1476,6 +1520,8 @@ fn draw_scenes() {
             ("tip-balance", on_deepseek(Ok(dollars()), QUIET), (1180.0, 282.0)),
             ("tip-balance-peak", on_deepseek(Ok(dollars()), PEAK), (1180.0, 306.0)),
             ("tip-commit", committed(), (1200.0, COMMIT_ROW)),
+            // On the way to a pushed commit's page: it stands where its age did.
+            ("panel-pushed-over", all_pushed(), (1408.0, 539.0)),
             ("stop-subagent", stoppable(), (1200.0, STOP_ROWS.0)),
             ("stop-background", stoppable(), (1200.0, STOP_ROWS.1)),
             // On the words of a note that was cut: all it says.
@@ -1664,6 +1710,11 @@ pub(super) fn repository() -> GitStatus {
         ],
         branches: vec!["main".into(), "fix/escaped-quotes".into(), "feature/spans".into()],
         unpushed: commits(2),
+        pushed: commits(5).split_off(2),
+        remote: true,
+        heard: unix_now() - 240,
+        web: Web::of("https://github.com/me/parser.git"),
+        ..GitStatus::default()
     }
 }
 

@@ -8,6 +8,11 @@ use std::process::{Command, Stdio};
 
 use crate::process::no_window;
 
+mod standing;
+mod web;
+
+pub use web::Web;
+
 /// How much of a diff is kept; the rest is cut off with a note.
 const DIFF_LIMIT: usize = 200_000;
 /// Most files a folder's listing holds.
@@ -20,12 +25,18 @@ const WALK_LIMIT: usize = 200_000;
 pub struct GitStatus {
     /// The branch checked out, or a short note when detached.
     pub branch: String,
-    /// The branch it tracks, if any.
+    /// Where it is on the remote (`origin/fix`), if anywhere: what it tracks, or the branch called so there.
     pub upstream: String,
+    /// The remote had [`GitStatus::upstream`] and has it no more: merged or closed there.
+    pub gone: bool,
+    /// The repository has a remote to push to.
+    pub remote: bool,
     /// Commits not pushed yet.
     pub ahead: u32,
-    /// Commits not pulled yet.
+    /// Commits not pulled yet, as far as git heard.
     pub behind: u32,
+    /// When git last heard from the remote, in Unix seconds (0: never).
+    pub heard: u64,
     /// What changed since the last commit.
     pub files: Vec<GitFile>,
     /// The local branches.
@@ -33,6 +44,29 @@ pub struct GitStatus {
     /// The commits not pushed yet, the newest first: at most [`UNPUSHED_LIMIT`] of the
     /// [`GitStatus::ahead`] there are.
     pub unpushed: Vec<Commit>,
+    /// The commits of the last day that wait no more, the newest first: pushed, or only committed where
+    /// there is no remote.
+    pub pushed: Vec<Commit>,
+    /// Other branches with commits no remote has, and how many.
+    pub elsewhere: Vec<(String, u32)>,
+    /// The repository's page, where its host is known.
+    pub web: Option<Web>,
+}
+
+impl GitStatus {
+    /// The page of the branch, once the remote has it.
+    #[must_use]
+    pub fn branch_page(&self) -> Option<String> {
+        let (_, name) = self.upstream.split_once('/').filter(|_| !self.gone)?;
+        Some(self.web.as_ref()?.branch(name))
+    }
+
+    /// The page of `commit`, once the remote has it.
+    #[must_use]
+    pub fn commit_page(&self, commit: &Commit) -> Option<String> {
+        let pushed = self.remote && self.pushed.iter().any(|known| known.hash == commit.hash);
+        self.web.as_ref().filter(|_| pushed).map(|web| web.commit(&commit.hash))
+    }
 }
 
 /// A commit, as a list of them shows it.
@@ -136,53 +170,27 @@ pub(crate) fn out(folder: &Path, args: &[&str]) -> Option<String> {
 /// not installed).
 #[must_use]
 pub fn status(folder: &Path) -> Option<GitStatus> {
-    let listing = git(folder, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).ok()?;
-    let mut status = parse_status(&String::from_utf8_lossy(&listing));
+    // Starting git takes most of the time: what does not wait for another answer is asked beside it.
+    let (mut status, counts) = std::thread::scope(|scope| {
+        let counts = scope.spawn(|| git(folder, &["diff", "--numstat", "-z", "HEAD"]));
+        let listing = git(folder, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).ok()?;
+        let mut status = parse_status(&String::from_utf8_lossy(&listing));
+        standing::read(folder, &mut status);
+        Some((status, counts.join()))
+    })?;
     // Fails in a repository without a commit yet; the counts then stay 0.
-    if let Ok(counts) = git(folder, &["diff", "--numstat", "-z", "HEAD"]) {
+    if let Ok(Ok(counts)) = counts {
         for (path, added, removed) in parse_numstat(&String::from_utf8_lossy(&counts)) {
             if let Some(file) = status.files.iter_mut().find(|file| file.path == path) {
                 (file.added, file.removed) = (added, removed);
             }
         }
     }
-    if let Ok(names) = git(folder, &["branch", "--format=%(refname:short)"]) {
-        status.branches =
-            String::from_utf8_lossy(&names).lines().map(str::to_owned).filter(|name| !name.is_empty()).collect();
-    }
     // A repository without a commit yet has no branch to list: the one it will start on stands in.
     if status.branches.is_empty() && !status.branch.is_empty() {
         status.branches.push(status.branch.clone());
     }
-    unpushed(folder, &mut status);
     Some(status)
-}
-
-/// Reads into `status` the commits of what is checked out that wait to be pushed: those its
-/// upstream lacks or, for a branch that tracks none, those no remote has (which are counted
-/// here, as git counts none without an upstream). A repository without a remote has nowhere to
-/// push to: none wait.
-fn unpushed(folder: &Path, status: &mut GitStatus) {
-    let tracked = !status.upstream.is_empty();
-    let range: &[&str] = if tracked { &["@{upstream}..HEAD"] } else { &["HEAD", "--not", "--remotes"] };
-    if !tracked {
-        let remote = out(folder, &["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"]);
-        if remote.is_none_or(|remote| remote.is_empty()) {
-            return;
-        }
-        let count = out(folder, &[&["rev-list", "--count"], range].concat());
-        status.ahead = count.and_then(|count| count.parse().ok()).unwrap_or(0);
-    }
-    if status.ahead == 0 {
-        return;
-    }
-    let limit = format!("--max-count={UNPUSHED_LIMIT}");
-    // A record per commit, behind a byte no message and no path can hold; then a line per file.
-    let list: [&str; 6] =
-        ["log", "--no-show-signature", "--no-color", "--numstat", &limit, "--format=%x00%H%x1f%an%x1f%ct%x1f%s"];
-    if let Ok(listing) = git(folder, &[&list, range].concat()) {
-        status.unpushed = parse_commits(&String::from_utf8_lossy(&listing));
-    }
 }
 
 /// Reads `git log --numstat --format=%x00%H%x1f%an%x1f%ct%x1f%s`. What is no commit is skipped:
@@ -509,6 +517,8 @@ fn parse_pull(json: &str, branch: &str) -> Option<PullRequest> {
 pub enum Job {
     /// Read the status again.
     Refresh,
+    /// Ask the remotes what they have now, then read the status: when the user asks for it.
+    Fetch,
     /// Read one file's diff.
     Diff(GitFile),
     /// Read what the commit of this name changed.
@@ -531,6 +541,8 @@ pub enum Report {
         status: Option<GitStatus>,
         /// What git complained about, if the job failed.
         problem: Option<String>,
+        /// The remotes were asked first ([`Job::Fetch`]).
+        fetched: bool,
     },
     /// A file's diff, or a commit's.
     Diff {
@@ -567,9 +579,13 @@ pub fn run(folder: &Path, job: Job) -> Report {
         }
         Job::PullNamed(named) => return Report::Named { pull: pull_named(folder, &named), named },
         Job::Refresh => Ok(()),
+        Job::Fetch => {
+            let problem = standing::fetch(folder).err();
+            return Report::Status { status: status(folder), problem, fetched: true };
+        }
         Job::Switch(branch) => switch(folder, &branch),
     };
-    Report::Status { status: status(folder), problem: result.err() }
+    Report::Status { status: status(folder), problem: result.err(), fetched: false }
 }
 
 /// Makes `folder` a repository on `main` for a test, with none of this computer's say in its commits; `false`
@@ -780,6 +796,7 @@ mod tests {
         git(&work, &["push", "--quiet", "origin", "side"]).expect("push");
         let pushed = status(&work).expect("status");
         assert_eq!((pushed.ahead, pushed.unpushed.len()), (0, 0), "a remote has them now");
+        assert_eq!(pushed.upstream, "origin/side", "and it is found there, though git was not told to track it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -848,9 +865,9 @@ mod tests {
         assert_eq!((after.branch.as_str(), after.branches.len()), ("side", 2));
         assert!(switch(&dir, "--orphan").is_err(), "an option is not a branch");
         let report = run(&dir, Job::Switch("main".into()));
-        assert!(matches!(&report, Report::Status { status: Some(s), problem: None } if s.branch == "main"));
+        assert!(matches!(&report, Report::Status { status: Some(s), problem: None, .. } if s.branch == "main"));
         let refused = run(&dir, Job::Switch("no-such-branch".into()));
-        assert!(matches!(&refused, Report::Status { status: Some(s), problem: Some(_) } if s.branch == "main"));
+        assert!(matches!(&refused, Report::Status { status: Some(s), problem: Some(_), .. } if s.branch == "main"));
         // No remote: no pull request, and GitHub is not asked.
         assert_eq!(run(&dir, Job::Pull), Report::Pull { branch: "main".into(), pull: None });
         let _ = std::fs::remove_dir_all(&dir);

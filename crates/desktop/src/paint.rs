@@ -99,6 +99,7 @@ const KIND_GRADIENT: f32 = 3.0;
 const KIND_ARC: f32 = 4.0;
 const KIND_LINE: f32 = 5.0;
 const KIND_SLICE: f32 = 6.0;
+const KIND_OPENED: f32 = 7.0;
 
 /// Records draw calls for one frame.
 pub struct Painter<'a> {
@@ -114,6 +115,19 @@ pub struct Painter<'a> {
     pub theme: Palette,
     /// Set when the glyph atlas ran out of space mid-frame.
     pub atlas_full: bool,
+}
+
+/// A whole image that is ready to be drawn ([`Painter::whole`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Whole {
+    /// Where it is in the atlas, in texels.
+    uv: [f32; 4],
+    /// Where it lies, texel for pixel, in logical pixels.
+    pub rect: Rect,
+    /// Its size in pixels.
+    pub pixels: (u32, u32),
+    /// That is the image's own size: it was not made smaller.
+    pub own: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -167,15 +181,12 @@ impl<'a> Painter<'a> {
         lookup
     }
 
-    /// Draws the whole image file at `path` in the middle of `rect`, as
-    /// large as fits it and never larger than the image is, on `backing`
-    /// (which shows where the image is transparent), both with rounded
-    /// corners. Returns where it was drawn; until it is decoded, or if it
-    /// cannot be, nothing is drawn and the result says which.
+    /// The whole image at `path`, as large as fits `rect` and never larger than it is, in the middle of it:
+    /// to be drawn there, or larger ([`Painter::draw_whole`]).
     ///
     /// # Errors
     /// [`Lookup::Loading`] or [`Lookup::Failed`]: there is nothing to draw (yet).
-    pub fn picture(&mut self, path: &str, rect: Rect, radius: f32, backing: Color) -> Result<Rect, Lookup> {
+    pub fn whole(&mut self, path: &str, rect: Rect) -> Result<Whole, Lookup> {
         /// The box is asked for in steps, so a window being resized does not decode at every size.
         const STEP: f32 = 32.0;
         let s = self.scale;
@@ -187,13 +198,37 @@ impl<'a> Painter<'a> {
                 // Exactly the picture's pixels, so texels map one to one.
                 let left = ((rect.x + rect.w * 0.5) * s - uv[2] * 0.5).round();
                 let top = ((rect.y + rect.h * 0.5) * s - uv[3] * 0.5).round();
-                let drawn = Rect::new(left / s, top / s, uv[2] / s, uv[3] / s);
-                self.rect(drawn, backing, radius);
-                self.push(drawn, [1.0; 4], [1.0; 4], [radius, 0.0, 0.0, KIND_IMAGE], uv);
-                Ok(drawn)
+                let rect = Rect::new(left / s, top / s, uv[2] / s, uv[3] / s);
+                let pixels = (uv[2] as u32, uv[3] as u32);
+                // Smaller than its box both ways, nothing held it back but its own size.
+                Ok(Whole { uv, rect, pixels, own: pixels.0 < key.w && pixels.1 < key.h })
             }
             other => Err(other),
         }
+    }
+
+    /// Draws `whole` in `at`, over `backing` (which shows where the image is
+    /// transparent) with corners rounded by `radius`.
+    pub fn draw_whole(&mut self, whole: &Whole, at: Rect, radius: f32, backing: Color) {
+        self.rect(at, backing, radius);
+        let mut uv = whole.uv;
+        // Stretched, it is filtered: half a texel in, so that nothing beside it in the atlas shows.
+        if at.w > whole.rect.w + 0.5 {
+            uv = [uv[0] + 0.5, uv[1] + 0.5, (uv[2] - 1.0).max(0.5), (uv[3] - 1.0).max(0.5)];
+        }
+        self.push(at, [1.0; 4], [1.0; 4], [radius, 0.0, 0.0, KIND_IMAGE], uv);
+    }
+
+    /// How many pixels the image at `path` has, once it can be drawn from all of them
+    /// ([`Painter::draw_opened`]). One picture at a time, and for as long as every frame asks.
+    pub fn opened(&mut self, path: &str) -> Option<(u32, u32)> {
+        self.images.opened(path)
+    }
+
+    /// Draws the picture [`Painter::opened`] told of in `rect`, over `backing` with corners rounded by `radius`.
+    pub fn draw_opened(&mut self, rect: Rect, radius: f32, backing: Color) {
+        self.rect(rect, backing, radius);
+        self.push(rect, [1.0; 4], [1.0; 4], [radius, 0.0, 0.0, KIND_OPENED], [0.0; 4]);
     }
 
     /// Draws the image at `path` as a soft wash over `rect` (its corners

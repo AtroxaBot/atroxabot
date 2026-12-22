@@ -64,12 +64,14 @@ Deliberate, for now.
   with the file on disk.
 - **Pictures**: a reply shows only PNG, JPEG and WebP files on this computer, not GIFs or pictures online;
   a picture in a heading or a table stays text. A JPEG turned by its EXIF data is laid out at its size
-  before turning. An opened picture is not zoomed past the window; a GIF is not decoded, so one you send
+  before turning. An opened picture of more than 24 million
+  pixels, or longer than 8192 a side, is zoomed from a copy of that size; a GIF is not decoded, so one you send
   shows as a placeholder.
 - **Git**: the side panel shows the repository and switches branches; it does not commit, push, pull or
   create a branch (ask the agent). A diff's long lines scroll sideways (a sideways wheel, or Shift and the
-  wheel) by columns of one width, so a long line of wide characters drifts. Of the commits that wait to
-  be pushed the newest 50 are read; more are only counted. A commit opens as one diff of all its files
+  wheel) by columns of one width, so a long line of wide characters drifts. It shows the repository of the
+  session's folder only: work the agent does in another one is seen from a session there. Of the commits that wait to
+  be pushed, and of those of the last 24 hours, the newest 50 are read; more that wait are only counted. A commit opens as one diff of all its files
   (a merge against its first parent), cut after the first 200 KB. The commits to pull are counted, not
   listed.
 - **Statistics** count by UTC day, and a reply saved before replies were dated counts on the day its

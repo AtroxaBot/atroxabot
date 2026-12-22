@@ -806,10 +806,16 @@ impl Shell {
             }
             Menu::Branch => {
                 let Some(status) = &self.git.status else { return Vec::new() };
+                let waits = |name: &String| {
+                    let own = (*name == status.branch && status.remote).then_some(status.ahead);
+                    let other = || status.elsewhere.iter().find(|(branch, _)| branch == name).map(|(_, count)| *count);
+                    own.or_else(other).filter(|count| *count > 0)
+                };
                 let branch = |name: &String| Item {
                     value: name.clone(),
                     glyph: Some(icon::BRANCH),
                     label: name.clone(),
+                    detail: waits(name).map(|count| format!("{count} to push")).unwrap_or_default(),
                     selected: *name == status.branch,
                     ..Item::default()
                 };

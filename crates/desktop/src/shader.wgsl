@@ -21,6 +21,8 @@
 //       inside the shape that all its slices meet in. Only the shape's
 //       edge is smoothed; the slices overlap a little along the others,
 //       so the colour must be opaque
+//   7 = the opened picture, from a texture of its own that it fills,
+//       otherwise as 2
 //
 // Geometry arrives in logical pixels and is scaled to physical pixels here.
 // Colours are straight-alpha sRGB; output is premultiplied.
@@ -37,6 +39,7 @@ struct Globals {
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
 @group(0) @binding(3) var images: texture_2d<f32>;
+@group(0) @binding(4) var opened: texture_2d<f32>;
 
 struct Instance {
     @location(0) rect: vec4<f32>,    // x, y, w, h
@@ -86,6 +89,9 @@ fn vs_main(@builtin(vertex_index) vertex: u32, inst: Instance) -> VertexOut {
     // Relative to the unpadded quad, so padding samples just outside it.
     let rel = (p - origin) / max(size, vec2<f32>(1e-3));
     out.uv = (inst.uv.xy + rel * inst.uv.zw) / globals.atlas_size;
+    if kind == 7.0 {
+        out.uv = rel;
+    }
     out.half_size = size * 0.5;
     out.color = inst.color;
     out.color2 = inst.color2;
@@ -137,6 +143,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         color = vec4<f32>(in.color.rgb, in.color.a * coverage);
     } else if kind == 2.0 {
         let texel = textureSampleLevel(images, atlas_sampler, in.uv, 0.0);
+        let d = rounded_box(in.local, in.half_size, in.params.x);
+        color = vec4<f32>(texel.rgb, texel.a * in.color.a * clamp(0.5 - d, 0.0, 1.0));
+    } else if kind == 7.0 {
+        // Smaller than it is, from a smaller copy: a little later than the pixels would have it, as those
+        // are soft.
+        let shrunk = f32(textureDimensions(opened).x) / max(2.0 * in.half_size.x, 1.0);
+        let texel = textureSampleLevel(opened, atlas_sampler, in.uv, max(log2(shrunk) - 0.5, 0.0));
         let d = rounded_box(in.local, in.half_size, in.params.x);
         color = vec4<f32>(texel.rgb, texel.a * in.color.a * clamp(0.5 - d, 0.0, 1.0));
     } else if kind == 3.0 {

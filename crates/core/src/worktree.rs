@@ -465,7 +465,7 @@ fn unmerged(folder: &Path, tip: &str, targets: &[String]) -> (u32, bool) {
 /// Whether everything `tip` changed since it left `target` is in `target`
 /// as one commit: what a squash merge leaves. Checked the way `git cherry`
 /// compares patches, on one commit that holds all of the branch's changes.
-fn squashed(folder: &Path, tip: &str, target: &str) -> bool {
+pub(crate) fn squashed(folder: &Path, tip: &str, target: &str) -> bool {
     let Some(fork) = out(folder, &["merge-base", target, tip]).filter(|fork| !fork.is_empty()) else { return false };
     let tree = |commit: &str| out(folder, &["rev-parse", &format!("{commit}^{{tree}}")]);
     let (Some(ours), Some(theirs)) = (tree(tip), tree(&fork)) else { return false };

@@ -118,7 +118,7 @@ enum Modal {
     /// A changed file's diff.
     Diff(Box<DiffView>),
     /// A picture of the conversation, whole: the file it is.
-    Picture(String),
+    Picture(Box<picture::Look>),
     /// A diagram of the conversation, large.
     Diagram(Box<chart::Chart>),
 }
@@ -651,6 +651,7 @@ impl Shell {
     /// The window has the user's attention again: an account they may just
     /// have signed in to (in the terminal the app opened) is asked about anew.
     pub fn focused(&mut self, actions: &mut Vec<Action>) {
+        self.has_the_keyboard();
         // The files may have changed while the user was elsewhere, and a session's work been merged.
         self.refresh_git(actions);
         self.sweep_worktrees_again(actions);
@@ -1886,6 +1887,17 @@ impl Shell {
         let unsay = speaking && matches!(event, AgentEvent::TakenBack) && thread.saying();
         thread.session.apply(&event);
         thread.heard(&event);
+        // What it did may show in the repository: the side panel looks again while the turn goes on.
+        let done = match &event {
+            AgentEvent::Sub { event, .. } => event.as_ref(),
+            event => event,
+        };
+        if self.current.as_deref() == Some(session)
+            && let AgentEvent::ToolResult { id, .. } = done
+            && let Some(name) = thread.session.find_tool(id).map(|call| call.name.clone())
+        {
+            self.git.tool_ran(&name);
+        }
         // What a subagent's response used is logged too, apart: it is no reply of the session's.
         if let AgentEvent::Sub { event: inner, .. } = &event
             && let AgentEvent::ReplyEnded { model, usage, cost, .. } = inner.as_ref()
@@ -2491,8 +2503,8 @@ impl Shell {
                 }
             },
             Modal::Stats(stats) => !stats.draw(p, ui, view, self),
-            Modal::Diff(diff) => !diff.draw(p, ui, view),
-            Modal::Picture(path) => !picture::draw(p, ui, view, path),
+            Modal::Diff(diff) => !diff.draw(p, ui, view, actions),
+            Modal::Picture(look) => !look.draw(p, ui, view),
             Modal::Diagram(chart) => !chart.draw(p, ui, view, actions),
         };
         // Closing it puts away a list it opened; `delete_agent` may have opened another modal.
@@ -2577,7 +2589,7 @@ impl Shell {
             let Some(thread) = self.threads.get_mut(&session) else { return };
             // A picture that was clicked opens whole, over the screen.
             if let Some(picture) = thread.clicked_picture.take() {
-                self.modal = Some(Modal::Picture(picture));
+                self.modal = Some(Modal::Picture(Box::new(picture::Look::new(picture))));
             }
             if let Some(source) = thread.clicked_diagram.take() {
                 self.modal = Some(Modal::Diagram(Box::new(chart::Chart::new(source))));
@@ -3019,7 +3031,12 @@ impl Shell {
                     }
                     escape
                 }
-                Modal::Picture(_) => escape,
+                Modal::Picture(look) => {
+                    if event.state.is_pressed() {
+                        look.key(event, mods);
+                    }
+                    escape
+                }
             };
             if !close {
                 self.modal = Some(modal);
