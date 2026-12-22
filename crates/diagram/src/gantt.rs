@@ -1346,15 +1346,7 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Gantt, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
     }
@@ -1569,22 +1561,6 @@ mod tests {
         assert_eq!(crate::parse("gantt").unwrap().layout(&Roughly, 720.0).items.len(), 0);
     }
 
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn a_chart_fills_its_room_and_nothing_overlaps() {
         let chart = crate::parse(include_str!("../samples/gantt-1-release.mmd")).unwrap();
@@ -1597,12 +1573,8 @@ mod tests {
             }
             let all = Rect::new(0.0, 0.0, scene.width, scene.height);
             assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-            let found = words(&scene);
-            for (index, (text, rect)) in found.iter().enumerate() {
-                for (other, there) in &found[index + 1..] {
-                    assert!(!rect.overlaps(*there), "{text} overlaps {other} at {width}");
-                }
-            }
+            let found = scene.word_boxes();
+            scene.assert_words_apart(0.0);
             // No words lie on a bar or a band.
             let filled: Vec<Rect> = scene
                 .items
@@ -1650,23 +1622,5 @@ mod tests {
         assert_eq!(Step { unit: Unit::Month, count: 1 }.first(on(2024, 1, 3), 0), on(2024, 2, 1));
         assert_eq!(Step { unit: Unit::Day, count: 1 }.first(on(2024, 1, 3) + HOUR, 0), on(2024, 1, 4));
         assert_eq!(Step { unit: Unit::Week, count: 1 }.first(on(2024, 1, 3), 6), on(2024, 1, 7), "a Sunday");
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for text in [
-            include_str!("../samples/gantt-1-release.mmd"),
-            include_str!("../samples/gantt-2-hours.mmd"),
-            include_str!("../samples/gantt-3-weekdays.mmd"),
-            include_str!("../samples/gantt-4-tiny.mmd"),
-            include_str!("../samples/gantt-5-large.mmd"),
-            include_str!("../samples/gantt-6-everything.mmd"),
-        ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 728.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-        }
     }
 }

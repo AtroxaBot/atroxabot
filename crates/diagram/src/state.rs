@@ -849,17 +849,6 @@ mod tests {
         chart.states.iter().find(|state| state.id == id).unwrap_or_else(|| panic!("no state {id}"))
     }
 
-    fn texts(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn a_states_first_description_is_what_it_shows_as_mermaid_does() {
         // One description stands in the box in place of the name; a second goes under the first.
@@ -939,7 +928,7 @@ mod tests {
             .filter(|item| matches!(item, Item::Line { stroke, .. } if stroke.dash == Dash::Dashed))
             .count();
         assert_eq!(dashed, 1);
-        assert!(texts(&scene).contains(&"Active") && texts(&scene).contains(&"Deep"));
+        assert!(scene.texts().contains(&"Active") && scene.texts().contains(&"Deep"));
     }
 
     #[test]
@@ -960,7 +949,7 @@ mod tests {
         assert_eq!(state(&chart, "A").styling.fill, Some(Paint::Rgb(255, 0, 0)));
         assert_eq!(state(&chart, "B").styling.ink, Some(Paint::Rgb(255, 255, 255)));
         let scene = chart.layout(&Roughly, 800.0);
-        assert!(texts(&scene).contains(&"one line") && texts(&scene).contains(&"first line\nsecond line"));
+        assert!(scene.texts().contains(&"one line") && scene.texts().contains(&"first line\nsecond line"));
         assert!(scene.items.iter().any(|item| matches!(item, Item::Rect { fill: Paint::Rgb(255, 0, 0), .. })));
     }
 
@@ -1046,7 +1035,7 @@ mod tests {
             }
         }
         for words in ["Idle", "Loading", "fetch", "retry", "shows a spinner", "the data is shown"] {
-            assert!(texts(&scene).contains(&words), "{words}");
+            assert!(scene.texts().contains(&words), "{words}");
         }
     }
 

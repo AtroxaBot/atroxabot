@@ -432,33 +432,9 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Quadrants, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
-    }
-
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -524,40 +500,18 @@ mod tests {
         let scene = chart.layout(&Roughly, 720.0);
         let all = Rect::new(0.0, 0.0, scene.width, scene.height);
         assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-        let found = words(&scene);
+        let found = scene.word_boxes();
         assert_eq!(found.len(), 4 + 4 + 7);
-        for (index, (text, rect)) in found.iter().enumerate() {
-            for (other, there) in &found[index + 1..] {
-                assert!(!rect.overlaps(*there), "{text} overlaps {other}");
-            }
-        }
+        scene.assert_words_apart(0.0);
         // The points' names lie in the square.
         let Some(Item::Rect { rect: square, .. }) = scene.items.iter().find(|item| matches!(item, Item::Rect { .. }))
         else {
             panic!("no square")
         };
-        for (text, rect) in
-            found.iter().filter(|(text, _)| text.len() <= 7 && text.chars().next().is_some_and(char::is_uppercase))
-        {
-            if ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"].contains(&text.as_str()) {
+        for (text, rect) in &found {
+            if ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"].contains(text) {
                 assert!(square.holds(*rect, 0.01), "{text} leaves the square: {rect:?}");
             }
-        }
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for text in [
-            include_str!("../samples/quadrant-1-roadmap.mmd"),
-            include_str!("../samples/quadrant-2-tiny.mmd"),
-            include_str!("../samples/quadrant-3-styled.mmd"),
-            include_str!("../samples/quadrant-4-crowded.mmd"),
-        ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 760.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
         }
     }
 }

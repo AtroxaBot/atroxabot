@@ -95,6 +95,11 @@ struct Flowchart {
 
 /// Reads a flowchart.
 pub(crate) fn parse(source: &mut Source) -> Box<dyn Chart> {
+    Box::new(read(source))
+}
+
+/// Reads a flowchart's lines.
+fn read(source: &mut Source) -> Flowchart {
     let mut chart =
         Flowchart { direction: Direction::named(source.header).unwrap_or_default(), ..Flowchart::default() };
     let mut reader = Reader::default();
@@ -113,7 +118,7 @@ pub(crate) fn parse(source: &mut Source) -> Box<dyn Chart> {
         );
     }
     reader.finish(&mut chart);
-    Box::new(chart)
+    chart
 }
 
 /// A line's statements: it may hold several, parted by `;` (outside quotes).
@@ -832,27 +837,9 @@ mod tests {
     use super::*;
     use crate::scene::{Item, Roughly};
 
-    fn read(text: &str) -> (Flowchart, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let header = text.lines().next().unwrap_or_default().split_once(' ').map_or("", |(_, rest)| rest);
-        let mut source = Source { header, lines, problems: Vec::new() };
-        let mut chart =
-            Flowchart { direction: Direction::named(source.header).unwrap_or_default(), ..Flowchart::default() };
-        let mut reader = Reader::default();
-        for line in std::mem::take(&mut source.lines) {
-            for statement in statements(line.text) {
-                if let Err(problem) = reader.statement(statement, &mut chart) {
-                    source.problem(line.number, problem);
-                }
-            }
-        }
-        reader.finish(&mut chart);
+    fn parsed(text: &str) -> (Flowchart, Vec<crate::Problem>) {
+        let (_, _, mut source) = crate::read(text).expect("a flowchart");
+        let chart = read(&mut source);
         (chart, source.problems)
     }
 
@@ -862,7 +849,7 @@ mod tests {
 
     #[test]
     fn every_shape_is_read_from_its_brackets() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "flowchart LR\n a[Box] --> b(Round) --> c([Pill]) --> d[[Sub]] --> e[(Data)]\n f((Circle)) --> g(((Twice))) --> h{Choice} --> i{{Hex}}\n \
              j[/Lean/] --> k[\\Back\\] --> l[/Trap\\] --> m[\\Inv/] --> n>Flag]\n o[\"With (brackets) [inside] and a | pipe\"] --> p\n \
              q@{ shape: diamond, label: \"Asked, twice\" } --> r@{shape: cyl}",
@@ -897,7 +884,7 @@ mod tests {
     #[test]
     fn every_line_is_read_with_its_ends_its_length_and_its_words() {
         let line = |text: &str| {
-            let (chart, problems) = read(&format!("flowchart TD\n A {text} B"));
+            let (chart, problems) = parsed(&format!("flowchart TD\n A {text} B"));
             assert_eq!((problems, chart.nodes.len()), (Vec::new(), 2), "{text}");
             let edge = chart.edges[0].clone();
             (edge.weight, edge.heads, edge.span, edge.text)
@@ -923,14 +910,14 @@ mod tests {
         assert_eq!(line("== loud ===>"), (Weight::Thick, (Head::None, Head::Arrow), 2, "loud".to_owned()));
         assert_eq!(line("-. maybe .->"), (Weight::Dotted, (Head::None, Head::Arrow), 1, "maybe".to_owned()));
         // Written without blanks, and names that start as a line's end would.
-        let (tight, problems) = read("flowchart TD\n A-->B-.->C==>D\n one --> other --> x1 --> ok-then");
+        let (tight, problems) = parsed("flowchart TD\n A-->B-.->C==>D\n one --> other --> x1 --> ok-then");
         assert_eq!((problems, tight.nodes.len(), tight.edges.len()), (Vec::new(), 8, 6));
         assert_eq!(tight.nodes[7].id, "ok-then");
     }
 
     #[test]
     fn chains_sets_and_subgraphs_say_what_joins_what() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "flowchart TD\n A & B --> C & D\n subgraph back [The back end]\n  direction LR\n  C --> E; E --> F\n  subgraph \"Deep down\"\n   F\n  end\n end\n A --> back\n G",
         );
         assert_eq!(problems, []);
@@ -968,7 +955,7 @@ mod tests {
 
     #[test]
     fn styles_are_laid_over_each_other_as_they_were_asked() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "flowchart TD\n classDef default stroke:#111\n classDef hot fill:#f00,color:white\n A:::hot --> B --> C\n class B,C hot\n \
              style C fill:#00f,stroke-width:3px\n linkStyle default stroke:#999\n linkStyle 1 stroke:#0f0,stroke-dasharray:4\n click A callback",
         );
@@ -994,7 +981,7 @@ mod tests {
 
     #[test]
     fn what_makes_no_sense_is_said_and_the_rest_is_drawn() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "flowchart TD\n A --> B\n B --> [nameless]\n C[never closed --> D\n end\n E -- words that never end\n direction sideways\n \
              F -->\n G --> H\n linkStyle x stroke:red\n classDef lonely",
         );
@@ -1008,17 +995,17 @@ mod tests {
         assert!(chart.layout(&Roughly, 800.0).items.len() > 6);
         // A statement that makes no sense leaves nothing behind: no node, no line, no new words on a node.
         let (chart, problems) =
-            read("flowchart TD\n A[One] --> B\n this line says nothing\n A[Other] --> C --> oops ]");
+            parsed("flowchart TD\n A[One] --> B\n this line says nothing\n A[Other] --> C --> oops ]");
         let names: Vec<&str> = chart.nodes.iter().map(|node| node.text.as_str()).collect();
         assert_eq!((names, chart.edges.len(), problems.len()), (vec!["One", "B"], 1, 2));
         // Hostile: a great many nodes, deep nesting, and nothing but strokes.
         let many = (0..2000).fold(String::new(), |text, n| text + &format!(" n{n} --> n{}\n", n + 1));
-        let (large, problems) = read(&format!("flowchart TD\n{many}"));
+        let (large, problems) = parsed(&format!("flowchart TD\n{many}"));
         assert!(large.nodes.len() <= MOST && large.edges.len() <= MOST && !problems.is_empty());
         let nested = format!("flowchart TD\n{} A --> B\n", " subgraph s\n".repeat(300));
-        assert!(read(&nested).0.layout(&Roughly, 800.0).width.is_finite());
+        assert!(parsed(&nested).0.layout(&Roughly, 800.0).width.is_finite());
         for odd in ["--", "-->", "A --", "A -->|", "A[", "A@{", "&", "A & ", "::: x", "A:::", "o--o", "é-->ü"] {
-            let (chart, _) = read(&format!("flowchart TD\n {odd}"));
+            let (chart, _) = parsed(&format!("flowchart TD\n {odd}"));
             assert!(chart.layout(&Roughly, 800.0).width.is_finite(), "{odd}");
         }
     }
@@ -1026,7 +1013,7 @@ mod tests {
     #[test]
     fn a_line_may_have_a_name_that_is_no_node() {
         // Mermaid's docs: an id before a line, then what it animates or how it bends.
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "flowchart LR\n A e1@==> B\n A e2@-->|miss| C\n B e3@-.-> C\n e1@{ animate: true }\n e2@{ curve: linear }\n \
              classDef animate stroke-dasharray: 9,5\n class e1,e3 animate",
         );
@@ -1037,7 +1024,7 @@ mod tests {
             chart.edges.iter().map(|edge| (edge.from, edge.to, edge.weight, edge.text.as_str())).collect();
         assert_eq!(lines, [(0, 1, Weight::Thick, ""), (0, 2, Weight::Normal, "miss"), (1, 2, Weight::Dotted, "")]);
         // A name with nothing after it is no line.
-        let (_, problems) = read("flowchart LR\n A e1@ B");
+        let (_, problems) = parsed("flowchart LR\n A e1@ B");
         assert_eq!(problems.len(), 1);
     }
 
@@ -1061,13 +1048,13 @@ mod tests {
 
     #[test]
     fn quoted_words_between_pipes_may_hold_a_pipe() {
-        let (chart, problems) = read("flowchart LR\n A -->|\"a | b\"| B");
+        let (chart, problems) = parsed("flowchart LR\n A -->|\"a | b\"| B");
         assert_eq!((problems, chart.edges[0].text.as_str()), (Vec::new(), "a | b"));
     }
 
     #[test]
     fn the_new_shapes_are_drawn_as_the_nearest_shape_there_is() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "flowchart LR\n a@{ shape: flag, label: \"Tape\" }\n b@{ shape: odd }\n c@{ shape: lin-cyl }\n d@{ shape: f-circ }",
         );
         assert_eq!(problems, []);
@@ -1093,8 +1080,9 @@ mod tests {
     #[test]
     fn words_on_a_line_stand_on_what_is_under_them() {
         // A patch of the canvas's colour inside a group would show as a dark box.
-        let scene =
-            read("flowchart LR\n a -->|outside| b\n subgraph Group\n  b -->|inside| c\n end").0.layout(&Roughly, 800.0);
+        let scene = parsed("flowchart LR\n a -->|outside| b\n subgraph Group\n  b -->|inside| c\n end")
+            .0
+            .layout(&Roughly, 800.0);
         let plates: Vec<Paint> = scene
             .items
             .iter()

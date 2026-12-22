@@ -1009,17 +1009,6 @@ mod tests {
         chart.classes.iter().find(|class| class.id == id).unwrap_or_else(|| panic!("no class {id}"))
     }
 
-    fn texts(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn namespaces_take_a_label_and_nest_by_their_dots() {
         let (chart, problems) = read_text(
@@ -1127,7 +1116,7 @@ mod tests {
         assert_eq!(class(&chart, "Ring").styling.stroke, Some(Paint::Rgb(255, 0, 0)));
         let scene = chart.layout(&Roughly, 800.0);
         for words in ["Shapes", "round", "About it all", "+side int"] {
-            assert!(texts(&scene).contains(&words), "{words}");
+            assert!(scene.texts().contains(&words), "{words}");
         }
     }
 
@@ -1217,7 +1206,7 @@ mod tests {
         };
         assert!(top("Animal") < top("Dog") && top("Animal") < top("Cat"));
         for words in ["«abstract»", "+name String", "+speak(): String", "owns", "1", "*", "barks"] {
-            assert!(texts(&scene).contains(&words), "{words}");
+            assert!(scene.texts().contains(&words), "{words}");
         }
         // A cardinality lies clear of every box.
         for words in ["1", "*"] {

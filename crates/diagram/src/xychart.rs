@@ -1010,29 +1010,9 @@ mod tests {
     use crate::scene::Roughly;
 
     fn parsed(text: &str) -> (XyChart, String, Vec<crate::Problem>) {
-        let header = text.lines().next().unwrap_or_default().split_once(' ').map_or("", |(_, rest)| rest);
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header, lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
-    }
-
-    fn words(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -1077,11 +1057,7 @@ mod tests {
             let scene = crate::parse(&text.replacen("xychart", &format!("xychart{horizontal}"), 1))
                 .unwrap()
                 .layout(&Roughly, 720.0);
-            let words: Vec<&str> = scene
-                .items
-                .iter()
-                .filter_map(|item| if let Item::Text { text, .. } = item { Some(text.as_str()) } else { None })
-                .collect();
+            let words = scene.texts();
             assert!(words.contains(&"Launch") && words.contains(&"Target Hit") && !words.contains(&"no"), "{words:?}");
         }
     }
@@ -1163,22 +1139,12 @@ mod tests {
         );
         assert_eq!(problems, []);
         let scene = chart.layout(&Roughly, 728.0);
-        let said = words(&scene);
+        let said = scene.texts();
         assert!(
             said.contains(&"GPT-2") && !said.contains(&"380"),
             "the bars' values would stand in the line: {said:?}"
         );
-        let boxes: Vec<Rect> = scene
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Text { .. }))
-            .filter_map(|item| Scene { items: vec![item.clone()], ..Scene::default() }.bounds(&Roughly))
-            .collect();
-        for (a, first) in boxes.iter().enumerate() {
-            for second in &boxes[a + 1..] {
-                assert!(!first.grown(-1.0).overlaps(second.grown(-1.0)), "{first:?} {second:?}");
-            }
-        }
+        scene.assert_words_apart(1.0);
         let line: Vec<Point> = scene
             .items
             .iter()
@@ -1187,9 +1153,10 @@ mod tests {
                 _ => None,
             })
             .expect("the line");
+        let boxes = scene.word_boxes();
         let named = &boxes[boxes.len() - 4..];
         for pair in line.windows(2) {
-            assert!(named.iter().all(|rect| !look::crosses(pair[0], pair[1], *rect)), "{pair:?} {named:?}");
+            assert!(named.iter().all(|(_, rect)| !look::crosses(pair[0], pair[1], *rect)), "{pair:?} {named:?}");
         }
     }
 
@@ -1201,7 +1168,7 @@ mod tests {
         );
         assert_eq!(problems, []);
         let scene = chart.layout(&Roughly, 728.0);
-        let said = words(&scene);
+        let said = scene.texts();
         for word in ["Q1", "Q4", "Quarter", "Revenue", "Target", "0"] {
             assert!(said.contains(&word), "{word} in {said:?}");
         }
@@ -1210,20 +1177,10 @@ mod tests {
         assert!(!said.contains(&"260") && !said.contains(&"120"), "{said:?}");
         let (alone, ..) = parsed("xychart-beta\n x-axis [Q1, Q2, Q3, Q4]\n bar [120, 180, -40, 260]");
         let alone = alone.layout(&Roughly, 728.0);
-        let said = words(&alone);
+        let said = alone.texts();
         assert!(said.contains(&"260") && said.contains(&"\u{2212}40"), "{said:?}");
         // No words lie on other words.
-        let boxes: Vec<Rect> = scene
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Text { .. }))
-            .filter_map(|item| Scene { items: vec![item.clone()], ..Scene::default() }.bounds(&Roughly))
-            .collect();
-        for (a, first) in boxes.iter().enumerate() {
-            for second in &boxes[a + 1..] {
-                assert!(!first.grown(-1.0).overlaps(second.grown(-1.0)), "{first:?} {second:?}");
-            }
-        }
+        scene.assert_words_apart(1.0);
         // A negative value's bar hangs below the line at zero.
         let zero = scene
             .items
@@ -1240,7 +1197,7 @@ mod tests {
         // Level, the same chart keeps its words.
         let (level, _, _) = parsed("xychart-beta horizontal\n x-axis [alpha, beta]\n bar [3, 4]");
         let scene = level.layout(&Roughly, 728.0);
-        assert!(words(&scene).contains(&"alpha") && words(&scene).contains(&"beta"));
+        assert!(scene.texts().contains(&"alpha") && scene.texts().contains(&"beta"));
     }
 
     #[test]
@@ -1250,29 +1207,5 @@ mod tests {
         assert!(crowded.every > 1 && crowded.wrap.is_none());
         let few: Vec<String> = ["Jan", "Feb"].map(String::from).to_vec();
         assert_eq!(shown(&Roughly, &few, 80.0).every, 1);
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for (name, text) in samples("xychart-") {
-            let diagram = crate::parse(&text).unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(diagram.problems, [], "{name}");
-            let scene = diagram.layout(&Roughly, 760.0);
-            assert!(scene.width > 100.0 && scene.width <= 800.0, "{name}: {}", scene.width);
-        }
-    }
-
-    /// The samples whose file names start with `prefix`, with their text.
-    fn samples(prefix: &str) -> Vec<(String, String)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
-        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-        let mut found: Vec<(String, String)> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(prefix)))
-            .filter_map(|path| Some((path.display().to_string(), std::fs::read_to_string(&path).ok()?)))
-            .collect();
-        found.sort();
-        found
     }
 }

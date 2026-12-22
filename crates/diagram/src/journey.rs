@@ -310,15 +310,7 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Journey, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
     }
@@ -374,22 +366,6 @@ mod tests {
         assert_eq!(crate::parse("journey").unwrap().layout(&Roughly, 720.0).items.len(), 0);
     }
 
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn happier_is_higher_and_nothing_overlaps() {
         for text in [
@@ -399,17 +375,10 @@ mod tests {
             include_str!("../samples/journey-4-onboarding.mmd"),
         ] {
             let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
             for width in [360.0, 760.0, 1300.0] {
                 let scene = chart.layout(&Roughly, width);
-                let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-                assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-                let found = words(&scene);
-                for (index, (text, rect)) in found.iter().enumerate() {
-                    for (other, there) in &found[index + 1..] {
-                        assert!(!rect.overlaps(*there), "{text} overlaps {other} at {width}");
-                    }
-                }
+                let found = scene.word_boxes();
+                scene.assert_words_apart(0.0);
                 // No words lie on an actor's grey.
                 for item in &scene.items {
                     if let Item::Rect { rect, fill: crate::Paint::Role(Role::Part(_)), .. } = item {

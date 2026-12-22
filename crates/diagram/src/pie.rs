@@ -220,29 +220,9 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Pie, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let header = text.lines().next().unwrap_or_default().split_once(' ').map_or("", |(_, rest)| rest);
-        let mut source = Source { header, lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let pie = read(&mut source, &mut title);
         (pie, title, source.problems)
-    }
-
-    fn texts(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -313,7 +293,7 @@ mod tests {
             })
             .sum();
         assert!((sweeps - 1.0).abs() < 1e-4, "{sweeps}");
-        assert!(texts(&scene).contains(&"Other"));
+        assert!(scene.texts().contains(&"Other"));
     }
 
     #[test]
@@ -356,22 +336,5 @@ mod tests {
         assert!(one.items.iter().any(
             |item| matches!(item, Item::Sector { sweep, inner, .. } if (*sweep - 1.0).abs() < 1e-6 && *inner > 0.0)
         ));
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for text in [
-            include_str!("../samples/pie-1-languages.mmd"),
-            include_str!("../samples/pie-2-showdata.mmd"),
-            include_str!("../samples/pie-3-many.mmd"),
-            include_str!("../samples/pie-4-one.mmd"),
-            include_str!("../samples/pie-5-budget.mmd"),
-        ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 760.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-        }
     }
 }

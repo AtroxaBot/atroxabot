@@ -655,6 +655,36 @@ fn shorten(points: &mut Vec<Point>, mut cut: f32, end: bool) {
 }
 
 #[cfg(test)]
+impl Scene {
+    /// Its words, in the order they are drawn.
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        self.word_boxes().into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// Its words and the box each piece of them takes.
+    pub(crate) fn word_boxes(&self) -> Vec<(&str, Rect)> {
+        let mut found = Vec::new();
+        for item in &self.items {
+            if let Item::Text { text, .. } = item {
+                let one = Self { items: vec![item.clone()], ..Self::default() };
+                found.push((text.as_str(), one.bounds(&Roughly).expect("words take room")));
+            }
+        }
+        found
+    }
+
+    /// Fails when two pieces of its words lie on each other by more than `slack` on every side.
+    pub(crate) fn assert_words_apart(&self, slack: f32) {
+        let found = self.word_boxes();
+        for (index, (text, rect)) in found.iter().enumerate() {
+            for (other, there) in &found[index + 1..] {
+                assert!(!rect.grown(-slack).overlaps(there.grown(-slack)), "{text} overlaps {other}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

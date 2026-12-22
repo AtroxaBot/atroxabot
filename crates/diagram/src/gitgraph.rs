@@ -1019,22 +1019,6 @@ mod tests {
         chart.commits.iter().map(|commit| commit.id.as_str()).collect()
     }
 
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn every_statement_is_read() {
         use Mark::{Highlight, Merge, Normal, Pick, Reverse};
@@ -1136,7 +1120,7 @@ mod tests {
         }
         let long = format!("gitGraph\n commit id: \"{}\" tag: \"{}\"\n commit", "x".repeat(3000), "y".repeat(3000));
         let scene = parsed(&long).0.layout(&Roughly, 800.0);
-        let widest = words(&scene).into_iter().map(|(_, rect)| rect.w).fold(0.0, f32::max);
+        let widest = scene.word_boxes().into_iter().map(|(_, rect)| rect.w).fold(0.0, f32::max);
         assert!(widest <= WIDEST + 1.0, "{widest}");
     }
 
@@ -1157,7 +1141,7 @@ mod tests {
             let all = scene.bounds(&Roughly).unwrap();
             assert!(all.w.is_finite() && all.h.is_finite());
             // No words touch other words.
-            let placed = words(&scene);
+            let placed = scene.word_boxes();
             for (index, (one, a)) in placed.iter().enumerate() {
                 for (other, b) in &placed[index + 1..] {
                     assert!(!a.grown(-0.5).overlaps(b.grown(-0.5)), "{one:?} {a:?} and {other:?} {b:?}");
@@ -1196,7 +1180,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for (text, rect) in words(&scene) {
+        for (text, rect) in scene.word_boxes() {
             for line in &lines {
                 for pair in line.windows(2) {
                     let upright = (pair[0].x - pair[1].x).abs() < 0.01;

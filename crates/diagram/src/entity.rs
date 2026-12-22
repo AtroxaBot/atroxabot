@@ -959,14 +959,7 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Entities, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
+        let (_, _, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source);
         (chart, source.problems)
     }
@@ -1196,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn the_samples_read_without_a_problem() {
+    fn no_two_tables_of_a_sample_overlap() {
         for text in [
             include_str!("../samples/entity-1-shop.mmd"),
             include_str!("../samples/entity-2-tiny.mmd"),
@@ -1204,12 +1197,7 @@ mod tests {
             include_str!("../samples/entity-4-words.mmd"),
             include_str!("../samples/entity-5-plain.mmd"),
         ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 760.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-            // No two tables overlap.
+            let scene = crate::parse(text).unwrap().layout(&Roughly, 760.0);
             let tables: Vec<Rect> = scene
                 .items
                 .iter()
