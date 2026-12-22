@@ -217,17 +217,24 @@ impl Agent {
         self.system_prompt_with(folder, &extra, &self.memory_section(project).unwrap_or_default())
     }
 
+    /// Who the agent is, as its system prompt begins: what the user wrote of it in its editor.
+    #[must_use]
+    pub fn persona(&self) -> String {
+        let mut persona =
+            format!("You are {}.", if self.name.trim().is_empty() { "an assistant" } else { self.name.trim() });
+        if !self.tagline.trim().is_empty() {
+            let _ = write!(persona, " {}", self.tagline.trim());
+        }
+        if !self.instructions.trim().is_empty() {
+            let _ = write!(persona, "\n\n{}", self.instructions.trim());
+        }
+        persona
+    }
+
     /// The system prompt with `extra` after where the agent works and
     /// before `memory` (what it is told of its notes), which comes last.
     fn system_prompt_with(&self, folder: &Path, extra: &str, memory: &str) -> String {
-        let mut prompt =
-            format!("You are {}.", if self.name.trim().is_empty() { "an assistant" } else { self.name.trim() });
-        if !self.tagline.trim().is_empty() {
-            let _ = write!(prompt, " {}", self.tagline.trim());
-        }
-        if !self.instructions.trim().is_empty() {
-            let _ = write!(prompt, "\n\n{}", self.instructions.trim());
-        }
+        let mut prompt = self.persona();
         prompt.push_str(HOW_YOU_WORK);
         if !folder.as_os_str().is_empty() {
             let _ = write!(prompt, "\n\nYou work in the folder `{}`.", folder.display());

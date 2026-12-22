@@ -264,7 +264,7 @@ impl CodexAgent {
         if let Some(memory) = memory {
             emit(AgentEvent::Memory(memory));
         }
-        let moved = options.resume.as_ref().and_then(|thread| moved(agent, session, thread));
+        let changed = options.resume.as_ref().and_then(|thread| changed(agent, session, thread));
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let mut mapper =
             Mapper { asked_resume: options.resume.is_some(), shared: Arc::clone(&shared), ..Mapper::default() };
@@ -292,9 +292,9 @@ impl CodexAgent {
             // An older Codex that does not know the request says so in a warning; the session works without.
             let _ = session.call("skills/extraRoots/set", roots);
         }
-        if let Some(moved) = moved {
+        if let Some(changed) = changed {
             // One that does not know the request goes by what the message says ([`Session::introduce`]).
-            let _ = session.call("thread/inject_items", moved);
+            let _ = session.call("thread/inject_items", changed);
         }
         Ok(Self { session, shared })
     }
@@ -543,15 +543,18 @@ fn options(
     }
 }
 
-/// What the conversation `thread` is told as it is taken up, where `session` was given to `agent` since it
-/// began ([`Session::give_to`]): Codex keeps a thread's first developer instructions, over which no message
-/// of the user's goes, so that they hold no more is said in their own place. `None` where they hold.
-fn moved(agent: &Agent, session: &Session, thread: &str) -> Option<Value> {
-    session.given.as_ref().filter(|given| given.began != agent.id)?;
+/// What the conversation `thread` is told as it is taken up, where it began with another agent than `agent`,
+/// or before the user rewrote it ([`Session::told`]): Codex keeps a thread's first developer instructions,
+/// over which no message of the user's goes, so that they hold no more is said in their own place. `None`
+/// where they hold.
+fn changed(agent: &Agent, session: &Session, thread: &str) -> Option<Value> {
+    let told = session.told.as_ref().filter(|told| told.moved || told.edited)?;
     let text = format!(
-        "The user moved this conversation to another agent: you are {} now. The name, instructions and notes this \
-         conversation began with hold no more. The message that says you were given it has your own: go by those.",
-        if agent.name.trim().is_empty() { "an assistant" } else { agent.name.trim() }
+        "The user changed who answers in this conversation: you are {} now. The name{} instructions{} it began with \
+         hold no more. The message that says so has the ones that do: go by those.",
+        if agent.name.trim().is_empty() { "an assistant" } else { agent.name.trim() },
+        if told.moved { "," } else { " and" },
+        if told.moved { " and notes" } else { "" },
     );
     let item = json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] });
     Some(json!({ "threadId": thread, "items": [item] }))
@@ -2019,19 +2022,24 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_that_was_another_agents_is_told_so_in_its_developers_name() {
+    fn a_thread_that_began_under_other_instructions_is_told_so_in_its_developers_name() {
         let (scout, press) = (Agent::new("Scout"), Agent::new("Press"));
         let mut session = Session::new(&scout.id);
+        let _ = session.introduce(&scout, true);
         session.prompt("Hi", "");
-        assert!(moved(&scout, &session, "t1").is_none());
+        assert!(changed(&scout, &session, "t1").is_none());
+        let said = |told: &Value| told["items"][0]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+
+        let scout = Agent { instructions: "Be brief.".into(), ..scout };
+        let _ = session.introduce(&scout, false);
+        let told = changed(&scout, &session, "t1").expect("it was rewritten");
+        assert!(said(&told).contains("The name and instructions it began with"), "its notes hold: {told}");
+
         session.give_to(&press, &scout.name);
-        let told = moved(&press, &session, "t1").expect("it is another's");
-        assert_eq!((&told["threadId"], &told["items"][0]["role"]), (&json!("t1"), &json!("developer")));
-        assert!(told["items"][0]["content"][0]["text"].as_str().is_some_and(|text| text.contains("you are Press now")));
-        // Back with the one it began with, the thread's own instructions hold again.
         let _ = session.introduce(&press, false);
-        session.give_to(&scout, &press.name);
-        assert!(moved(&scout, &session, "t1").is_none());
+        let told = changed(&press, &session, "t1").expect("it was another's");
+        assert_eq!((&told["threadId"], &told["items"][0]["role"]), (&json!("t1"), &json!("developer")));
+        assert!(said(&told).contains("you are Press now. The name, instructions and notes it began with"), "{told}");
     }
 
     #[test]
@@ -2237,17 +2245,27 @@ mod live {
                 }
             }
             live.close();
-            said.to_lowercase()
+            said
         };
+        let _ = session.introduce(&scout, true);
         let said = turn(&scout, &mut session, "The word is kumquat. What is your name?");
-        assert!(said.contains("scout"), "said {said:?}");
+        assert!(said.to_lowercase().contains("scout"), "said {said:?}");
         own.id.clone_into(&mut session.account);
         let remote = session.remote.clone();
         session.give_to(&press, &scout.name);
         let told = session.introduce(&press, false);
         let said = turn(&press, &mut session, &format!("{told}\n\nWhat is your name, and which word did I tell you?"));
         println!("{said}");
-        assert!(["marigold", "kumquat", "periwinkle"].iter().all(|word| said.contains(word)), "said {said:?}");
+        assert!(
+            ["marigold", "kumquat", "periwinkle"].iter().all(|word| said.to_lowercase().contains(word)),
+            "said {said:?}"
+        );
+        // Rewritten by the user, that agent goes by the new words.
+        let press = Agent { instructions: "Answer in one short sentence of capitals. Use no tools.".into(), ..press };
+        let told = session.introduce(&press, false);
+        let said = turn(&press, &mut session, &format!("{told}\n\nAnd what is your name now?"));
+        println!("{said}");
+        assert!(said.contains("MARIGOLD") && !said.to_lowercase().contains("periwinkle"), "said {said:?}");
         assert_eq!(session.remote, remote, "it is the same conversation");
         let _ = std::fs::remove_dir_all(dir);
     }

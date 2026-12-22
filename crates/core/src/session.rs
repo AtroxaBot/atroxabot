@@ -233,10 +233,9 @@ pub struct Session {
     /// its agent's notes are the repository's all the while ([`Session::project`]). Empty otherwise.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub project: String,
-    /// Set on a session that was given to another agent ([`Session::give_to`]) and goes on in the
-    /// conversation it had.
+    /// Who its engine was last told it is. `None` before its first message, and in a session older than this.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub given: Option<Given>,
+    pub told: Option<Told>,
     /// Set on a session forked from another ([`Session::fork_at`]) whose account's engine has yet to
     /// copy that one's conversation: until it has, [`Session::remote`] is still the other session's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -340,14 +339,42 @@ impl Sender {
     }
 }
 
-/// Whose a conversation was before it was another agent's ([`Session::give_to`]), both by id.
+/// Who a session's engine was last told it is ([`Session::introduce`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Given {
-    /// The agent whose instructions it began with, which its engine keeps.
-    pub began: String,
-    /// The agent the engine was last told it is; empty when it may have lost that.
-    pub told: String,
+pub struct Told {
+    /// The agent, by id; empty when the engine may have lost that it is this one.
+    pub agent: String,
+    /// What stands for the agent's [`Agent::persona`] as it was told; empty when that may be lost.
+    pub persona: String,
+    /// Whether the conversation began with another agent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// Whether it began under other words of the same agent's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+}
+
+impl Told {
+    /// The same where what was told since the conversation began may be lost.
+    fn lost(mut self) -> Self {
+        if self.moved {
+            self.agent.clear();
+        }
+        if self.moved || self.edited {
+            self.persona.clear();
+        }
+        self
+    }
+}
+
+/// What an engine is told of `agent`, which it takes itself for, once the user rewrote it.
+fn rewritten(agent: &Agent) -> String {
+    format!(
+        "(The user rewrote who you are. From here on this holds, in place of the name and instructions you had; your \
+         notes and all else stay as they are:)\n\n{}\n\n(Now the next message:)",
+        agent.persona()
+    )
 }
 
 /// What an account's engine is asked when a session forked from another sends its first message:
@@ -779,8 +806,7 @@ impl Session {
             account: if native { self.account.clone() } else { String::new() },
             // The engine goes on counting where the conversation it copies stood.
             metered: if native { self.metered.clone() } else { Vec::new() },
-            // The fork may be cut before the engine was told who answers now.
-            given: self.given.clone().map(|given| Given { told: String::new(), ..given }),
+            told: self.told.clone().map(Told::lost),
             fork,
             forked: true,
             copied: taken,
@@ -844,33 +870,49 @@ impl Session {
     /// it is changed here either, so that it stays cached: who answers now is said with the next message
     /// ([`Session::introduce`]). The lead that steered it is the other agent's: it lets go.
     pub fn give_to(&mut self, to: &Agent, from: &str) {
-        let was = std::mem::replace(&mut self.agent, to.id.clone());
+        to.id.clone_into(&mut self.agent);
         (self.memory, self.led) = (None, None);
         if self.entries.is_empty() {
             return;
         }
-        let given = self.given.take().unwrap_or_else(|| Given { began: was.clone(), told: was });
-        // Back with the agent it began with before the other said a word, nothing happened to it.
-        self.given = Some(given).filter(|given| given.began != to.id || given.told != to.id);
+        // One older than this never said who its engine takes itself for: not for this one.
+        self.told.get_or_insert_default();
         let named = |name: &str| if name.trim().is_empty() { "another agent" } else { name.trim() }.to_owned();
         self.entries.push(Entry::Note { text: format!("Moved from {} to {}", named(from), named(&to.name)) });
     }
 
-    /// What goes before the next message in a session that was given to `agent` since its engine was last
-    /// told who it is: the instructions and notes it goes by from there. Empty when it knows. `fresh` when
-    /// the engine begins a conversation of its own with that message, under `agent`'s prompt.
+    /// What goes before the next message where the engine was told of another agent than `agent`, or of this
+    /// one before the user rewrote it: who answers from there. It keeps a conversation under the instructions
+    /// that began with, whatever it is started with later. Empty when it knows. `fresh` when it begins a
+    /// conversation of its own with that message, under `agent`'s prompt.
     pub fn introduce(&mut self, agent: &Agent, fresh: bool) -> String {
-        let Some(given) = &mut self.given else { return String::new() };
+        let persona = format!("{:016x}", crate::skills::fnv(agent.persona().as_bytes()));
+        let now = Told { agent: agent.id.clone(), persona, ..Told::default() };
         if fresh {
-            self.given = None;
-            // An API's is made anew too, the next time one answers.
-            self.system.clear();
+            // An API's prompt is of who began the conversation: it is made anew, the next time one answers.
+            if self.told.replace(now.clone()).is_some_and(|told| told != now) {
+                self.system.clear();
+            }
             return String::new();
         }
-        if given.told == agent.id {
+        let Some(told) = &mut self.told else {
+            // Of one older than this only a rewrite since it began can be known.
+            let edited = agent.updated > self.created;
+            self.told = Some(Told { edited, ..now });
+            return if edited { rewritten(agent) } else { String::new() };
+        };
+        if told.agent == now.agent && told.persona == now.persona {
             return String::new();
         }
-        agent.id.clone_into(&mut given.told);
+        if told.agent == now.agent {
+            let again = told.persona.is_empty();
+            *told = Told { edited: true, moved: told.moved, ..now };
+            if !again {
+                self.entries.push(Entry::Note { text: "New instructions from here".to_owned() });
+            }
+            return rewritten(agent);
+        }
+        *told = Told { moved: true, ..now };
         let (prompt, made) = self.account_prompt(agent);
         self.memory = made.or(self.memory.take());
         format!(
@@ -883,9 +925,7 @@ impl Session {
     /// The engine may not have what it was told of who answers ([`Session::introduce`]): it summarised the
     /// conversation, or the turn that said it failed. It is told again.
     pub(crate) fn introduce_again(&mut self) {
-        if let Some(given) = &mut self.given {
-            given.told.clear();
-        }
+        self.told = self.told.take().map(Told::lost);
     }
 
     /// The entries that are the session's own: all of them, or for a fork those after the
@@ -2881,6 +2921,7 @@ mod tests {
         let scout = Agent { instructions: "Be brief.".into(), ..Agent::new("Scout") };
         let press = Agent { instructions: "Be thorough.".into(), ..Agent::new("Press") };
         let mut session = Session { workdir: "/work".into(), remote: "abc".into(), ..Session::new(&scout.id) };
+        assert_eq!(session.introduce(&scout, true), "");
         session.prompt("Find the bug", "");
         session.memory = session.account_prompt(&scout).1;
         (session.system, session.cached_until) = ("You are Scout.".into(), 99);
@@ -2892,8 +2933,7 @@ mod tests {
         // The rest is the session's own, whoever answers in it, and what is cached of it stays as it was.
         let mut rest = session.clone();
         rest.entries.pop();
-        let given = Some(Given { began: scout.id.clone(), told: scout.id.clone() });
-        assert_eq!(rest, Session { agent: press.id.clone(), memory: None, led: None, given, ..before });
+        assert_eq!(rest, Session { agent: press.id.clone(), memory: None, led: None, ..before });
 
         // Its next message says who answers from there, once; again when what said it may be gone.
         let mut fork = session.fork_at(session.entries.len(), true);
@@ -2919,14 +2959,60 @@ mod tests {
         // An engine that begins anew does so under the agent's own prompt: there is nothing to say.
         session.give_to(&press, &scout.name);
         assert_eq!(session.introduce(&press, true), "");
-        assert!(session.given.is_none() && session.system.is_empty());
+        assert!(session.system.is_empty());
+        session.apply(&AgentEvent::Compacted);
+        assert_eq!(session.introduce(&press, false), "", "it is in the prompt, which no summary takes away");
 
-        // Given and given back with nothing said in between, it is as it was; so is one nothing was said in.
-        for entries in [session.entries.clone(), Vec::new()] {
-            let mut session = Session { entries, ..Session::new(&scout.id) };
-            session.give_to(&press, &scout.name);
-            session.give_to(&scout, &press.name);
-            assert!(session.given.is_none() && session.introduce(&scout, false).is_empty());
+        // Given and given back with nothing said in between, it is as it was.
+        session.give_to(&scout, &press.name);
+        session.give_to(&press, &scout.name);
+        assert_eq!(session.introduce(&press, false), "");
+        // One of an older version never said who its engine takes itself for.
+        let mut old = Session { entries: session.entries.clone(), ..Session::new(&scout.id) };
+        old.give_to(&press, &scout.name);
+        assert!(old.introduce(&press, false).contains("You are Press."));
+    }
+
+    #[test]
+    fn a_session_is_told_what_the_user_rewrote_of_its_agent() {
+        let scout = Agent { instructions: "Be brief.".into(), ..Agent::new("Scout") };
+        let begun = || {
+            let mut session = Session::new(&scout.id);
+            assert_eq!(session.introduce(&scout, true), "");
+            session.prompt("Find the bug", "");
+            session.memory = Some("old notes".into());
+            session
+        };
+        let mut session = begun();
+        // Its colour, its voice or how much it may do is nothing an engine is told of in words.
+        let other =
+            Agent { color: "#ff0000".into(), autonomy: crate::Autonomy::Full, updated: u64::MAX, ..scout.clone() };
+        assert_eq!(session.introduce(&other, false), "");
+
+        let edited = Agent { instructions: "Be thorough.".into(), ..scout.clone() };
+        let told = session.introduce(&edited, false);
+        assert!(told.contains("You are Scout.\n\nBe thorough.") && !told.contains("notes across"), "{told}");
+        assert_eq!(session.memory.as_deref(), Some("old notes"), "its notes are as they were, and are not said again");
+        let lines =
+            |session: &Session| session.entries.iter().filter(|entry| matches!(entry, Entry::Note { .. })).count();
+        assert!(session.introduce(&edited, false).is_empty() && lines(&session) == 1, "once, with a line that says so");
+        session.apply(&AgentEvent::Compacted);
+        assert_eq!((session.introduce(&edited, false), lines(&session)), (told, 1), "again, without another line");
+        // Back to the words it began with, that is another change.
+        assert!(session.introduce(&scout, false).contains("Be brief."));
+
+        // Rewritten and moved, the agent it went to says it all.
+        let mut session = begun();
+        let press = Agent::new("Press");
+        session.give_to(&press, &scout.name);
+        assert!(session.introduce(&Agent { instructions: "Rhyme.".into(), ..press }, false).contains("Rhyme."));
+
+        // Of one older than this it is known only whether the agent was saved since it began.
+        for (updated, tells) in [(5, false), (20, true)] {
+            let mut old = Session { told: None, created: 10, ..begun() };
+            let agent = Agent { updated, ..edited.clone() };
+            assert_eq!(!old.introduce(&agent, false).is_empty(), tells);
+            assert!(old.introduce(&agent, false).is_empty());
         }
     }
 

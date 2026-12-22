@@ -9,7 +9,9 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
 - **Agents.** An agent is a name, a face (drawn in its colour, or a picture: click the face in its
   editor), instructions, a provider, how much it may do alone, whether it keeps notes, and a voice. The
   sidebar lists them, one under the other; the one you look at is open, with its sessions under it, and
-  choosing another folds it as the other opens. The pen on an agent's row edits it.
+  choosing another folds it as the other opens. The pen on an agent's row edits it. A new name, tagline or
+  new instructions reach the sessions it already has as well, each with your next message there, and a line
+  in the conversation says so.
 - **Sessions.** Every agent has as many sessions as you like (Ctrl/Cmd+N starts one). Replies show as
   Markdown with highlighted code and a copy button, reasoning folds away, and every tool call is a row
   that opens to its input and output. Text can be selected with the mouse, across messages too.
@@ -585,8 +587,8 @@ DeepSeek `web_search`, which asks DeepSeek's search engine.
 - **A fixed system prompt.** An API agent's system prompt (its instructions, its folder, a worktree, its
   tools, the project's instruction files and its notes) is made at the session's first turn and kept with
   the session, so the cache stays valid, and so does Claude's kept reasoning, which Anthropic refuses
-  under a changed prompt. A change to the agent or its notes reaches a session after `/clear`, and every
-  new one. Should Anthropic refuse a session's kept reasoning all the same (one saved by an older version
+  under a changed prompt. What you change of the agent goes with your next message instead; a change to its
+  notes reaches a session after `/clear`, and every new one. Should Anthropic refuse a session's kept reasoning all the same (one saved by an older version
   of the app), its replies go back as plain text from then on.
 - **Project instructions.** An API agent is given the project's instruction files, which Claude Code and
   Codex read by themselves: `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md` in each folder from the top of

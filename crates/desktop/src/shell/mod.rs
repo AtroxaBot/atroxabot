@@ -1414,13 +1414,13 @@ impl Shell {
         if !going_on && typed {
             self.was_on_call = spoken;
         }
-        // An engine keeps the instructions a conversation began with: one that was another agent's is told here
-        // whose it is now. A command goes as it is, and the message after it says so.
+        // An engine keeps the instructions a conversation began with: one that was another agent's, or whose
+        // agent was rewritten, is told so here. A command goes as it is, and the message after it says it.
         let foreign = thread.session.remote.is_empty() || thread.session.account != connection.id;
-        let introduced = if queue::is_command(text) && connection.kind.is_account() {
+        let fresh = if connection.kind.is_account() { foreign } else { thread.session.system.is_empty() };
+        let introduced = if queue::is_command(text) && connection.kind.is_account() && !fresh {
             String::new()
         } else {
-            let fresh = if connection.kind.is_account() { foreign } else { thread.session.system.is_empty() };
             thread.session.introduce(&agent, fresh)
         };
         let stopped_note = if interrupted && typed { Self::interrupting_note(connection.kind, text) } else { "" };
@@ -3935,6 +3935,11 @@ mod tests {
             _ => None,
         });
         assert_eq!(shown, Some("Go on"), "the conversation shows what the user wrote");
+        assert_eq!(sends(&mut shell, "And now?").0, "And now?");
+        // The user rewrites the agent: the sessions it has are told, each with its next message.
+        shell.save_agent(Agent { instructions: "Be brief.".into(), ..press.clone() }, &mut Vec::new());
+        let (text, remote, _) = sends(&mut shell, "Go on");
+        assert!(text.contains("Be brief.") && text.ends_with("Go on") && remote == "r1", "{text}");
         assert_eq!(sends(&mut shell, "And now?").0, "And now?");
     }
 

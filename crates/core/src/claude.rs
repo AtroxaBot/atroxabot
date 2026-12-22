@@ -2944,17 +2944,27 @@ mod live {
                 }
             }
             live.close();
-            said.to_lowercase()
+            said
         };
+        let _ = session.introduce(&scout, true);
         let said = turn(&scout, &mut session, "The word is kumquat. What is your name?");
-        assert!(said.contains("scout"), "said {said:?}");
+        assert!(said.to_lowercase().contains("scout"), "said {said:?}");
         own.id.clone_into(&mut session.account);
         let remote = session.remote.clone();
         session.give_to(&press, &scout.name);
         let told = session.introduce(&press, false);
         let said = turn(&press, &mut session, &format!("{told}\n\nWhat is your name, and which word did I tell you?"));
         println!("{said}");
-        assert!(["marigold", "kumquat", "periwinkle"].iter().all(|word| said.contains(word)), "said {said:?}");
+        assert!(
+            ["marigold", "kumquat", "periwinkle"].iter().all(|word| said.to_lowercase().contains(word)),
+            "said {said:?}"
+        );
+        // Rewritten by the user, that agent goes by the new words.
+        let press = Agent { instructions: "Answer in one short sentence of capitals. Use no tools.".into(), ..press };
+        let told = session.introduce(&press, false);
+        let said = turn(&press, &mut session, &format!("{told}\n\nAnd what is your name now?"));
+        println!("{said}");
+        assert!(said.contains("MARIGOLD") && !said.to_lowercase().contains("periwinkle"), "said {said:?}");
         assert_eq!(session.remote, remote, "it is the same conversation");
         let _ = std::fs::remove_dir_all(dir);
     }
