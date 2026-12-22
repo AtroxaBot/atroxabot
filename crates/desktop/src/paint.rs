@@ -471,7 +471,7 @@ impl<'a> Painter<'a> {
     /// Lays out text with this frame's scale.
     #[must_use]
     pub fn layout(&self, text: &str, style: Style, max_width: Option<f32>) -> TextLayout {
-        TextLayout::new(self.fonts, text, style, max_width, self.scale)
+        self.atlas.label(self.fonts, text, style, max_width, self.scale)
     }
 
     /// Draws a laid-out block with its top-left at `(x, y)`.

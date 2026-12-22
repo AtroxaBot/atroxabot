@@ -86,6 +86,10 @@ impl Hasher for Numbers {
     fn write_u32(&mut self, number: u32) {
         self.fold(u64::from(number));
     }
+
+    fn write_u64(&mut self, number: u64) {
+        self.fold(number);
+    }
 }
 
 /// One parsed face with the lookups the layout needs.
@@ -433,6 +437,11 @@ impl Fonts {
     /// that changed: what was laid out before is then to be laid out again.
     pub fn veil(&self, on: bool) -> bool {
         self.veiled.replace(on) != on
+    }
+
+    /// Whether what is private is laid out as dots.
+    pub fn is_veiled(&self) -> bool {
+        self.veiled.get()
     }
 
     /// The stretches of `text` to show as dots (see [`crate::veil`]): none unless they are asked for.
