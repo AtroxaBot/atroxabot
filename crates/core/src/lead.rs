@@ -904,6 +904,8 @@ pub enum What {
     Refused(String),
     /// It was deleted.
     Deleted,
+    /// The user gave it to another agent, so it is out of this lead's sight.
+    Moved,
 }
 
 /// A piece of news of the session `id`.
@@ -941,6 +943,7 @@ impl News {
             What::Given => "handed to the lead".to_owned(),
             What::Refused(_) => "turned down".to_owned(),
             What::Deleted => "was deleted".to_owned(),
+            What::Moved => "went to another agent".to_owned(),
         }
     }
 
@@ -970,6 +973,7 @@ impl News {
             What::Refused(why) if why.trim().is_empty() => write!(out, "The user said no to this."),
             What::Refused(why) => write!(out, "The user said no to this: {}", said(why)),
             What::Deleted => write!(out, "The user deleted it."),
+            What::Moved => write!(out, "The user gave it to another agent: you no longer reach it."),
         };
         out
     }

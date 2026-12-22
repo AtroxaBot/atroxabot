@@ -181,9 +181,10 @@ A Codex account is the Codex CLI you installed, used the way OpenAI documents fo
   `~/.atroxabot/codex/<id>/`), with its own sign-in, settings and conversations. AtroxaBot only tells
   Codex which folder to use.
 - A session is a Codex thread, resumed by its id; the agent's instructions go in as the thread's developer
-  instructions, on top of Codex's own; your `AGENTS.md` files are Codex's to read. The app's MCP servers
-  and the skill library are given to Codex for the run (`-c mcp_servers.…`, `skills/extraRoots/set`):
-  nothing is written to an account's own configuration.
+  instructions, on top of Codex's own; your `AGENTS.md` files are Codex's to read. Codex keeps the ones a
+  thread began with: one you gave to another agent, or whose agent you rewrote, is told so with
+  `thread/inject_items` as it is resumed. The app's MCP servers and the skill library are given to Codex for the run
+  (`-c mcp_servers.…`, `skills/extraRoots/set`): nothing is written to an account's own configuration.
 - **Approvals.** Who answers what Codex asks is said when the conversation opens (`approvalsReviewer`):
   you, or at *Auto* Codex's own review (`auto_review`), in which another model weighs what the agent wants
   against what you asked for. That takes a few seconds each time and uses the account a little more. *Auto*

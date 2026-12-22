@@ -7,6 +7,10 @@
 //! row is taken hold of anywhere, follows the mouse while the others make room, and slides into its place
 //! when it is let go. Esc puts it back where it was. While an agent is carried the open one is folded, so
 //! that what it goes past is agents.
+//!
+//! A session is carried past its own agent too: another one it is over takes on a breath of its colour, opens
+//! when the session is held there for a moment, and has it where it is let go ([`Shell::give_session`]). While
+//! it is carried nothing folds, so that no agent moves away under the mouse.
 
 use atroxabot_core::{Agent, SessionSummary, unix_now};
 use winit::window::CursorIcon;
@@ -44,6 +48,8 @@ const DRAG_SLACK: f32 = 4.0;
 const OVERPULL: f32 = 7.0;
 /// How near the list's end the mouse carries a row for the list to scroll on under it.
 const SCROLL_EDGE: f32 = 26.0;
+/// How long a session is held over an agent before that one opens for it, in seconds.
+const PEEK: f32 = 0.45;
 /// The keys that turn streamer mode on and off ([`Shell::key`]).
 const STREAMER_KEYS: &str = if cfg!(target_os = "macos") { "Cmd+Shift+H" } else { "Ctrl+Shift+H" };
 
@@ -64,6 +70,20 @@ pub(super) struct Drag {
     from: usize,
     /// Whether it moved far enough to be a drag and not a click.
     pub moved: bool,
+}
+
+/// An agent another one's session is carried over.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Over {
+    pub agent: String,
+    /// The place among its sessions it is let go in.
+    pub place: usize,
+    /// How far the carried row's top is under that of the agent's first session.
+    at: f32,
+    /// How long it has been there, in seconds.
+    held: f32,
+    /// Whether it is taken there: one that is not finished is not.
+    pub takes: bool,
 }
 
 /// What was clicked in the list this frame, and where the row that is carried is.
@@ -102,6 +122,11 @@ fn lifted(p: &mut Painter, row: Rect, radius: f32, lift: f32) {
     p.shadow(under, fade(t.shadow, (if t.is_light() { 1.8 } else { 1.1 }) * lift), radius, 20.0);
     let ground = if t.is_light() { t.surface } else { t.active };
     p.rect(grown, fade(ground, lift.min(1.0)), radius);
+}
+
+/// Where a session's row is in `list` with its top at `y`.
+fn session_row(list: Rect, y: f32) -> Rect {
+    Rect::new(list.x + INSET + INNER, y, list.w - 2.0 * (INSET + INNER), SESSION_H - 2.0)
 }
 
 impl Shell {
@@ -158,6 +183,7 @@ impl Shell {
     /// Esc while a row is carried: it goes back to where it was. Returns whether one was.
     pub(super) fn drop_drag(&mut self) -> bool {
         let Some(drag) = self.drag.take_if(|drag| drag.moved) else { return false };
+        self.over = None;
         match &drag.held {
             Held::Agent(agent) => self.move_agent(agent, drag.from),
             Held::Session(session) => self.move_session(session, drag.from),
@@ -184,14 +210,29 @@ impl Shell {
         let top = list.y - offset;
         let mut clicked = Clicked::default();
         let agent_carried = carried.as_ref().is_some_and(|drag| matches!(drag.held, Held::Agent(_)));
+        if self.drag.is_none() && self.landing.is_none() {
+            self.peeked.clear();
+        }
+        // The session that is carried, or let go and on its way, with the agent it is of.
+        let (carried_session, landing) = match (&carried, &self.landing) {
+            (Some(Drag { held: Held::Session(session), grab, .. }), _) => (Some((session.clone(), *grab)), None),
+            (_, Some(Held::Session(session))) => (None, Some(session.clone())),
+            _ => (None, None),
+        };
+        let moving = carried_session.as_ref().map(|(session, _)| session).or(landing.as_ref());
+        let of = moving.and_then(|moving| self.sessions.iter().find(|session| session.id == *moving));
+        let of = of.and_then(|session| self.agents.iter().position(|agent| agent.id == session.agent));
 
         // How far every agent is open, and how much room its sessions take: one folds as another opens.
         let mut open = Vec::with_capacity(self.agents.len());
-        for agent in &self.agents {
-            let selected = self.agent.as_deref() == Some(agent.id.as_str());
-            let share = ui.spring(id(("agent-open", &agent.id)), f32::from(u8::from(selected && !agent_carried)));
+        for (index, agent) in self.agents.iter().enumerate() {
+            let opens = self.is_shown_open(&agent.id) && !agent_carried;
+            let share = ui.spring(id(("agent-open", &agent.id)), f32::from(u8::from(opens)));
             let tall = if share > 0.0 {
+                // One that opened for a session that is carried has room for it.
+                let guest = carried_session.is_some() && of != Some(index) && self.peeked.contains(&agent.id);
                 let rows = self.sessions.iter().filter(|s| s.agent == agent.id && !s.lead).count() + 2;
+                let rows = rows + usize::from(guest);
                 ui.glide(id(("agent-tall", &agent.id)), rows as f32 * SESSION_H + FOOT)
             } else {
                 0.0
@@ -223,9 +264,61 @@ impl Shell {
             }
             pushed
         };
+        let tops: Vec<f32> = (0..slots.len()).map(|index| top + slots[index] + above(index)).collect();
+        // The row of the session that is carried, or on its way: its top.
+        let first = |index: usize| tops[index] + AGENT_H + 2.0 * SESSION_H;
+        let mut row: Option<(String, usize, f32, f32)> = None;
+        if let (Some((session, grab)), Some(own)) = (&carried_session, of) {
+            let end = |index: usize| tops[index] + AGENT_H + room(open[index]);
+            let under = (0..tops.len()).find(|index| (tops[*index]..end(*index)).contains(&ui.mouse.1));
+            let y = ui.mouse.1 - grab;
+            let y = if self.agents.len() > 1 {
+                y.clamp(list.y - OVERPULL, (list.bottom() - SESSION_H).max(list.y) + OVERPULL)
+            } else {
+                // Nowhere to go but its own list.
+                let count = self.sessions.iter().filter(|s| s.agent == self.agents[own].id && !s.lead).count();
+                let lowest = SESSION_H * count.saturating_sub(1) as f32;
+                y.clamp(first(own) - OVERPULL, first(own) + lowest + OVERPULL)
+            };
+            // Let go of by Esc, it goes home from here.
+            ui.hold(id(("session-slot", session)), y - first(own));
+            let nth = |index: usize| ((y - first(index)) / SESSION_H).round().max(0.0) as usize;
+            if let Some(other) = under.filter(|index| *index != own) {
+                let agent = &self.agents[other].id;
+                let takes = self.stays(session).is_none();
+                let before = self.over.take().filter(|over| over.agent == *agent);
+                let held = before.map_or(0.0, |over| over.held + ui.dt);
+                let is_open = self.is_shown_open(agent);
+                if takes && !is_open {
+                    if held >= PEEK {
+                        self.peeked.push(agent.clone());
+                    }
+                    ui.animating = true;
+                }
+                let count = self.sessions.iter().filter(|s| s.agent == *agent && !s.lead).count();
+                let place = if is_open { nth(other).min(count) } else { 0 };
+                self.over = Some(Over { agent: agent.clone(), place, at: y - first(other), held, takes });
+                if !takes {
+                    ui.cursor = CursorIcon::NotAllowed;
+                }
+            } else {
+                self.over = None;
+                clicked.place = (under == Some(own)).then(|| nth(own));
+            }
+            row = Some((session.clone(), own, y, 1.0));
+        } else if let (Some(session), Some(own)) = (&landing, of) {
+            // In its place among the others; or into the row of an agent that is closed, where it goes.
+            let agent = &self.agents[own].id;
+            let among = |s: &&SessionSummary| s.agent == *agent && !s.lead;
+            let place = self.sessions.iter().filter(among).position(|s| s.id == *session).unwrap_or_default();
+            let is_open = self.is_shown_open(agent);
+            let into = 0.5 * (AGENT_H - SESSION_H) - AGENT_H - 2.0 * SESSION_H;
+            let slot = ui.glide(id(("session-slot", session)), if is_open { place as f32 * SESSION_H } else { into });
+            row = Some((session.clone(), own, first(own) + slot, if is_open { 1.0 } else { 0.0 }));
+        }
         let mut upper = None;
         for (index, agent) in self.agents.iter().enumerate() {
-            let y = top + slots[index] + above(index);
+            let y = tops[index];
             let is = |held: &Held| matches!(held, Held::Agent(of) if *of == agent.id);
             if carried.as_ref().is_some_and(|drag| is(&drag.held)) || self.landing.as_ref().is_some_and(is) {
                 upper = Some((index, y));
@@ -241,6 +334,25 @@ impl Shell {
         } else {
             // Whatever was let go is not there any more.
             clicked.landed |= matches!(self.landing, Some(Held::Agent(_)));
+        }
+        // A session that is carried lies over everything, whichever agent it is over.
+        if let Some((moving, own, y, shown)) = row {
+            let raised = ui.spring(id("lifted-session"), f32::from(u8::from(landing.is_none())));
+            let look = Some(Lift { carried: landing.is_none(), lift: raised });
+            let agent = &self.agents[own];
+            let lead = self.lead_of(&agent.id).map(|lead| lead.id.as_str());
+            let live = landing.is_some() && self.agent.as_deref() == Some(agent.id.as_str());
+            if let Some(at) = self.sessions.iter().position(|session| session.id == moving) {
+                let among = |s: &&SessionSummary| s.agent == agent.id && !s.lead;
+                let index = self.sessions[..at].iter().filter(among).count();
+                let from = p.here();
+                let place = (session_row(list, y), list);
+                self.draw_session(p, ui, place, (index, &self.sessions[at]), (lead, live, look), &mut clicked);
+                p.fade_since(from, shown.max(raised));
+            }
+            clicked.landed |= landing.is_some() && raised <= 0.0;
+        } else {
+            clicked.landed |= matches!(self.landing, Some(Held::Session(_)));
         }
         // An agent that opens is brought into view with its sessions, as far as they fit.
         let chosen = self.agents.iter().position(|agent| self.agent.as_deref() == Some(agent.id.as_str()));
@@ -261,14 +373,23 @@ impl Shell {
         p.set_clip(clip);
         if clicked.landed {
             self.landing = None;
+            // What opened for it folds from the next frame on.
+            ui.animating |= !self.peeked.is_empty();
         }
         self.carry(ui, clicked.held.take(), clicked.place, actions);
         self.follow_click(ui, clicked, actions);
     }
 
+    /// Whether the agent `agent` shows its sessions: the one looked at does, and one that opened for a session
+    /// held over it.
+    fn is_shown_open(&self, agent: &str) -> bool {
+        self.agent.as_deref() == Some(agent) || self.peeked.iter().any(|peeked| peeked == agent)
+    }
+
     /// Goes on with the row that is held: a press takes hold of one (`held`), moved far enough it is carried
     /// and the others make room at the `place` it is over, and where it is let go is its place from then on.
-    fn carry(&mut self, ui: &Ui, held: Option<Drag>, place: Option<usize>, actions: &mut Vec<Action>) {
+    /// Over another agent a session's own place is the one it had, and let go there it is that agent's.
+    fn carry(&mut self, ui: &mut Ui, held: Option<Drag>, place: Option<usize>, actions: &mut Vec<Action>) {
         if held.is_some() {
             self.drag = held;
         }
@@ -278,14 +399,22 @@ impl Shell {
                 Held::Agent(agent) => self.move_agent(agent, place),
                 Held::Session(session) => self.move_session(session, place),
             }
+        } else if let (Held::Session(session), Some(_)) = (&drag.held, &self.over) {
+            self.move_session(session, drag.from);
         }
         if ui.down {
             drag.moved |= (ui.mouse.1 - ui.press_pos.1).abs() > DRAG_SLACK;
             self.drag = Some(drag);
         } else if drag.moved {
-            match drag.held {
-                Held::Agent(_) => self.keep_agent_order(actions),
-                Held::Session(_) => self.keep_order(actions),
+            match (&drag.held, self.over.take()) {
+                (Held::Agent(_), _) => self.keep_agent_order(actions),
+                (Held::Session(session), Some(over)) => {
+                    if over.takes {
+                        ui.hold(id(("session-slot", session)), over.at);
+                    }
+                    self.give_session(session, &over.agent, over.place, actions);
+                }
+                (Held::Session(_), None) => self.keep_order(actions),
             }
             self.landing = Some(drag.held);
         }
@@ -352,6 +481,12 @@ impl Shell {
             let hovered = ui.hovered(row) && list.contains(ui.mouse) && !self.dragging();
             let hover = ui.anim(id(("agent", &agent.id)), f32::from(u8::from(hovered)));
             p.rect(row, fade(t.hover, hover * (1.0 - 0.45 * share)), theme::CANVAS_RADIUS);
+            // Under a session it would take: a breath of the colour that session goes on in.
+            let takes = self.over.as_ref().is_some_and(|over| over.takes && over.agent == agent.id);
+            let takes = ui.spring(id(("agent-takes", &agent.id)), f32::from(u8::from(takes)));
+            if takes > 0.0 {
+                p.rect(row, fade(t.in_color(Self::color_of(agent)).current(), takes), theme::CANVAS_RADIUS);
+            }
             let busy = self.threads.values().any(|thread| thread.works() && thread.session.agent == agent.id);
             let mood = if busy { Mood::Thinking } else { Mood::Idle };
             let face = (row.x + MARKS, row.y + row.h * 0.5);
@@ -375,7 +510,7 @@ impl Shell {
             };
             let mut name = p.layout(&agent.name, theme::LABEL, None);
             name.truncate(p.fonts, row.w - WORDS - 10.0 - right);
-            let bright = share.max(0.4 + 0.6 * hover).max(look.map_or(0.0, |look| look.lift));
+            let bright = share.max(takes).max(0.4 + 0.6 * hover).max(look.map_or(0.0, |look| look.lift));
             p.text(&name, row.x + WORDS, row.y + 8.0, mix(t.text_muted, t.text, bright));
             // Under the name: what was said last. Open, its sessions stand under it, so it says what the
             // agent is for; as it does in streamer mode, where what was said is another session's.
@@ -429,31 +564,27 @@ impl Shell {
         clicked: &mut Clicked,
     ) {
         let t = p.theme;
-        let row = |y: f32| Rect::new(list.x + INSET + INNER, y, list.w - 2.0 * (INSET + INNER), SESSION_H - 2.0);
+        let row = |y: f32| session_row(list, y);
         let shows = |row: Rect| row.bottom() >= list.y && row.y <= list.bottom();
         let lead = self.lead_of(&agent.id).map(|lead| lead.id.as_str());
         let sessions: Vec<&SessionSummary> =
             self.sessions.iter().filter(|session| session.agent == agent.id && !session.lead).collect();
         let first = top + 2.0 * SESSION_H;
-        let carried = self.drag.as_ref().filter(|drag| drag.moved).and_then(|drag| match &drag.held {
-            Held::Session(session) => Some((session.as_str(), drag.grab)),
-            Held::Agent(_) => None,
-        });
-        let landing = match &self.landing {
-            Some(Held::Session(session)) => Some(session.as_str()),
-            _ => None,
+        // The one that is carried, or on its way, is drawn over the whole list (`Shell::draw_agents`): here is
+        // the room it has.
+        let carried = self.drag.as_ref().filter(|drag| drag.moved).map(|drag| &drag.held);
+        let away = |of: &str| {
+            [carried, self.landing.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|held| matches!(held, Held::Session(id) if id == of))
         };
-        // Where the ones in view are; the carried one is under the mouse.
-        let lowest = SESSION_H * sessions.len().saturating_sub(1) as f32;
+        let guest = self.over.as_ref().filter(|over| over.takes && over.agent == agent.id).map(|over| over.place);
+        // Where the ones in view are.
         let mut slots: Vec<(usize, f32)> = Vec::new();
         for (index, session) in sessions.iter().enumerate() {
-            let place = index as f32 * SESSION_H;
-            if let Some((_, grab)) = carried.filter(|(of, _)| *of == session.id) {
-                let at = (ui.mouse.1 - grab - first).clamp(-OVERPULL, lowest + OVERPULL);
-                ui.hold(id(("session-slot", &session.id)), at);
-                clicked.place = Some((at / SESSION_H).round().max(0.0) as usize);
-                slots.push((index, at));
-            } else if landing == Some(session.id.as_str()) || shows(row(first + place).inset(-AGENT_H)) {
+            let place = (index + usize::from(guest.is_some_and(|guest| guest <= index))) as f32 * SESSION_H;
+            if !away(&session.id) && shows(row(first + place).inset(-AGENT_H)) {
                 slots.push((index, ui.glide(id(("session-slot", &session.id)), place)));
             }
         }
@@ -471,7 +602,6 @@ impl Shell {
             place.map(|index| (index + 2) as f32 * SESSION_H)
         };
         // One that is carried, or on its way, has it with it.
-        let away = |of: &str| landing == Some(of) || carried.is_some_and(|(carried, _)| carried == of);
         if let Some(chosen) = chosen.filter(|_| selected && !current.is_some_and(away)) {
             let at = ui.glide(id(("current-row", &agent.id)), chosen);
             p.rect(row(top + at), t.current(), theme::RADIUS_SM);
@@ -504,30 +634,12 @@ impl Shell {
 
         for (nth, (index, slot)) in slots.iter().enumerate() {
             let session = sessions[*index];
-            if away(&session.id) {
-                continue;
-            }
             // One just started comes up as the others make room for it.
-            let next = slots.get(nth + 1).filter(|(index, _)| !away(&sessions[*index].id));
+            let next = slots.get(nth + 1);
             let alpha = next.map_or(1.0, |(_, next)| ((next - slot) / SESSION_H).clamp(0.0, 1.0));
             let from = p.here();
             self.draw_session(p, ui, (row(first + slot), list), (*index, session), (lead, live, None), clicked);
             p.fade_since(from, alpha);
-        }
-        // The carried one over the others.
-        if let Some((index, slot)) = slots.iter().find(|(index, _)| away(&sessions[*index].id)) {
-            let raised = ui.spring(id("lifted-session"), f32::from(u8::from(carried.is_some())));
-            let look = Some(Lift { carried: carried.is_some(), lift: raised });
-            let session = (*index, sessions[*index]);
-            // It lies over the sheet, not in it: its shadow falls past the sheet's foot.
-            let sheet = p.clip();
-            p.set_clip(list);
-            self.draw_session(p, ui, (row(first + slot), list), session, (lead, live, look), clicked);
-            p.set_clip(sheet);
-            clicked.landed |= carried.is_none() && raised <= 0.0;
-        } else if selected {
-            // Whatever was let go is not there any more.
-            clicked.landed |= landing.is_some();
         }
     }
 
@@ -566,6 +678,17 @@ impl Shell {
         // there, which pulses as the dot does.
         let steered = session.led.as_ref().is_some_and(|by| !by.held && lead == Some(by.by.as_str()));
         let middle = (row.x + MARKS - INNER, row.y + 14.0);
+        // Over another agent it covers that one's name: it wears its face and colour, to say who takes it.
+        let to = self.over.as_ref().filter(|over| carried && over.takes);
+        if let Some(to) = to.and_then(|over| self.agents.iter().find(|agent| agent.id == over.agent)) {
+            let color = Self::color_of(to);
+            let worn = ui.arrive(id(("session-goes-to", &to.id)));
+            let ground = row.inset(-look.map_or(0.0, |look| look.lift));
+            p.rect(ground, fade(mix(t.surface, t.in_color(color).accent, 0.22), worn), theme::RADIUS_SM);
+            let from = p.here();
+            orb::agent(p, &to.portrait, middle, 12.0 + 8.0 * worn, color, Mood::Idle, None);
+            p.fade_since(from, worn);
+        }
         let pulse = ui.motion().map_or(1.0, |time| 0.5 + 0.5 * (time * 4.0).sin());
         let dot = Rect::new(middle.0 - 3.5, middle.1 - 3.5, 7.0, 7.0);
         if steered {

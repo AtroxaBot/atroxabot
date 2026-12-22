@@ -227,6 +227,8 @@ pub enum AgentEvent {
     /// What came before was summarised to this: up to the latest prompt, or with the turn's own work once
     /// that is under way.
     Summarized(String),
+    /// An account's engine summarised its own conversation to make room.
+    Compacted,
     /// The agent's lead calls one of the app's own tools ([`crate::lead`]): the app does it, and
     /// answers under the call's `id` with [`Verdict::Answer`], or [`Verdict::Refuse`] for a call that failed.
     Host {
@@ -519,6 +521,11 @@ impl Session {
             }
             AgentEvent::Note(text) => self.entries.push(Entry::Note { text: text.clone() }),
             AgentEvent::Window(window) => self.window = *window,
+            // Not a change to the conversation: a note says it.
+            AgentEvent::Compacted => {
+                self.introduce_again();
+                return;
+            }
             // Not a change to the conversation: what it fills is only noted.
             AgentEvent::Context(parts) => {
                 self.context.clone_from(parts);
@@ -557,6 +564,7 @@ impl Session {
                 self.entries.insert(self.summary_end(), Entry::Summary { text: text.clone() });
                 // What was refused of the conversation goes back no more: it may think again.
                 self.unthinking = false;
+                self.introduce_again();
             }
             AgentEvent::Unthinking => self.unthinking = true,
             AgentEvent::System(text) => self.system.clone_from(text),
@@ -640,8 +648,11 @@ impl Session {
             | AgentEvent::LimitReached
             | AgentEvent::Disconnected(_) => return,
             // A turn that ended without its reply's end leaves no count behind.
-            AgentEvent::TurnEnded { .. } => {
+            AgentEvent::TurnEnded { problem } => {
                 self.spending = Spending::default();
+                if problem.is_some() {
+                    self.introduce_again();
+                }
                 return;
             }
         }

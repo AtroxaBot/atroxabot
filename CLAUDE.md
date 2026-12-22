@@ -315,7 +315,12 @@ which platform a provider is. Never use one as the app's own branding.
   over each other; what the user holds is under the mouse in that very frame (`Ui::hold`) and glides on from there. A
   thing that comes to rest asks for no more frames. Look at it on its way (`shell/motion_scenes.rs`).
 - A row of the sidebar is dragged from anywhere on it (`sidebar::Drag`): it is lifted over the others, which make
-  room, Esc puts it back (`Shell::drop_drag`), and the order goes to the settings when it is let go.
+  room, Esc puts it back (`Shell::drop_drag`), and the order goes to the settings when it is let go. A session let go
+  over another agent is that one's (`Shell::give_session`, `Session::give_to`): only when it is finished
+  (`Shell::stays`), with nothing left of the first (its process, what the user allowed it), and the conversation,
+  folder and provider as they were. No engine takes other instructions for a conversation it has: whose it is now, or
+  what the user rewrote of its agent, goes with the next message (`Session::introduce`), never by changing what stands
+  before it. Nothing folds while it is carried: no agent moves away under the mouse.
 - Three tool calls or more with no words between them are a line (`shell/steps.rs`), over as many replies as they
   took; the step the agent is on stands under it, in one place. An entry that is folded away has no height and is
   passed over; `Steps::stance` is what an entry's height hangs on. Never fold what the user must see: a subagent, a

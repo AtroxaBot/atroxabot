@@ -95,6 +95,22 @@ fn films() -> Vec<(&'static str, Shell, Script, &'static [usize])> {
             }
         })
     };
+    // One that is not open, held over the agent under it until that opens, and let go between its sessions.
+    let gives_held: Script = Box::new(|frame, _, ui| {
+        if frame == START {
+            ui.mouse = (120.0, 228.0);
+            ui.press(1.0);
+        }
+        if (START..START + 12).contains(&frame) {
+            ui.mouse.1 = 228.0 + 54.0 * (frame - START) as f32 / 11.0;
+        }
+        if (START + 50..START + 62).contains(&frame) {
+            ui.mouse.1 = 282.0 + 112.0 * (frame - START - 50) as f32 / 11.0;
+        }
+        if frame == START + 70 {
+            (ui.down, ui.released) = (false, true);
+        }
+    });
     let next: Script = Box::new(|frame, shell, _| {
         if frame == START {
             heard(
@@ -130,6 +146,9 @@ fn films() -> Vec<(&'static str, Shell, Script, &'static [usize])> {
         ("motion-agents", shell(), chooses, &[41, 45, 50, 70]),
         ("motion-agent-carried", shell(), carries((120.0, 100.0), 90.0), &[44, 70, 84, 110]),
         ("motion-session-carried", shell(), carries((120.0, 198.0), 34.0), &[45, 70, 84]),
+        ("motion-session-given", shell(), carries((120.0, 198.0), 90.0), &[50, 60, 78, 82, 86, 100]),
+        ("motion-session-given-held", shell(), gives_held, &[62, 72, 100, 112, 116, 122, 150]),
+        ("motion-session-kept", at_work(2), carries((120.0, 198.0), 90.0), &[60, 82, 110]),
         ("motion-steps-begin", at_work(2), next, &[39, 41, 45, 70]),
         ("motion-steps-live", at_work(9), Box::new(|_, _, _| {}), &[39]),
         ("motion-steps-open", at_work(9), opens, &[43, 47, 80]),

@@ -9,7 +9,9 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
 - **Agents.** An agent is a name, a face (drawn in its colour, or a picture: click the face in its
   editor), instructions, a provider, how much it may do alone, whether it keeps notes, and a voice. The
   sidebar lists them, one under the other; the one you look at is open, with its sessions under it, and
-  choosing another folds it as the other opens. The pen on an agent's row edits it.
+  choosing another folds it as the other opens. The pen on an agent's row edits it. A new name, tagline or
+  new instructions reach the sessions it already has as well, each with your next message there, and a line
+  in the conversation says so.
 - **Sessions.** Every agent has as many sessions as you like (Ctrl/Cmd+N starts one). Replies show as
   Markdown with highlighted code and a copy button, reasoning folds away, and every tool call is a row
   that opens to its input and output. Text can be selected with the mouse, across messages too.
@@ -113,6 +115,20 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
   drag one up or down to put it where you want it. Agents are dragged the same way. Take hold of a row
   anywhere: it follows the mouse, the others make room, near an end of the list it scrolls on, and let go
   the row slides into its place (Esc puts it back where it was). The order is remembered.
+- **Give a session to another agent.** Drag it onto that agent: the agent's row and the one you hold take its
+  colour, and where you let go the session is that agent's. Hold it there for a moment and the agent opens,
+  so that you choose the place among its sessions.
+  - From your next message on the new agent answers: with its instructions, its notes, and what it may do
+    without asking. What you allowed the first agent for the rest of the session is asked about again. A
+    line in the conversation says where it changed hands.
+  - The conversation, its folder and worktree, and its provider, model and effort stay as they are. Every
+    provider keeps a conversation under the instructions it began with, so the new agent's go along with
+    your next message, and again once the conversation was summarised. Nothing before them changes: what is
+    cached of the conversation stays cached.
+  - What the first agent noted of the project stays with that agent, and what was used so far stays
+    counted as its use. A session a lead steers is yours again, and the lead is told.
+  - Only a finished session moves: not one at work, with something running in the background, or with a
+    message waiting. A lead stays with its agent.
 - **Fork a session.** Under a reply, beside its copy button, the fork icon opens a session of its own that
   holds the conversation up to that reply; beside a message of yours it opens one that ends just before
   it, with the message back in the message box to be written again. The fork is a session of the same
@@ -332,7 +348,11 @@ page lists every worktree on disk, with what it holds and how much room it takes
   or press an option's number to pick it, or type an answer of your own. The line for your own answer has
   the number after the last option: press it, or click the line, and the caret is there, where a digit is
   written like any letter (an answer can start with one) and the options' numbers fade, since they are no
-  keys there; Backspace in the empty line goes back to picking. It wraps and grows with a longer answer, six
+  keys there. The line is an option like the others: it is your answer from the moment you go there or speak
+  to it. ↑ and ↓ go through the options and the line (where several may be picked, Space picks), and ↑ on its
+  first line, a click on an option or Backspace in the empty line goes back to picking. Nothing is lost on
+  the way: your words stay in the line, faint, until you come back to them, and a line left empty gives the
+  answer back to what you had picked. It wraps and grows with a longer answer, six
   lines and then it scrolls; Shift+Enter starts a new one. Your dictation keys speak to it. Enter goes on,
   and sends once every question is answered; Tab moves between questions; Esc dismisses. A question's words show as a
   reply's do: what they emphasise, their code, and as links the pages and the files they name (see *Files
@@ -571,8 +591,8 @@ DeepSeek `web_search`, which asks DeepSeek's search engine.
 - **A fixed system prompt.** An API agent's system prompt (its instructions, its folder, a worktree, its
   tools, the project's instruction files and its notes) is made at the session's first turn and kept with
   the session, so the cache stays valid, and so does Claude's kept reasoning, which Anthropic refuses
-  under a changed prompt. A change to the agent or its notes reaches a session after `/clear`, and every
-  new one. Should Anthropic refuse a session's kept reasoning all the same (one saved by an older version
+  under a changed prompt. What you change of the agent goes with your next message instead; a change to its
+  notes reaches a session after `/clear`, and every new one. Should Anthropic refuse a session's kept reasoning all the same (one saved by an older version
   of the app), its replies go back as plain text from then on.
 - **Project instructions.** An API agent is given the project's instruction files, which Claude Code and
   Codex read by themselves: `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md` in each folder from the top of
@@ -895,6 +915,7 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | 1, 2, 3 … on a question | Pick that option; the number after the last one writes an answer of your own |
 | Ctrl + / Ctrl - | Zoom |
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
+| ↑ / ↓ on a question | Through its options and the line for your own answer; where several may be picked, Space picks |
 | Shift+Enter in your own answer to a question | A new line |
 | Enter / Esc while you speak to a text box of the app | Finish and send (or go on) / forget what was said |
 | The keys you chose in Settings, Dictation | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |

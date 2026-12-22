@@ -172,7 +172,7 @@ fn heard(session: &Session) -> usize {
 
 /// Whether `what` is something the lead has to see to now. The rest waits for the next thing it is told.
 fn wakes(what: &What) -> bool {
-    !matches!(what, What::Stopped | What::TakenOver | What::Deleted)
+    !matches!(what, What::Stopped | What::TakenOver | What::Deleted | What::Moved)
 }
 
 /// Whether `card` is the request `ask` of `session`, left to the user.
@@ -1044,9 +1044,9 @@ impl Shell {
         }
     }
 
-    /// `session` is about to be deleted: its lead is told with the next thing it is told, and the room it
-    /// took is free once it is gone.
-    pub(super) fn lead_loses(&mut self, session: &str, actions: &mut Vec<Action>) -> Option<String> {
+    /// `session` is about to be deleted, or to go to another agent (`what`): its lead is told with the next
+    /// thing it is told, and the room it took is free once it is gone.
+    pub(super) fn lead_loses(&mut self, session: &str, what: What, actions: &mut Vec<Action>) -> Option<String> {
         let has = self.led(session).map(|(lead, _)| lead.to_owned());
         // One it only asked for is news to it too.
         let lead = has.or_else(|| {
@@ -1057,7 +1057,7 @@ impl Shell {
         })?;
         self.forget_cards(&lead, session);
         if self.threads.contains_key(&lead) {
-            self.report(&lead, session, What::Deleted, actions);
+            self.report(&lead, session, what, actions);
         }
         Some(lead)
     }

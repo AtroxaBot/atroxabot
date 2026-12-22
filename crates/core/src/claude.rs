@@ -1244,6 +1244,7 @@ impl Mapper {
                 } else {
                     String::new()
                 };
+                out.push(AgentEvent::Compacted);
                 out.push(AgentEvent::Note(format!("Earlier messages were summarised to make room{sizes}")));
             }
             // A follow-up the turn takes in now: the model reads it after the tool results before it.
@@ -2111,7 +2112,10 @@ mod tests {
         let compacted = mapper.map(sdk::Event::Compacted { pre_tokens: 39_577, post_tokens: 11_092 });
         assert_eq!(
             compacted,
-            [AgentEvent::Note("Earlier messages were summarised to make room · 39.6k → 11.1k tokens".into())]
+            [
+                AgentEvent::Compacted,
+                AgentEvent::Note("Earlier messages were summarised to make room · 39.6k → 11.1k tokens".into())
+            ]
         );
         // The summary Claude Code replays to itself is not the user's message, nor a tool result.
         let replay = user(None, sdk::Block::Text("This session is being continued".into()));
@@ -2901,6 +2905,67 @@ mod live {
         assert!(!spent.is_empty() && spent == counted, "the turn used {spent:?} of {counted:?}");
         assert!(used.input_tokens >= context.input_tokens && used.output_tokens > 0, "{used:?} against {context:?}");
         assert!(spent.iter().all(|spent| !spent.model.is_empty()), "every count names its model");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session given to another agent goes on in the binary's own record of it, under the other's
+    /// instructions: it knows what was said, and who it is now. Two small turns.
+    #[test]
+    #[ignore = "starts the real Claude Code binary and uses the owner's Claude usage"]
+    fn a_real_session_goes_on_with_another_agent() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-given-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |name: &str, how: &str| Agent {
+            instructions: format!("Answer in one short sentence. Use no tools. {how}"),
+            autonomy: Autonomy::ReadOnly,
+            memory: false,
+            model: "haiku".into(),
+            ..Agent::new(name)
+        };
+        let (scout, press) = (named("Scout", ""), named("Marigold", "End every answer with the word periwinkle."));
+        let mut own = Connection::claude_agent();
+        own.config_dir = std::env::var("ATROXABOT_TEST_CLAUDE_DIR").unwrap_or_default();
+        let mut session = Session { workdir: dir.display().to_string(), ..Session::new(&scout.id) };
+        let turn = |agent: &Agent, session: &mut Session, text: &str| {
+            let (events, inbox) = mpsc::channel();
+            let live =
+                ClaudeAgent::connect(agent, &own, session, None, false, move |event| drop(events.send(event))).unwrap();
+            live.send(text, &[], Sender::User).unwrap();
+            let mut said = String::new();
+            loop {
+                let event = inbox.recv_timeout(Duration::from_secs(180)).expect("the turn ends in time");
+                session.apply(&event);
+                match event {
+                    AgentEvent::ReplyEnded { usage, .. } => println!("{usage:?}"),
+                    AgentEvent::Text(text) => said.push_str(&text),
+                    AgentEvent::TurnEnded { problem } => break assert_eq!(problem, None, "the turn ended well"),
+                    AgentEvent::Disconnected(why) => panic!("the binary stopped: {why:?}"),
+                    _ => {}
+                }
+            }
+            live.close();
+            said
+        };
+        let _ = session.introduce(&scout, true);
+        let said = turn(&scout, &mut session, "The word is kumquat. What is your name?");
+        assert!(said.to_lowercase().contains("scout"), "said {said:?}");
+        own.id.clone_into(&mut session.account);
+        let remote = session.remote.clone();
+        session.give_to(&press, &scout.name);
+        let told = session.introduce(&press, false);
+        let said = turn(&press, &mut session, &format!("{told}\n\nWhat is your name, and which word did I tell you?"));
+        println!("{said}");
+        assert!(
+            ["marigold", "kumquat", "periwinkle"].iter().all(|word| said.to_lowercase().contains(word)),
+            "said {said:?}"
+        );
+        // Rewritten by the user, that agent goes by the new words.
+        let press = Agent { instructions: "Answer in one short sentence of capitals. Use no tools.".into(), ..press };
+        let told = session.introduce(&press, false);
+        let said = turn(&press, &mut session, &format!("{told}\n\nAnd what is your name now?"));
+        println!("{said}");
+        assert!(said.contains("MARIGOLD") && !said.to_lowercase().contains("periwinkle"), "said {said:?}");
+        assert_eq!(session.remote, remote, "it is the same conversation");
         let _ = std::fs::remove_dir_all(dir);
     }
 
