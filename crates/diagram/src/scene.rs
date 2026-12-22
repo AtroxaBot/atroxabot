@@ -514,24 +514,16 @@ impl Scene {
         if points.len() < 2 {
             return;
         }
-        // A head points along the line's last stretch that is long enough to tell a direction.
-        let before = |points: &[Point], tip: Point, rev: bool| {
-            let mut walk: Box<dyn Iterator<Item = &Point>> =
-                if rev { Box::new(points.iter().rev()) } else { Box::new(points.iter()) };
-            walk.find(|point| point.distance(tip) > 3.0).copied()
-        };
-        let mut items = Vec::new();
-        std::mem::swap(&mut items, &mut self.items);
         let mut heads = Scene::default();
+        // A head points along the line's last stretch that is long enough to tell a direction.
         let tip = points[points.len() - 1];
-        if let Some(from) = before(&points, tip, true) {
+        if let Some(from) = points.iter().rev().find(|point| point.distance(tip) > 3.0).copied() {
             shorten(&mut points, heads.head(end, tip, from, stroke), true);
         }
         let tip = points[0];
-        if let Some(from) = before(&points, tip, false) {
+        if let Some(from) = points.iter().find(|point| point.distance(tip) > 3.0).copied() {
             shorten(&mut points, heads.head(start, tip, from, stroke), false);
         }
-        std::mem::swap(&mut items, &mut self.items);
         self.line(points, stroke);
         self.items.append(&mut heads.items);
     }
@@ -565,8 +557,7 @@ impl Scene {
     }
 
     /// Everything of `other`, moved by `dx`, `dy`, over what is here.
-    pub fn append(&mut self, other: Scene, dx: f32, dy: f32) {
-        let mut other = other;
+    pub fn append(&mut self, mut other: Scene, dx: f32, dy: f32) {
         other.shift(dx, dy);
         self.items.append(&mut other.items);
     }
@@ -581,6 +572,16 @@ impl Scene {
                 Item::Sector { center, .. } => moved(center),
                 Item::Text { at, .. } => moved(at),
             }
+        }
+    }
+
+    /// Puts an unseen box on whole pixels around it all, so that fitting the scene keeps on whole pixels what
+    /// was placed on them.
+    pub fn frame(&mut self, measure: &dyn Measure) {
+        if let Some(bounds) = self.bounds(measure) {
+            let (x, y) = (bounds.x.floor(), bounds.y.floor());
+            let around = Rect::new(x, y, (bounds.right() - x).ceil(), (bounds.bottom() - y).ceil());
+            self.items.insert(0, Item::Rect { rect: around, radius: 0.0, fill: Paint::None, stroke: Stroke::NONE });
         }
     }
 

@@ -354,26 +354,18 @@ impl Reader {
         let points = |head: Head| matches!(head, Head::Open | Head::Ring);
         let (a, b) = link.heads;
         let turned = (over(b) && !over(a)) || (!over(a) && !over(b) && points(a) && !points(b));
-        let relation = if turned {
-            Relation {
-                from: right,
-                to: left,
-                heads: (b, a),
-                dashed: link.dashed,
-                text: String::new(),
-                counts: (right_count, left_count),
-            }
-        } else {
-            Relation {
-                from: left,
-                to: right,
-                heads: (a, b),
-                dashed: link.dashed,
-                text: String::new(),
-                counts: (left_count, right_count),
-            }
-        };
-        chart.relations.push(Relation { text: words.map(text::label).unwrap_or_default(), ..relation });
+        let (mut from, mut to) = ((left, a, left_count), (right, b, right_count));
+        if turned {
+            std::mem::swap(&mut from, &mut to);
+        }
+        chart.relations.push(Relation {
+            from: from.0,
+            to: to.0,
+            heads: (from.1, to.1),
+            dashed: link.dashed,
+            text: words.map(text::label).unwrap_or_default(),
+            counts: (from.2, to.2),
+        });
         Ok(())
     }
 
@@ -726,10 +718,10 @@ impl Chart for ClassChart {
             .map(|(class, card)| Node { size: card.aside.around(card.size), group: class.group, pointed: false })
             .collect();
         let free: Vec<String> =
-            self.notes.iter().map(|words| note::wrapped(measure, words, Font::SMALL, look::WRAP - 20.0)).collect();
+            self.notes.iter().map(|words| note::wrapped(measure, words, Font::SMALL, note::WRAP)).collect();
         nodes.extend(free.iter().map(|lines| Node { size: note::size(measure, lines), group: None, pointed: false }));
         let plates: Vec<(f32, f32)> = self.relations.iter().map(|r| look::plate(measure, &r.text)).collect();
-        let graph = Graph {
+        let mut graph = Graph {
             direction: self.direction,
             nodes,
             groups: self
@@ -748,7 +740,6 @@ impl Chart for ClassChart {
                 .map(|(r, plate)| Edge { from: End::Node(r.from), to: End::Node(r.to), label: *plate, span: 1 })
                 .collect(),
         };
-        let mut graph = graph;
         // Every class as deep as the deepest of its layer, so that they all start alike: the
         // layers are found by laying the graph out once (how deep a node is changes no layer).
         let first = graph.place();

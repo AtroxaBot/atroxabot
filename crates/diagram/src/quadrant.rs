@@ -206,12 +206,6 @@ fn styles(text: &str) -> Result<Look, String> {
     Ok(look)
 }
 
-/// Whether the stretch from `a` to `b`, level or upright, runs through `rect`.
-fn crosses(a: Point, b: Point, rect: Rect) -> bool {
-    let span = Rect::new(a.x.min(b.x), a.y.min(b.y), (a.x - b.x).abs(), (a.y - b.y).abs());
-    span.x <= rect.right() && rect.x <= span.right() && span.y <= rect.bottom() && rect.y <= span.bottom()
-}
-
 /// Where the words of a name may stand, for a point at `at` of radius `radius`, words `size`
 /// large: beside it, then over and under it, then aslant, then the same farther out. Each is the
 /// box the words take and how they are aligned in it.
@@ -251,7 +245,7 @@ fn cost(place: Rect, room: Rect, taken: &[Rect], lines: &[(Point, Point)], own: 
     // Less than a pixel of it outside is rounding, not leaving.
     let outside = (place.w * place.h - inside.w * inside.h).max(0.0);
     let outside = if outside < 1.0 { 0.0 } else { outside };
-    let crossed = lines.iter().filter(|(a, b)| crosses(*a, *b, place.grown(1.0))).count() as f32;
+    let crossed = lines.iter().filter(|(a, b)| look::crosses(*a, *b, place.grown(1.0))).count() as f32;
     // How far a point is from the nearest of the place's edges.
     let gap = |point: Point| {
         let dx = (place.x - point.x).max(point.x - place.right()).max(0.0);
@@ -385,7 +379,6 @@ impl Chart for Quadrants {
 
         // Where each name fits best, each placed after the ones before it.
         let room = plot.grown(-4.0);
-        let lines: Vec<(Point, Point)> = cuts.to_vec();
         let centers: Vec<Point> = dots.iter().map(|(at, _)| *at).collect();
         let mut named = Vec::with_capacity(self.spots.len());
         for (spot, (at, radius)) in self.spots.iter().zip(&dots) {
@@ -395,7 +388,7 @@ impl Chart for Quadrants {
             let others: Vec<Rect> = taken.iter().copied().filter(|rect| *rect != own).collect();
             let best = places(*at, *radius, words)
                 .into_iter()
-                .map(|place| (cost(place, room, &others, &lines, Some(*at), &centers), place))
+                .map(|place| (cost(place, room, &others, &cuts, Some(*at), &centers), place))
                 .fold(None, |best: Option<(f32, Rect)>, (score, place)| match best {
                     Some((low, _)) if low <= score => best,
                     _ => Some((score, place)),
@@ -407,7 +400,7 @@ impl Chart for Quadrants {
         }
         // A name that crosses a line stands on a plate of the square's ground, which breaks it.
         for (_, place) in &named {
-            if lines.iter().any(|(a, b)| crosses(*a, *b, place.grown(1.0))) {
+            if cuts.iter().any(|(a, b)| look::crosses(*a, *b, place.grown(1.0))) {
                 scene.rect(place.grown(2.0), 3.0, Role::Group, Stroke::NONE);
             }
         }

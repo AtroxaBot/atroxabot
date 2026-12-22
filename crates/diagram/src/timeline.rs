@@ -91,10 +91,10 @@ fn statement(line: &str, chart: &mut Timeline, title: &mut String) -> Result<(),
                 return Err(format!("only the first {MOST} periods are drawn"));
             }
             let section = chart.sections.len().checked_sub(1);
-            chart.periods.push(Period { name, events: Vec::new(), section });
-            if let Some(period) = chart.periods.last_mut() {
-                add(period, events)?;
-            }
+            let mut period = Period { name, events: Vec::new(), section };
+            let added = add(&mut period, events);
+            chart.periods.push(period);
+            return added;
         }
     }
     Ok(())
@@ -232,11 +232,9 @@ fn sections(
     // Each run of periods of one section: where it starts and ends, and its name.
     let mut runs = Vec::new();
     let mut start = 0;
-    while start < periods.len() {
-        let section = periods[start].section;
-        let end =
-            periods[start..].iter().position(|period| period.section != section).map_or(periods.len(), |n| start + n);
-        if let Some(name) = section.and_then(|section| chart.sections.get(section)) {
+    for run in periods.chunk_by(|a, b| a.section == b.section) {
+        let end = start + run.len();
+        if let Some(name) = run[0].section.and_then(|section| chart.sections.get(section)) {
             runs.push((x_of(start), x_of(end - 1) + column, name.as_str()));
         }
         start = end;

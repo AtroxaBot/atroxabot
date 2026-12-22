@@ -544,23 +544,12 @@ fn described(measure: &dyn Measure, state: &StateDef) -> ((f32, f32), (f32, f32)
     )
 }
 
-/// The corners of a diamond in `rect`.
-fn diamond(rect: Rect) -> Vec<Point> {
-    let center = rect.center();
-    vec![
-        Point::new(center.x, rect.y),
-        Point::new(rect.right(), center.y),
-        Point::new(center.x, rect.bottom()),
-        Point::new(rect.x, center.y),
-    ]
-}
-
 impl StateDef {
     /// The outline of the state drawn in `rect`: what a line is led on to.
     fn outline(&self, rect: Rect) -> Vec<Point> {
         match self.kind {
             Kind::Start | Kind::End => look::rounded(rect, rect.h * 0.5),
-            Kind::Choice => diamond(rect),
+            Kind::Choice => look::diamond(rect),
             Kind::Fork | Kind::Join => look::rounded(rect, 0.0),
             Kind::Plain => look::rounded(rect, look::RADIUS),
         }
@@ -575,7 +564,7 @@ impl StateDef {
                 let dot = rect.grown(-4.5);
                 scene.rect(dot, dot.h * 0.5, Role::Solid, Stroke::NONE);
             }
-            Kind::Choice => scene.polygon(diamond(rect), Role::Node, look::outline()),
+            Kind::Choice => scene.polygon(look::diamond(rect), Role::Node, look::outline()),
             Kind::Fork | Kind::Join => scene.rect(rect, rect.w.min(rect.h) * 0.5, Role::Solid, Stroke::NONE),
             Kind::Plain => self.draw_plain(scene, measure, rect),
         }
@@ -660,14 +649,17 @@ impl StateChart {
     }
 
     /// What stands in a composite state stands on: the colour its text asks for, or its own
-    /// among the composites, counted in the order they are told.
+    /// among the composites.
     fn ground_of(&self, state: usize) -> Paint {
         match self.states[state].styling.fill {
             Some(fill @ Paint::Rgb(..)) => fill,
-            _ => look::group_ground(
-                self.groups.iter().filter_map(|group| group.state).take_while(|s| *s != state).count(),
-            ),
+            _ => look::group_ground(self.nth(state)),
         }
+    }
+
+    /// Which of the composite states `state` is, counted in the order they are told.
+    fn nth(&self, state: usize) -> usize {
+        self.groups.iter().filter_map(|group| group.state).take_while(|other| *other != state).count()
     }
 }
 
@@ -755,8 +747,7 @@ impl Chart for StateChart {
         let mut scene = Scene::default();
         for (group, rect) in self.groups.iter().zip(group_rects) {
             let Some(state) = group.state else { continue };
-            let nth = self.groups.iter().filter_map(|group| group.state).take_while(|s| *s != state).count();
-            look::group(&mut scene, *rect, nth);
+            look::group(&mut scene, *rect, self.nth(state));
             let styling = self.states[state].styling;
             if styling.fill.is_some() || styling.stroke.is_some() {
                 let stroke = Stroke { paint: styling.stroke.unwrap_or(Paint::Role(Role::Grid)), ..look::guide() };

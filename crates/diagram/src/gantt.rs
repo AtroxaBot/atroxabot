@@ -24,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::look;
+use crate::note;
 use crate::scene::{Align, Dash, Font, Measure, Paint, Point, Rect, Role, Scene, Stroke};
 use crate::text;
 use crate::{Chart, Source};
@@ -1110,30 +1111,6 @@ fn ticks(
     None
 }
 
-/// `text` broken into lines no wider than `width` where it can be, at blanks: for words that
-/// stand left-aligned, which a wrap would centre.
-fn broken(measure: &dyn Measure, text: &str, font: Font, width: f32) -> String {
-    let mut out = String::new();
-    for (index, paragraph) in text.split('\n').enumerate() {
-        if index > 0 {
-            out.push('\n');
-        }
-        let mut line = String::new();
-        for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
-            let tried = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if !line.is_empty() && measure.text(&tried, font, None).0 > width {
-                out.push_str(&line);
-                out.push('\n');
-                word.clone_into(&mut line);
-            } else {
-                line = tried;
-            }
-        }
-        out.push_str(&line);
-    }
-    out
-}
-
 /// A row of the chart, top to bottom.
 #[derive(Debug)]
 enum Row<'a> {
@@ -1207,7 +1184,7 @@ impl Chart for Gantt {
                     y += CAPTION_ROW;
                 }
             }
-            let (_, tall) = measure.text(&broken(measure, &task.name, Font::LABEL, column), Font::LABEL, None);
+            let (_, tall) = measure.text(&note::wrapped(measure, &task.name, Font::LABEL, column), Font::LABEL, None);
             let height = ROW.max((tall + 10.0).ceil());
             rows.push((Row::Task(task), y, height));
             y += height;
@@ -1263,7 +1240,7 @@ impl Chart for Gantt {
                 }
                 Row::Task(task) => {
                     let ink = if task.tags.done && !task.tags.crit { Role::Muted } else { Role::Ink };
-                    let name = broken(measure, &task.name, Font::LABEL, column);
+                    let name = note::wrapped(measure, &task.name, Font::LABEL, column);
                     scene.text_at(Point::new(0.0, middle), (Align::Start, Align::Middle), name, Font::LABEL, ink, None);
                     if task.tags.milestone {
                         let at = task.start + (task.end - task.start) / 2;
@@ -1328,16 +1305,10 @@ fn milestone(scene: &mut Scene, measure: &dyn Measure, (tags, date): (Tags, &str
         (Paint::Role(Role::Soft(part)), stroke) => (Paint::Role(Role::Part(part)), stroke),
         other => other,
     };
-    let r = DIAMOND;
-    let points = vec![
-        Point::new(center.x, center.y - r),
-        Point::new(center.x + r, center.y),
-        Point::new(center.x, center.y + r),
-        Point::new(center.x - r, center.y),
-    ];
-    scene.polygon(points, fill, stroke);
+    let across = 2.0 * DIAMOND;
+    scene.polygon(look::diamond(Rect::around(center, (across, across))), fill, stroke);
     let (w, _) = measure.text(date, Font::SMALL, None);
-    let gap = r + 6.0;
+    let gap = DIAMOND + 6.0;
     let (place, align) = if center.x + gap + w <= right {
         (Point::new(center.x + gap, center.y), Align::Start)
     } else {

@@ -27,10 +27,9 @@ fn kept_whole(groups: &[Option<usize>], fit: usize) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut current = 0..0;
     let mut start = 0;
-    while start < groups.len() {
-        let group = groups[start];
-        let end = groups[start..].iter().position(|other| *other != group).map_or(groups.len(), |n| start + n);
-        let length = end - start;
+    for group in groups.chunk_by(|a, b| a == b) {
+        let length = group.len();
+        let end = start + length;
         if current.len() + length <= fit {
             current.end = end;
         } else {

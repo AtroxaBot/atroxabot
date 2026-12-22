@@ -702,7 +702,7 @@ impl Shape {
                 points.extend(floor);
                 Some(points)
             }
-            Self::Decision => corners(&[(center.x, top), (right, center.y), (center.x, bottom), (left, center.y)]),
+            Self::Decision => Some(look::diamond(rect)),
             Self::Hexagon => corners(&[
                 (left + lean, top),
                 (right - lean, top),
@@ -746,13 +746,12 @@ impl Shape {
             }
             Self::Database => {
                 // A can: its side, its floor and its lid, the lid drawn last so that it lies on top.
-                let lid = LID;
                 let (cap, floor) =
-                    (Rect::new(left, top, rect.w, 2.0 * lid), Rect::new(left, bottom - 2.0 * lid, rect.w, 2.0 * lid));
+                    (Rect::new(left, top, rect.w, 2.0 * LID), Rect::new(left, bottom - 2.0 * LID, rect.w, 2.0 * LID));
                 scene.polygon(look::ellipse(floor), fill, stroke);
-                scene.rect(Rect::new(left, top + lid, rect.w, rect.h - 2.0 * lid), 0.0, fill, Stroke::NONE);
+                scene.rect(Rect::new(left, top + LID, rect.w, rect.h - 2.0 * LID), 0.0, fill, Stroke::NONE);
                 for x in [left, right] {
-                    scene.line(vec![Point::new(x, top + lid), Point::new(x, bottom - lid)], stroke);
+                    scene.line(vec![Point::new(x, top + LID), Point::new(x, bottom - LID)], stroke);
                 }
                 scene.polygon(look::ellipse(cap), fill, stroke);
             }

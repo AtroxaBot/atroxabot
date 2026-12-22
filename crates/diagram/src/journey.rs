@@ -296,10 +296,9 @@ fn sections(
 ) -> f32 {
     let mut runs = Vec::new();
     let mut start = 0;
-    while start < tasks.len() {
-        let section = tasks[start].section;
-        let end = tasks[start..].iter().position(|task| task.section != section).map_or(tasks.len(), |n| start + n);
-        if let Some(name) = section.and_then(|section| chart.sections.get(section)) {
+    for run in tasks.chunk_by(|a, b| a.section == b.section) {
+        let end = start + run.len();
+        if let Some(name) = run[0].section.and_then(|section| chart.sections.get(section)) {
             let (from, to) = (left + column * start as f32, left + column * end as f32);
             runs.push((from.round() + 4.0, to.round() - 4.0, name.as_str()));
         }

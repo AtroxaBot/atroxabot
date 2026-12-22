@@ -170,6 +170,18 @@ pub fn group_caption(
     scene.text_at(Point::new(place.x, place.y), (Align::Start, Align::Start), text, Font::CAPTION, Role::Faint, None);
 }
 
+/// The corners of a diamond in `rect`.
+#[must_use]
+pub fn diamond(rect: Rect) -> Vec<Point> {
+    let center = rect.center();
+    vec![
+        Point::new(center.x, rect.y),
+        Point::new(rect.right(), center.y),
+        Point::new(center.x, rect.bottom()),
+        Point::new(rect.x, center.y),
+    ]
+}
+
 /// Whether the stretch from `a` to `b` runs through `rect`.
 #[must_use]
 pub fn crosses(a: Point, b: Point, rect: Rect) -> bool {

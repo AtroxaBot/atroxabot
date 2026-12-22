@@ -10,7 +10,7 @@
 //! value may carry words (`25 "Launch"`), drawn by its point on a line and passed over on a bar.
 
 use crate::look;
-use crate::scene::{Align, Font, Item, Measure, Paint, Point, Rect, Role, Scene, Stroke};
+use crate::scene::{Align, Font, Measure, Paint, Point, Rect, Role, Scene, Stroke};
 use crate::text;
 use crate::{Chart, Source};
 
@@ -659,13 +659,7 @@ impl Chart for XyChart {
         } else {
             self.lay_upright(&mut scene, &frame, &paints);
         }
-        // An unseen box on whole pixels around it all, so that fitting the scene keeps on whole
-        // pixels what was placed on them here.
-        if let Some(bounds) = scene.bounds(measure) {
-            let (x, y) = (bounds.x.floor(), bounds.y.floor());
-            let around = Rect::new(x, y, (bounds.right() - x).ceil(), (bounds.bottom() - y).ceil());
-            scene.items.insert(0, Item::Rect { rect: around, radius: 0.0, fill: Paint::None, stroke: Stroke::NONE });
-        }
+        scene.frame(measure);
         scene
     }
 }
@@ -1020,7 +1014,7 @@ fn draw_line(scene: &mut Scene, points: &[Option<Point>], paint: Paint, radius: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Roughly;
+    use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (XyChart, String, Vec<crate::Problem>) {
         let (_, mut title, mut source) = crate::read(text).expect("a diagram");

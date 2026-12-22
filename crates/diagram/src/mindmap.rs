@@ -16,7 +16,7 @@
 //! by hand, unless a shape was asked for.
 
 use crate::look;
-use crate::scene::{Align, Font, Item, Measure, Paint, Point, Rect, Role, Scene, Stroke};
+use crate::scene::{Align, Font, Measure, Paint, Point, Rect, Role, Scene, Stroke};
 use crate::text;
 use crate::{Chart, Source};
 
@@ -500,13 +500,7 @@ impl Chart for Mindmap {
         let mut scene = Scene::default();
         self.draw_branches(&mut scene, &sizes, &placed, &side, &parent);
         self.draw_ideas(&mut scene, &sizes, &placed);
-        // An unseen box on whole pixels around it all, so that fitting the scene keeps on whole
-        // pixels what was placed on them here.
-        if let Some(bounds) = scene.bounds(measure) {
-            let (x, y) = (bounds.x.floor(), bounds.y.floor());
-            let around = Rect::new(x, y, (bounds.right() - x).ceil(), (bounds.bottom() - y).ceil());
-            scene.items.insert(0, Item::Rect { rect: around, radius: 0.0, fill: Paint::None, stroke: Stroke::NONE });
-        }
+        scene.frame(measure);
         scene
     }
 }
@@ -535,7 +529,7 @@ impl Mindmap {
             let stroke = Stroke::new(paint, BRANCH_WIDTH[(depth - 1).min(2)]);
             let sign = side[index].sign();
             let from_idea = parent[index];
-            let from = if from_idea == 0 {
+            let mut from = if from_idea == 0 {
                 // From under the root's edge, so that the branches leave it as one.
                 Point::new(sign * (sizes[0].w * 0.5 - 12.0).max(0.0), placed[0].anchor)
             } else {
@@ -545,7 +539,6 @@ impl Mindmap {
             let to = Point::new(placed[index].near, line_y);
             // A child a pixel or two off its parent's level would make a kink of a bend: the
             // branch leaves level with it, which an outline's side or the root hides.
-            let mut from = from;
             if sizes[from_idea].look != Look::Words && (to.y - from.y).abs() < 2.5 {
                 from.y = to.y;
             }
@@ -597,7 +590,7 @@ impl Mindmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Roughly;
+    use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Mindmap, Vec<crate::Problem>) {
         let (_, _, mut source) = crate::read(text).expect("a diagram");
