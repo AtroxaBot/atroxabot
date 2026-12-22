@@ -762,72 +762,13 @@ mod tests {
     #[test]
     fn icons_are_square_glyphs_of_the_icon_font() {
         let fonts = Fonts::load();
-        let all = [
-            icon::ARROW_UP,
-            icon::ARROW_OUT,
-            icon::ENLARGE,
-            icon::ZOOM_IN,
-            icon::ZOOM_OUT,
-            icon::FIT,
-            icon::BRAIN,
-            icon::CHECK,
-            icon::CHEVRON_DOWN,
-            icon::CHEVRON_LEFT,
-            icon::CHEVRON_UP,
-            icon::CHEVRON_RIGHT,
-            icon::PEN,
-            icon::TRASH,
-            icon::COPY,
-            icon::GLOBE,
-            icon::PLUS,
-            icon::SEARCH,
-            icon::SETTINGS,
-            icon::X,
-            icon::IMAGE,
-            icon::EYE,
-            icon::EYE_OFF,
-            icon::SERVER,
-            icon::KEY,
-            icon::REFRESH,
-            icon::LINK,
-            icon::HISTORY,
-            icon::PHONE,
-            icon::PHONE_OFF,
-            icon::MIC,
-            icon::MIC_OFF,
-            icon::TERMINAL,
-            icon::FILE,
-            icon::FOLDER,
-            icon::BOT,
-            icon::USER,
-            icon::SPARKLES,
-            icon::SHIELD,
-            icon::ZAP,
-            icon::PLUG,
-            icon::LIST,
-            icon::WRENCH,
-            icon::ALERT,
-            icon::SLASH,
-            icon::PAPERCLIP,
-            icon::PANEL,
-            icon::CHART,
-            icon::BRANCH,
-            icon::COMMIT,
-            icon::FORK,
-            icon::BELL,
-            icon::QUESTION,
-            icon::HOURGLASS,
-            icon::PULL,
-            icon::PULL_DRAFT,
-            icon::PULL_CLOSED,
-            icon::MERGE,
-            icon::ROUTE,
-            icon::HEXAGON,
-            icon::MESSAGE,
-            icon::PAUSE,
-            icon::LEAD,
-            icon::SEND,
-        ];
+        // Read from this very file, so that none is forgotten.
+        let codepoint = |line: &'static str| {
+            let (_, value) = line.trim().strip_prefix("pub const ")?.split_once(": char = '\\u{")?;
+            char::from_u32(u32::from_str_radix(value.strip_suffix("}';")?, 16).ok()?)
+        };
+        let all: Vec<char> = include_str!("ui.rs").lines().filter_map(codepoint).collect();
+        assert!(all.contains(&icon::ARROW_UP) && all.contains(&icon::SEND), "{all:?}");
         for glyph in all {
             assert_eq!(fonts.resolve(FontId::ICON, glyph, None).0, FontId::ICON, "{:x}", u32::from(glyph));
             // `icon::draw` centres on the advance: it must be the em.

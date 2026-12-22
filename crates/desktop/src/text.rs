@@ -886,9 +886,12 @@ mod tests {
     #[test]
     fn truncates_with_ellipsis() {
         let fonts = Fonts::load();
-        let mut l = TextLayout::new(&fonts, "a fairly long conversation title", Style::regular(14.0), None, 1.0);
+        let titled = |text: &str| TextLayout::new(&fonts, text, Style::regular(14.0), None, 1.0);
+        let mut l = titled("a fairly long conversation title");
         l.truncate(&fonts, 80.0);
         assert!(l.width() <= 80.0);
+        let last = |l: &TextLayout| l.glyphs.last().map(|glyph| (glyph.font, glyph.index));
+        assert_eq!(last(&l), last(&titled("…")), "what was cut is told");
     }
 
     #[test]
