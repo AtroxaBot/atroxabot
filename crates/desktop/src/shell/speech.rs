@@ -939,6 +939,10 @@ impl Shell {
                     now.phase = Phase::Tidying(text.clone());
                     actions.push(Action::Speech(Speak::Tidy { take: now.take, text }));
                 } else {
+                    // Whoever was made ready to tidy it is not needed.
+                    if tidied {
+                        actions.push(Action::Speech(Speak::Cancel));
+                    }
                     self.deliver(&text, actions);
                 }
             }
@@ -1551,6 +1555,22 @@ pub(super) mod tests {
         let (mut shell, t) = speaker();
         key(&mut shell, Pressed::Down, (t, 0), false);
         assert_eq!(key(&mut shell, Pressed::Up, (t, 600), false), ["stop"]);
+    }
+
+    #[test]
+    fn whoever_was_to_tidy_a_dictation_is_let_go_when_nothing_was_said() {
+        let (mut shell, t) = speaker();
+        atroxabot_core::Connection::CLAUDE_AGENT.clone_into(&mut shell.config.speech.tidy);
+        let dictate = |shell: &mut Shell, ms: u64| {
+            key(shell, Pressed::Down, (t, ms), false);
+            key(shell, Pressed::Up, (t, ms + 500), false);
+        };
+        dictate(&mut shell, 0);
+        assert_eq!(said(&mut shell, ""), ["cancel"]);
+        // Before the next one begins, which has its own.
+        dictate(&mut shell, 1_000);
+        assert_eq!(key(&mut shell, Pressed::Down, (t, 2_000), false), [] as [&str; 0], "it waits its turn");
+        assert_eq!(said(&mut shell, ""), ["cancel", "start"]);
     }
 
     #[test]
