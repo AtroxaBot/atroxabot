@@ -124,11 +124,51 @@ pub enum Block {
     Pictures(Vec<Picture>),
 }
 
+/// A document and what it was read as. One that has grown at its end is read again only where that can
+/// change what stands there: a long reply is not read from its first word for every few that arrive.
+#[derive(Default)]
+pub struct Document {
+    src: String,
+    pub blocks: Vec<Block>,
+    /// The byte the first line of each block starts at. A paragraph's pictures start where it does.
+    starts: Vec<usize>,
+}
+
+impl Document {
+    /// Reads `src`. Returns how many of the first blocks are as they were.
+    pub fn read(&mut self, src: &str) -> usize {
+        // Lines are read one after the other. The first line of the last block may only be half there, and
+        // what it turns out to be may still make it part of the block before; no further back.
+        let grown = src.starts_with(&self.src);
+        let last = self.starts.last().copied().filter(|_| grown).unwrap_or_default();
+        let from = self.starts.iter().rev().find(|start| **start < last).copied().unwrap_or_default();
+        let kept = self.starts.partition_point(|start| *start < from);
+        if !grown {
+            self.src.clear();
+        }
+        self.src.push_str(&src[self.src.len()..]);
+        self.starts.truncate(kept);
+        let mut before = self.blocks.split_off(kept).into_iter();
+        let mut same = kept;
+        let rest = &src[from..];
+        let lines: Vec<&str> = rest.lines().collect();
+        read_lines(&lines, 0, &mut |line, block| {
+            if same == self.blocks.len() && before.next().as_ref() == Some(&block) {
+                same += 1;
+            }
+            self.blocks.push(block);
+            self.starts.push(from + (lines[line].as_ptr() as usize - rest.as_ptr() as usize));
+        });
+        same
+    }
+}
+
 /// Parses a document.
-#[must_use]
+#[cfg(test)]
 pub fn parse(src: &str) -> Vec<Block> {
-    let lines: Vec<&str> = src.lines().collect();
-    parse_lines(&lines, 0)
+    let mut document = Document::default();
+    document.read(src);
+    document.blocks
 }
 
 fn indent_of(line: &str) -> usize {
@@ -265,30 +305,38 @@ const MAX_DEPTH: usize = 16;
 
 fn parse_lines(lines: &[&str], depth: usize) -> Vec<Block> {
     let mut blocks = Vec::new();
+    read_lines(lines, depth, &mut |_, block| blocks.push(block));
+    blocks
+}
+
+/// Hands `found` each block of `lines` with the line it starts on.
+fn read_lines(lines: &[&str], depth: usize, found: &mut dyn FnMut(usize, Block)) {
     let mut paragraph: Vec<&str> = Vec::new();
-    let flush = |paragraph: &mut Vec<&str>, blocks: &mut Vec<Block>| {
+    // A paragraph ends right before line `i`.
+    let flush = |paragraph: &mut Vec<&str>, i: usize, found: &mut dyn FnMut(usize, Block)| {
         if !paragraph.is_empty() {
+            let start = i - paragraph.len();
             let (text, pictures) = parse_paragraph(&paragraph.join("\n"));
             if pictures.is_empty() || !text.text.is_empty() {
-                blocks.push(Block::Paragraph(text));
+                found(start, Block::Paragraph(text));
             }
             if !pictures.is_empty() {
-                blocks.push(Block::Pictures(pictures));
+                found(start, Block::Pictures(pictures));
             }
             paragraph.clear();
         }
     };
     let mut i = 0;
     while i < lines.len() {
-        let line = lines[i];
+        let (line, start) = (lines[i], i);
         let trimmed = line.trim_start();
         if trimmed.is_empty() {
-            flush(&mut paragraph, &mut blocks);
+            flush(&mut paragraph, i, found);
             i += 1;
             continue;
         }
         if let Some((c, len, info)) = fence(trimmed) {
-            flush(&mut paragraph, &mut blocks);
+            flush(&mut paragraph, i, found);
             let indent = indent_of(line);
             let mut code = Vec::new();
             let mut closed = false;
@@ -304,35 +352,35 @@ fn parse_lines(lines: &[&str], depth: usize) -> Vec<Block> {
                 i += 1;
             }
             let lang = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-            blocks.push(Block::Code { lang, code: code.join("\n"), closed });
+            found(start, Block::Code { lang, code: code.join("\n"), closed });
             continue;
         }
         if let Some((level, text)) = heading(trimmed) {
-            flush(&mut paragraph, &mut blocks);
-            blocks.push(Block::Heading { level, text: parse_inline(text) });
+            flush(&mut paragraph, i, found);
+            found(start, Block::Heading { level, text: parse_inline(text) });
             i += 1;
             continue;
         }
         if is_rule(trimmed) {
-            flush(&mut paragraph, &mut blocks);
-            blocks.push(Block::Rule);
+            flush(&mut paragraph, i, found);
+            found(start, Block::Rule);
             i += 1;
             continue;
         }
         if trimmed.starts_with('>') && depth < MAX_DEPTH {
-            flush(&mut paragraph, &mut blocks);
+            flush(&mut paragraph, i, found);
             let mut inner = Vec::new();
             while let Some(rest) = lines.get(i).map(|l| l.trim_start()).and_then(|l| l.strip_prefix('>')) {
                 inner.push(rest.strip_prefix(' ').unwrap_or(rest));
                 i += 1;
             }
-            blocks.push(Block::Quote(parse_lines(&inner, depth + 1)));
+            found(start, Block::Quote(parse_lines(&inner, depth + 1)));
             continue;
         }
-        if let Some((_, start)) = list_marker(line).filter(|_| depth < MAX_DEPTH) {
-            flush(&mut paragraph, &mut blocks);
-            let (list, next) = parse_list(lines, i, start.is_some(), depth);
-            blocks.push(Block::List { start, items: list });
+        if let Some((_, first)) = list_marker(line).filter(|_| depth < MAX_DEPTH) {
+            flush(&mut paragraph, i, found);
+            let (list, next) = parse_list(lines, i, first.is_some(), depth);
+            found(start, Block::List { start: first, items: list });
             i = next;
             continue;
         }
@@ -350,14 +398,13 @@ fn parse_lines(lines: &[&str], depth: usize) -> Vec<Block> {
                 rows.push(cells);
                 i += 1;
             }
-            blocks.push(Block::Table { align, header, rows });
+            found(start, Block::Table { align, header, rows });
             continue;
         }
         paragraph.push(trimmed);
         i += 1;
     }
-    flush(&mut paragraph, &mut blocks);
-    blocks
+    flush(&mut paragraph, i, found);
 }
 
 /// Parses list items starting at `lines[i]`; returns them and the index after the list.
@@ -766,6 +813,60 @@ mod tests {
         assert_eq!(doc[2], Block::Rule);
         assert!(matches!(&doc[3], Block::Quote(inner) if inner.len() == 1));
         assert_eq!(doc[4], Block::Code { lang: "rust".into(), code: "fn main() {}\n".into(), closed: true });
+    }
+
+    #[test]
+    fn a_document_that_grew_is_read_as_if_from_its_start() {
+        // Lines that end, begin, or go on with what stands before them, each cut anywhere.
+        const LINES: [&str; 22] = [
+            "words",
+            "",
+            "- item",
+            "  more of it",
+            "    - inner",
+            "1. first",
+            "2. second",
+            "> quote",
+            "```rust",
+            "```",
+            "# Head",
+            "---",
+            "a | b",
+            "--- | ---",
+            "1 | 2",
+            "- [ ] task",
+            "![one](a.png)",
+            "text ![two](b.png)",
+            "* star",
+            "\tindented",
+            "10",
+            "**bold é** `code`",
+        ];
+        let mut seed = 7u32;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % below
+        };
+        for _ in 0..300 {
+            let text = (0..2 + next(9)).map(|_| LINES[next(LINES.len())]).collect::<Vec<_>>().join("\n");
+            let (mut document, mut end) = (Document::default(), 0);
+            while end < text.len() {
+                end = (end + 1 + next(9)).min(text.len());
+                end = (end..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+                let before = document.blocks.clone();
+                let same = document.read(&text[..end]);
+                let fresh = parse(&text[..end]);
+                assert_eq!(document.blocks, fresh, "{:?}", &text[..end]);
+                assert_eq!(same, before.iter().zip(&fresh).take_while(|(a, b)| a == b).count(), "{:?}", &text[..end]);
+            }
+        }
+        // Another text in its place (a reply that was taken back) is read whole.
+        let mut document = Document::default();
+        document.read("one\n\ntwo\n\nthree\n\nfour");
+        for (text, same) in [("one\n\nother\n\nthree\n\nfour\n\nfive", 1), ("none", 0), ("", 0)] {
+            assert_eq!(document.read(text), same);
+            assert_eq!(document.blocks, parse(text));
+        }
     }
 
     #[test]

@@ -45,9 +45,10 @@ samples beside the others; what it costs to lay out is said by
 
 To measure what a frame costs (the time to build it, what it allocates, how many times over it covers the
 window, what the GPU needs for it) in a short session, a day's and one of tens of megabytes:
-`cargo test --release -p atroxabot costs -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`). What a
-save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn_writes_only_the_turn --
---ignored --nocapture`.
+`cargo test --release -p atroxabot costs -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`). Its
+`costs_in_a_window` (Windows) says what the same costs in a real window, off the screen, with the driver's part
+in it, and what starting the renderer takes. What a save writes is measured by
+`cargo test --release -p atroxabot-core saving_a_turn_writes_only_the_turn -- --ignored --nocapture`.
 
 ## Layout
 
@@ -123,7 +124,12 @@ of a conversation only the entries in view are worked on, the others are their m
 changes. A long conversation is measured a little a frame after it opens, and a session that is not looked
 at, with no process and nothing waiting, gives its messages back after half an hour (`shell/warm.rs`);
 opening it reads them again. The window is cleared to its own colour, every quad is cut to its clip before
-it is shaded, and a large surface's shadow is drawn only where it shows (`Painter::shadow_under`). A window that
+it is shaded, and a large surface's shadow is drawn only where it shows (`Painter::shadow_under`). A frame that
+came out as the one the window shows (the mouse moved over nothing) is not handed to the GPU at all, and the
+next waits for the screen's next refresh (`Frame::Same`). Short texts keep their layout from frame to frame
+(`GlyphAtlas::label`), and a reply that grows is read again only from its last blocks on
+(`markdown::Document`). Vulkan is asked alone for a GPU, and the other backends only when it has none: each
+loads a driver of its own, which is most of what starting the app takes. A window that
 cannot be seen (minimised, in the tray, or covered where the platform says so) is not drawn at all. A window
 without the keyboard is drawn for whoever may be watching it, not working in it (`sight.rs`): at most thirty
 times a second while the mouse is elsewhere, and, on Windows, which goes on composing a window that lies

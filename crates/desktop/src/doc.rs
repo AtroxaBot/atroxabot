@@ -241,8 +241,8 @@ pub struct Doc {
     pub decos: Vec<DecoPiece>,
     /// Total height in logical pixels.
     pub height: f32,
-    /// Blocks this document was built from, for incremental rebuilds.
-    blocks: Vec<Block>,
+    /// What this document was built from, for incremental rebuilds.
+    document: markdown::Document,
     /// After each top-level block: text count, deco count, code count and `y`.
     block_ends: Vec<(usize, usize, usize, f32)>,
     /// Width and scale the layout is valid for.
@@ -387,7 +387,9 @@ impl Doc {
         folder: &Path,
         mut previous: Option<Self>,
     ) -> Self {
-        let blocks = markdown::parse(src);
+        let mut document = previous.as_mut().map(|p| std::mem::take(&mut p.document)).unwrap_or_default();
+        let same = document.read(src);
+        let blocks = &document.blocks;
         let key = (width.to_bits(), scale.to_bits());
         let mut b = Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, folder };
         let mut block_ends = Vec::with_capacity(blocks.len());
@@ -397,9 +399,9 @@ impl Doc {
         let (mut code_scroll, code_drag) =
             previous.as_mut().map(|p| (std::mem::take(&mut p.code_scroll), p.code_drag)).unwrap_or_default();
         if let Some(prev) = previous.filter(|p| p.key == key) {
-            reused = prev.blocks.iter().zip(&blocks).take_while(|(a, b)| a == b).count();
             // The last reused block's end marks where rebuilding resumes.
-            if let Some(&(texts, decos, codes, end_y)) = reused.checked_sub(1).and_then(|i| prev.block_ends.get(i)) {
+            if let Some(&(texts, decos, codes, end_y)) = same.checked_sub(1).and_then(|i| prev.block_ends.get(i)) {
+                reused = same;
                 b.texts = prev.texts;
                 b.texts.truncate(texts);
                 b.decos = prev.decos;
@@ -407,8 +409,6 @@ impl Doc {
                 b.codes = codes;
                 y = end_y;
                 block_ends.extend_from_slice(&prev.block_ends[..reused]);
-            } else {
-                reused = 0;
             }
         }
         for block in &blocks[reused..] {
@@ -435,7 +435,7 @@ impl Doc {
             texts: b.texts,
             decos: b.decos,
             height: y,
-            blocks,
+            document,
             block_ends,
             key,
             code_scroll,
