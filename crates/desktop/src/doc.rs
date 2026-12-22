@@ -692,9 +692,7 @@ impl Doc {
                     );
                     if interactive && self.code_drag.is_none() && ui.hovered(shown) && clip.contains(ui.mouse) {
                         ui.cursor = winit::window::CursorIcon::Pointer;
-                        // A click, not the end of a drag.
-                        let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
-                        if ui.released && still && shown.contains(ui.press_pos) {
+                        if ui.clicked_in_place() && shown.contains(ui.press_pos) {
                             event.open_diagram = Some(source.clone());
                         }
                     }
@@ -727,9 +725,7 @@ impl Doc {
                         crate::ui::icon::draw(p, crate::ui::icon::IMAGE, middle, 18.0, t.text_faint);
                     } else if interactive && ui.hovered(frame) && clip.contains(ui.mouse) {
                         ui.cursor = winit::window::CursorIcon::Pointer;
-                        // A click, not the end of a drag-selection.
-                        let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
-                        if ui.released && still && frame.contains(ui.press_pos) {
+                        if ui.clicked_in_place() && frame.contains(ui.press_pos) {
                             event.open_picture = Some(path.clone());
                         }
                     }
@@ -774,9 +770,8 @@ impl Doc {
                 let under = |(mx, my): (f32, f32)| piece.layout.link_at(mx - x, my - y);
                 if let Some(index) = under(ui.mouse) {
                     ui.cursor = winit::window::CursorIcon::Pointer;
-                    // A click, not the end of a drag-selection, on the same link.
-                    let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
-                    if ui.released && still && under(ui.press_pos) == Some(index) {
+                    // On the same link.
+                    if ui.clicked_in_place() && under(ui.press_pos) == Some(index) {
                         event.open_link = piece.links.get(usize::from(index)).cloned();
                     }
                 }
@@ -849,11 +844,6 @@ impl Builder<'_> {
         Some(h)
     }
 
-    /// [`with_files`], from the folder this document's files are found from.
-    fn with_files(&self, inline: &Inline) -> Option<Inline> {
-        with_files(inline, self.folder)
-    }
-
     fn inline(&self, inline: &Inline, style: Style, width: f32, base_ink: u8) -> TextLayout {
         let base = Run { ink: base_ink, ..Run::plain(style.font) };
         let mut spans: Vec<(Range<usize>, Run)> = Vec::with_capacity(inline.spans.len() * 2 + 1);
@@ -923,7 +913,7 @@ impl Builder<'_> {
     fn block(&mut self, block: &Block, x: f32, y: f32, width: f32, ink: u8, sep: &'static str) -> f32 {
         match block {
             Block::Paragraph(inline) => {
-                let linked = self.with_files(inline);
+                let linked = with_files(inline, self.folder);
                 let inline = linked.as_ref().unwrap_or(inline);
                 let layout = self.inline(inline, theme::BODY, width, ink);
                 self.text(x, y, layout, inline, sep)
@@ -937,7 +927,7 @@ impl Builder<'_> {
                 };
                 // Headings get extra air above, unless they open the document.
                 let above = if y > 0.0 { 6.0 } else { 0.0 };
-                let linked = self.with_files(text);
+                let linked = with_files(text, self.folder);
                 let text = linked.as_ref().unwrap_or(text);
                 let layout = self.inline(text, Style::semibold(size), width, ink);
                 above + self.text(x, y + above, layout, text, sep)
@@ -1179,7 +1169,7 @@ impl Builder<'_> {
             let mut row_h = 0.0f32;
             for (c, cell) in row.iter().enumerate().take(columns) {
                 let inner = widths[c] - 2.0 * PAD.0;
-                let linked = self.with_files(cell);
+                let linked = with_files(cell, self.folder);
                 let cell = linked.as_ref().unwrap_or(cell);
                 let layout = self.inline(cell, cell_style, inner, ink);
                 let offset = match align.get(c) {

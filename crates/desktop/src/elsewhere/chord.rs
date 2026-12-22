@@ -317,9 +317,9 @@ pub struct Verdict {
     pub masks: bool,
 }
 
-/// How long after a key last told it is still down it counts as let go of, unseen: a held key repeats more
-/// often than this.
-const FORGOTTEN: u32 = 1_300;
+/// How long after a key last told it is still down it counts as let go of, unseen, in milliseconds: a held
+/// key repeats more often than this.
+pub const FORGOTTEN: u32 = 1_300;
 /// How long after a dictation another program's writing still goes with it, in milliseconds: one that
 /// listened to the same keys is done about as soon as this app is.
 const AFTER: u32 = 2_000;

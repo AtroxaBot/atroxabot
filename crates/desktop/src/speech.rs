@@ -257,11 +257,9 @@ impl Voice {
     fn watch(&mut self, speech: Option<&Speech>) {
         let keys = speech.map(|speech| (speech.shortcut.as_str(), speech.again.as_str())).unwrap_or_default();
         let wanted = keys != ("", "") || (cfg!(target_os = "linux") && speech.is_some());
-        if !wanted && self.elsewhere.is_none() {
-            return;
-        }
-        self.elsewhere().watch(keys.0, keys.1);
-        if !wanted {
+        if wanted {
+            self.elsewhere().watch(keys.0, keys.1);
+        } else {
             self.elsewhere = None;
         }
     }

@@ -164,6 +164,12 @@ impl Ui {
         self.ease(id, target, target)
     }
 
+    /// Whether the button was let go this frame, and close to where it was pressed: a click, not the end of a
+    /// drag.
+    pub fn clicked_in_place(&self) -> bool {
+        self.released && (self.press_pos.0 - self.mouse.0).hypot(self.press_pos.1 - self.mouse.1) < 4.0
+    }
+
     /// The time that drives what moves by itself (a working agent's face, a spinner), or `None` when
     /// the system asks for less motion and it is drawn still.
     #[must_use]

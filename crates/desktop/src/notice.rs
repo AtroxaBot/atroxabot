@@ -242,13 +242,13 @@ impl Notice {
 /// would not print: line breaks become spaces, control characters go, and
 /// Markdown's bold and code marks are dropped rather than shown.
 fn brief(text: &str, most: usize) -> String {
-    let mut words = text
+    let words = text
         .split_whitespace()
         .map(|word| word.chars().filter(|c| !c.is_control() && !matches!(c, '*' | '`')).collect::<String>())
         .filter(|word| !word.is_empty());
     let mut line = String::new();
     let mut length = 0;
-    for word in &mut words {
+    for word in words {
         let more = word.chars().count() + usize::from(length > 0);
         if length + more > most {
             // A word longer than the line is cut; any other is left out whole.

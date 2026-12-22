@@ -39,7 +39,7 @@ use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 
-use super::chord::{Chord, Mods, Pressed};
+use super::chord::{Chord, FORGOTTEN, Mods, Pressed};
 use super::{Pasted, Picture, Screen};
 use crate::log;
 
@@ -75,9 +75,6 @@ const CONTROL_L: u32 = 0xFFE3;
 const SHIFT_L: u32 = 0xFFE1;
 /// Esc as it is taken: alone.
 const ESC: Grab = Grab { code: ESCAPE, mods: 0, says: Pressed::Escape };
-/// How long after a key last showed it is down it counts as let go of, unseen, in milliseconds: a held key
-/// repeats more often than this.
-const FORGOTTEN: u32 = 1_300;
 /// How long the desk waits to hear whether its keys could be taken.
 const SETTLES: Duration = Duration::from_millis(250);
 /// What a request that draws takes besides its pixels, in bytes, generously.
