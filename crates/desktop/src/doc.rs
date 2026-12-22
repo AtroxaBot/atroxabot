@@ -423,6 +423,14 @@ impl Doc {
             block_ends.push((b.texts.len(), b.decos.len(), b.codes, y));
         }
         code_scroll.resize(b.codes, 0.0);
+        for piece in &b.decos {
+            // What fits its frame now is not scrolled any more: nothing would scroll it back.
+            if let Deco::Code { w, content_w, index, .. } | Deco::Diagram { w, content_w, index, .. } = &piece.deco
+                && content_w <= w
+            {
+                code_scroll[*index] = 0.0;
+            }
+        }
         Self {
             texts: b.texts,
             decos: b.decos,
@@ -1787,6 +1795,9 @@ mod tests {
         // A streamed rebuild keeps the scroll.
         let next = markdown(&fonts, &format!("{src}\n\nmore"), 400.0, Some(d));
         assert!((next.code_scroll[0] - 200.0).abs() < f32::EPSILON);
+        // Once it fits its frame it stands at its start.
+        let wide = markdown(&fonts, &src, 6_000.0, Some(next));
+        assert!(wide.code_scroll[0].abs() < f32::EPSILON);
     }
 
     /// A drag that marks text in a code block wider than its frame: past the side of what shows it marks to
