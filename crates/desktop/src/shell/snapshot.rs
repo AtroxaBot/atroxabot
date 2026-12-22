@@ -2,6 +2,7 @@
 //! every scheme without opening the app. Run by hand:
 //! `ATROXABOT_SNAPSHOTS=<folder> cargo test -p atroxabot snapshots -- --ignored`
 //! `ATROXABOT_SNAPSHOT_SCALE=2` draws them at twice the pixels, as a high-density screen shows the app.
+//! `ATROXABOT_SNAPSHOT_COLOR=#97c87c` gives the first agent that colour, for pictures of it in another one's.
 //! `ATROXABOT_SNAPSHOT_THEMES=black,ocean` draws those themes only, and `ATROXABOT_SNAPSHOT_SCENES=welcome,chat`
 //! those scenes.
 
@@ -53,6 +54,23 @@ const STOP_ROWS: (f32, f32) = (266.0, 368.0);
 /// "in 3h 12m" and "in 2d 4h". Each is most of a minute past what it reads as, so that it reads the same
 /// when the scene is drawn some seconds after it was built.
 const STARTS_OVER: (u64, u64) = (3 * 3600 + 12 * 60 + 55, 2 * 86_400 + 4 * 3600 + 55);
+
+/// Where the plan of a scene's account stands, reported a few minutes ago.
+fn plan_limits() -> Limits {
+    let window = |name: &str, used, starts_over| LimitWindow {
+        name: name.into(),
+        used,
+        resets: unix_now() + starts_over,
+        label: String::new(),
+    };
+    Limits {
+        at: unix_now() - 420,
+        status: "allowed".into(),
+        resets: 0,
+        kind: String::new(),
+        windows: vec![window("five_hour", 0.34, STARTS_OVER.0), window("seven_day", 0.82, STARTS_OVER.1)],
+    }
+}
 
 /// A Monday at noon (UTC), 4 March 2024: no provider charges a peak price then.
 const QUIET: u64 = 1_709_553_600;
@@ -327,27 +345,7 @@ fn draw_scenes() {
             ] {
                 delegating.agent_event(&turn, event, &mut Vec::new());
             }
-            let limits = Limits {
-                at: unix_now() - 420,
-                status: "allowed".into(),
-                resets: 0,
-                kind: String::new(),
-                windows: vec![
-                    LimitWindow {
-                        name: "five_hour".into(),
-                        used: 0.34,
-                        resets: unix_now() + STARTS_OVER.0,
-                        label: String::new(),
-                    },
-                    LimitWindow {
-                        name: "seven_day".into(),
-                        used: 0.82,
-                        resets: unix_now() + STARTS_OVER.1,
-                        label: String::new(),
-                    },
-                ],
-            };
-            delegating.agent_event(&turn, AgentEvent::Limits(limits), &mut Vec::new());
+            delegating.agent_event(&turn, AgentEvent::Limits(plan_limits()), &mut Vec::new());
             if let Some(thread) = delegating.threads.get_mut(&turn) {
                 thread.busy = open.is_none();
                 thread.sub = open.map(str::to_owned);
@@ -604,6 +602,7 @@ fn draw_scenes() {
                 let done = AgentEvent::ToolResult { id: format!("u{id}"), output: "Updated".into(), is_error: false };
                 tasks.agent_event(&turn, done, &mut Vec::new());
             }
+            tasks.agent_event(&turn, AgentEvent::Limits(plan_limits()), &mut Vec::new());
             tasks
         };
         // A session's first turn, still at work: what it used so far shows long before it ends.
@@ -1862,6 +1861,7 @@ pub(super) fn shell() -> Shell {
         workdir: "C:\\code\\parser".into(),
         effort: "high".into(),
         autonomy: Autonomy::Edits,
+        color: std::env::var("ATROXABOT_SNAPSHOT_COLOR").unwrap_or_default(),
         ..Agent::new("Scout")
     };
     let mut press =
