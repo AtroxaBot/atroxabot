@@ -144,18 +144,8 @@ impl Renderer {
     /// # Errors
     /// See [`GpuError`].
     pub async fn new(window: Arc<Window>, display: winit::event_loop::OwnedDisplayHandle) -> Result<Self, GpuError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display)));
         let size = window.inner_size();
-        let surface = instance.create_surface(window).map_err(GpuError::Surface)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(GpuError::Adapter)?;
+        let (surface, adapter) = find(&window, &display).await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("atroxabot"),
@@ -385,6 +375,40 @@ impl Aside {
         self.buffer.unmap();
         Some(pixels)
     }
+}
+
+/// The surface of `window` and the GPU to draw on it with. Every backend that is asked loads a driver of its
+/// own, which is most of what starting the app takes: Vulkan, which is drawn through wherever it is there, is
+/// asked alone, and the others only where it has no GPU for the window. `WGPU_BACKEND` names others.
+async fn find(
+    window: &Arc<Window>,
+    display: &winit::event_loop::OwnedDisplayHandle,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), GpuError> {
+    let ask = async |backends| {
+        let mut wanted = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display.clone()));
+        wanted.backends = backends;
+        let instance = wgpu::Instance::new(wanted);
+        let surface = instance.create_surface(Arc::clone(window)).map_err(GpuError::Surface)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(GpuError::Adapter)?;
+        Ok((surface, adapter))
+    };
+    let wanted = wgpu::Backends::from_env().unwrap_or_default();
+    let first = wanted & wgpu::Backends::VULKAN & wgpu::Instance::enabled_backend_features();
+    if !first.is_empty()
+        && let Ok(found) = ask(first).await
+        // Drawn by the processor is the last resort: another backend may know the GPU.
+        && found.1.get_info().device_type != wgpu::DeviceType::Cpu
+    {
+        return Ok(found);
+    }
+    ask(wanted).await
 }
 
 /// Sets `surface` up for `device` with `config`, and gives the driver's
