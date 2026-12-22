@@ -158,7 +158,8 @@ cargo fmt --all --check
   microphone of whatever text box is typed in (`shell/place.rs`: a new box needs a `Place`, and one that holds a
   key or a secret is `Typing::Hidden` and takes none), which shows what it hears itself (`heard.rs`) and is never
   pasted into, and the app's own window hears them too (`Shell::own_speech_key`). A dictation
-  can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
+  goes on while the user looks elsewhere (`SpeechView::away`: the bar shows it, and the words land where they were
+  begun). It can be left at any moment until its words are there (Esc: `Shell::dictating_elsewhere`), and no press is
   dropped without a word. What other programs play is lowered or paused only while the microphone listens to
   a dictation, and is as it was whatever ends it (`elsewhere/quiet.rs`: what is lowered is written down first,
   `speech::Lowered`, and a volume somebody else moved is theirs). The bar over other programs is drawn by the
@@ -209,7 +210,10 @@ which platform a provider is. Never use one as the app's own branding.
   message box, a card over it, a menu) has an edge, lit from above (`Painter::raised`). **Never a box in a box**:
   inside a card or a sheet things are told apart by room and a separator line. The side panel (`shell/panel.rs`: usage, tasks, subagents, plan limits, what an API provider's account has left
   where it tells (`shell/balance.rs`), and git, which it shows but does not
-  commit or push: that is the agent's) shows what it has. The agent editor, the settings, the statistics and
+  commit or push: that is the agent's) shows what it has. Of git it never says less than there is
+  (`core/src/git/standing.rs`, whose module comment is the rule book): a commit moves from *To push* to *Pushed* and
+  does not vanish, one no remote has is listed whatever its branch tracks, and only the refresh button asks the
+  remote. The agent editor, the settings, the statistics and
   a diff are modals (`widgets::modal`), the spotlight and an opened picture (`shell/picture.rs`) ones of
   their own shape; menus, the approval card and
   the composer float on `Palette::surface` with a soft shadow. The top bar holds only what belongs to

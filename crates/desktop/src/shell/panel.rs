@@ -20,7 +20,7 @@ use super::change::Touched;
 use super::menu::Menu;
 use super::plan;
 use super::stats::token_parts;
-use super::thread::{Thread, agent_mark};
+use super::thread::{Thread, agent_mark, tool_icon};
 use super::widgets::{Scroll, field_label, modal};
 use super::{Modal, Shell, ago, money, ran_on, until};
 use crate::app::Action;
@@ -40,6 +40,10 @@ const COMMITS_SHOWN: usize = 5;
 /// when the repository is read again by itself (the window coming back,
 /// a turn ending); the refresh button and another branch always ask.
 const PULL_AGAIN: Duration = Duration::from_secs(20);
+/// How long after it was read the repository is left alone while the agent works in it, at the least…
+const READ_AGAIN: Duration = Duration::from_secs(2);
+/// …and in how many times what reading it takes: a large one is read less often.
+const READ_SHARE: u32 = 5;
 /// Height of a line of a diff.
 const LINE_H: f32 = 19.0;
 /// What a tab in a diff's line is drawn as.
@@ -263,6 +267,15 @@ pub(super) struct GitView {
     pub status: Option<GitStatus>,
     /// The status is being read.
     loading: bool,
+    /// When it was last asked for, and how long that took.
+    read_at: Option<Instant>,
+    took: Duration,
+    /// Something happened while it was read: it is read once more.
+    again: bool,
+    /// The agent did something that may have changed the repository since it was read.
+    stale: bool,
+    /// The remotes are being asked what they have.
+    fetching: bool,
     /// The pull request of the branch GitHub was last asked about.
     pub pull: Option<PullRequest>,
     /// The branch the last question was about: another one checked out asks again.
@@ -273,6 +286,22 @@ pub(super) struct GitView {
     pulled_at: Option<Instant>,
     /// All the commits that wait to be pushed are listed, not only the newest few.
     pub all_unpushed: bool,
+    /// So are all those of the last day that wait no more.
+    pub all_pushed: bool,
+}
+
+impl GitView {
+    /// The tool called `name` is done in the open session: the panel follows what it did to the repository.
+    pub fn tool_ran(&mut self, name: &str) {
+        self.stale |= may_change(name);
+    }
+
+    /// Whether the repository is to be read again by itself.
+    fn due(&self) -> bool {
+        let rested =
+            || self.read_at.is_none_or(|at| at.elapsed() >= self.took + READ_AGAIN.max(self.took * READ_SHARE));
+        !self.loading && (self.again || (self.stale && rested()))
+    }
 }
 
 /// What a [`DiffView`] shows the diff of.
@@ -286,6 +315,8 @@ enum Shown {
 /// A changed file's diff or a commit's, open as a modal.
 pub(super) struct DiffView {
     of: Shown,
+    /// Its page on the web, where it has one.
+    page: Option<String>,
     /// `None` while git is asked.
     text: Option<Result<String, String>>,
     /// The text is the app's own (what a turn did to the file, see
@@ -471,12 +502,13 @@ impl DiffView {
 
     /// The diff of `file`, still to be read.
     pub fn new(file: GitFile) -> Self {
-        Self { of: Shown::File(file), text: None, own: false, scroll: Scroll::default(), across: Scroll::default() }
+        let (scroll, across) = (Scroll::default(), Scroll::default());
+        Self { of: Shown::File(file), page: None, text: None, own: false, scroll, across }
     }
 
-    /// What `commit` changed, still to be read.
-    pub fn of_commit(commit: Commit) -> Self {
-        Self { of: Shown::Commit(commit), ..Self::new(GitFile::default()) }
+    /// What `commit` changed, still to be read, and its page on the web.
+    pub fn of_commit(commit: Commit, page: Option<String>) -> Self {
+        Self { of: Shown::Commit(commit), page, ..Self::new(GitFile::default()) }
     }
 
     /// What a turn did to a file, as its own edits say.
@@ -495,12 +527,21 @@ impl DiffView {
     }
 
     /// Draws the diff over `view`. Returns whether it was closed.
-    pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect) -> bool {
+    pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, view: Rect, actions: &mut Vec<Action>) -> bool {
         let t = p.theme;
         let (card, outside) = modal(p, ui, view, (1000.0, 800.0), "diff");
         let mut close = outside;
         if icon_button(p, ui, Rect::new(card.right() - 44.0, card.y + 14.0, 30.0, 30.0), icon::X, true) {
             close = true;
+        }
+        let mut right = card.right() - 58.0;
+        if let Some(page) = &self.page {
+            let at = Rect::new(card.right() - 78.0, card.y + 14.0, 30.0, 30.0);
+            if icon_button(p, ui, at, icon::ARROW_OUT, true) {
+                actions.push(Action::OpenLink(page.clone()));
+            }
+            ui.tip(id("diff-page"), at, || Tip::text("Open its page on the web".to_owned()));
+            right = at.x - 14.0;
         }
         // A file leads with what happened to it, a commit with the first digits of its name.
         let (letter, title, changed) = match &self.of {
@@ -517,7 +558,7 @@ impl DiffView {
             }
         };
         let mut path = p.layout(title, theme::HEADING, None);
-        let left = counts(p, changed, card.right() - 58.0, (&path, card.y + 19.0));
+        let left = counts(p, changed, right, (&path, card.y + 19.0));
         path.truncate(p.fonts, left - card.x - 50.0 - letter);
         p.text(&path, card.x + 34.0 + letter, card.y + 19.0, t.text);
         p.rect(Rect::new(card.x + 1.0, card.y + 56.0, card.w - 2.0, 1.0), t.border, 0.0);
@@ -611,10 +652,19 @@ impl Shell {
             // Another repository: what GitHub said was of the last one.
             (self.git.pull, self.git.pulled_at) = (None, None);
             self.git.pull_branch.clear();
-            self.git.all_unpushed = false;
+            (self.git.all_unpushed, self.git.all_pushed, self.git.fetching) = (false, false, false);
+        } else if self.git.loading && matches!(job, Job::Refresh) {
+            // What is being read may be from before what just happened.
+            self.git.again = true;
+            return;
         }
         self.git.folder = folder;
-        self.git.loading = true;
+        if matches!(job, Job::Fetch) {
+            self.git.fetching = true;
+        } else {
+            (self.git.loading, self.git.again, self.git.stale) = (true, false, false);
+            self.git.read_at = Some(Instant::now());
+        }
         actions.push(Action::Git { folder: self.git.folder.clone(), job });
     }
 
@@ -663,8 +713,14 @@ impl Shell {
         match report {
             Report::Pull { pull, .. } => self.git.pull = pull,
             Report::Named { .. } => {}
-            Report::Status { status, problem } => {
-                (self.git.status, self.git.loading) = (status, false);
+            Report::Status { status, problem, fetched } => {
+                self.git.status = status;
+                if fetched {
+                    self.git.fetching = false;
+                } else {
+                    self.git.loading = false;
+                    self.git.took = self.git.read_at.map(|at| at.elapsed()).unwrap_or_default();
+                }
                 if let Some(problem) = problem {
                     self.notify(problem);
                 }
@@ -1113,7 +1169,7 @@ impl Shell {
         };
         // Another session, another folder: its repository is read. A lead has no folder.
         let lead = self.on_lead();
-        if !lead && self.work_folder() != self.git.folder {
+        if !lead && (self.work_folder() != self.git.folder || self.git.due()) {
             self.refresh_git(actions);
         }
         // The whole panel scrolls as one when it is taller than the window.
@@ -1190,9 +1246,17 @@ impl Shell {
         let t = p.theme;
         y += OVER;
         field_label(p, "Git", x, y);
-        if icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !self.git.loading) {
+        let again = Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0);
+        if icon_button(p, ui, again, icon::REFRESH, !self.git.fetching) {
             self.git.pulled_at = None;
             self.refresh_git(actions);
+            // The remote is only asked here: it is the user's connection and sign-in.
+            if self.git.status.as_ref().is_some_and(|status| status.remote) {
+                self.git_job(Job::Fetch, actions);
+            }
+        }
+        if let Some(status) = self.git.status.as_ref().filter(|status| status.remote) {
+            ui.tip(id("git-again"), again, || heard_tip(status.heard, atroxabot_core::unix_now()));
         }
         y += 30.0;
         // Taken out while it is drawn, as the menus and the notices need the shell.
@@ -1239,25 +1303,22 @@ impl Shell {
         let (glyph, ink) = pull.as_ref().map_or((icon::BRANCH, t.text_muted), |pull| pull_mark(&t, pull.state));
         icon::draw(p, glyph, (x + 8.0, mid), 15.0, ink);
         let mut called = p.layout(&status.branch, theme::LABEL, None);
-        called.truncate(p.fonts, w - 50.0);
+        let page = status.branch_page();
+        called.truncate(p.fonts, w - if page.is_some() { 72.0 } else { 50.0 });
         p.text(&called, x + 24.0, mid - called.height() * 0.5, t.text);
         let chevron = (x + 24.0 + called.width() + 12.0, mid);
         icon::draw(p, icon::CHEVRON_DOWN, chevron, 13.0, mix(t.text_faint, t.text_muted, on));
+        let to_page = page.is_some() && page_icon(p, ui, id("branch-page"), branch, 1.0);
         if hovered {
             ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(branch) {
+            if let Some(page) = page.filter(|_| to_page) {
+                actions.push(Action::OpenLink(page));
+            } else if ui.clicked(branch) {
                 self.toggle_menu(Menu::Branch, branch);
             }
         }
         y += 35.0;
-        let sync = match (status.upstream.is_empty(), status.ahead, status.behind) {
-            (true, ..) => "Not pushed anywhere yet".to_owned(),
-            (false, 0, 0) => format!("Up to date with {}", status.upstream),
-            (false, ahead, 0) => format!("{ahead} to push to {}", status.upstream),
-            (false, 0, behind) => format!("{behind} to pull from {}", status.upstream),
-            (false, ahead, behind) => format!("{ahead} to push · {behind} to pull"),
-        };
-        let mut sync = p.layout(&sync, theme::TINY, None);
+        let mut sync = p.layout(&sync_line(status), theme::TINY, None);
         sync.truncate(p.fonts, w);
         p.text(&sync, x, y, t.text_faint);
         // Its pull request: a click opens its page, its title under the mouse.
@@ -1298,9 +1359,8 @@ impl Shell {
 
         // The files, scrolling with the rest of the panel: only those in sight are drawn.
         if status.files.is_empty() {
-            // What was committed is no change any more: it is listed under this until it is pushed.
-            let note = if status.unpushed.is_empty() { "Nothing changed" } else { "Everything is committed" };
-            p.label(note, theme::SMALL, x, y + 4.0, t.text_faint);
+            // What was committed is no change any more: it is listed under this.
+            p.label(clean_line(status), theme::SMALL, x, y + 4.0, t.text_faint);
             y += 24.0;
         }
         let sight = p.clip();
@@ -1339,36 +1399,51 @@ impl Shell {
             self.modal = Some(Modal::Diff(Box::new(DiffView::new(file))));
         }
         if !status.unpushed.is_empty() {
-            y = self.draw_unpushed(p, ui, (x, y + 16.0, w), status, actions);
+            y = self.draw_commits(p, ui, (x, y + 16.0, w), (status, true), actions);
+        }
+        if !status.pushed.is_empty() {
+            y = self.draw_commits(p, ui, (x, y + 16.0, w), (status, false), actions);
+        }
+        if !status.elsewhere.is_empty() {
+            y = self.draw_elsewhere(p, ui, (x, y + 16.0, w), &status.elsewhere);
         }
         y
     }
 
-    /// The commits that wait to be pushed, under the changes: the newest first, more of one under
-    /// the mouse and what it changed on a click. Only the newest few until the rest is asked for,
-    /// so the list stays a glance. Returns where they end.
-    fn draw_unpushed(
+    /// The commits that wait to be pushed, or with `waiting` off those of the last day that wait no more:
+    /// the newest first, more of one under the mouse and what it changed on a click. Only the newest few
+    /// until the rest is asked for, so the list stays a glance. Returns where they end.
+    fn draw_commits(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         (x, mut y, w): (f32, f32, f32),
-        status: &GitStatus,
+        (status, waiting): (&GitStatus, bool),
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let commits = &status.unpushed;
-        let waiting = (status.ahead as usize).max(commits.len());
-        let to_push = p.layout(&format!("To push  {waiting}"), theme::CAPTION, None);
-        p.text(&to_push, x, y, t.text_muted);
-        // What they come to, while every one of them was read.
-        if commits.len() == waiting {
+        let commits = if waiting { &status.unpushed } else { &status.pushed };
+        let count = if waiting { (status.ahead as usize).max(commits.len()) } else { commits.len() };
+        let caption = match (waiting, status.remote) {
+            (true, _) => "To push",
+            (false, true) => "Pushed",
+            (false, false) => "Committed",
+        };
+        let caption = p.layout(&format!("{caption}  {count}"), theme::CAPTION, None);
+        p.text(&caption, x, y, t.text_muted);
+        if !waiting {
+            let since = p.layout("Last 24 hours", theme::TINY, None);
+            p.text(&since, x + w - since.width(), since.top_beside(&caption, y), t.text_faint);
+        } else if commits.len() == count {
+            // What they come to, while every one of them was read.
             let sum = |sum: (u32, u32), commit: &Commit| {
                 (sum.0.saturating_add(commit.added), sum.1.saturating_add(commit.removed))
             };
-            counts(p, commits.iter().fold((0, 0), sum), x + w, (&to_push, y));
+            counts(p, commits.iter().fold((0, 0), sum), x + w, (&caption, y));
         }
         y += 24.0;
-        let listed = if self.git.all_unpushed { commits.len() } else { COMMITS_SHOWN.min(commits.len()) };
+        let all = if waiting { self.git.all_unpushed } else { self.git.all_pushed };
+        let listed = if all { commits.len() } else { COMMITS_SHOWN.min(commits.len()) };
         let (sight, now) = (p.clip(), atroxabot_core::unix_now());
         let mut open = None;
         for commit in &commits[..listed] {
@@ -1381,13 +1456,32 @@ impl Shell {
             let hover = ui.anim(id(("commit", &commit.hash)), f32::from(u8::from(hovered)));
             p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
             let mid = row.y + row.h * 0.5;
-            icon::draw(p, icon::COMMIT, (row.x + 14.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
+            // One that waits is told from one that is safe by its icon, and stands out more.
+            let (glyph, rest) = if waiting { (icon::COMMIT, 0.5) } else { (icon::CHECK, 0.0) };
+            icon::draw(p, glyph, (row.x + 14.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
             let mut said = p.layout(subject(commit), theme::SMALL, None);
             let top = mid - said.height() * 0.5;
-            let left = counts(p, (commit.added, commit.removed), row.right() - 8.0, (&said, top));
+            let page = status.commit_page(commit).filter(|_| !waiting);
+            let mut to_page = false;
+            let left = if waiting {
+                counts(p, (commit.added, commit.removed), row.right() - 8.0, (&said, top))
+            } else {
+                // How long ago; under the mouse, the way to its page takes that place.
+                let age = p.layout(&ago(now, commit.at), theme::TINY, None);
+                let shown = if page.is_some() { (1.0 - 2.0 * hover).max(0.0) } else { 1.0 };
+                let from = row.right() - 8.0 - age.width();
+                p.text(&age, from, age.top_beside(&said, top), fade(t.text_faint, shown));
+                if page.is_some() {
+                    let key = id(("commit-page", &commit.hash));
+                    to_page = page_icon(p, ui, key, row, (2.0 * hover - 1.0).max(0.0));
+                }
+                from.min(row.right() - 26.0) - 6.0
+            };
             said.truncate(p.fonts, left - row.x - 34.0);
-            p.text(&said, row.x + 26.0, top, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
-            ui.tip(id(("commit-tip", &commit.hash)), row, || {
+            p.text(&said, row.x + 26.0, top, mix(t.text_muted, t.text, rest + (1.0 - rest) * hover));
+            // The way to its page says what it is itself.
+            let about = Rect::new(row.x, row.y, row.w - if page.is_some() { 30.0 } else { 0.0 }, row.h);
+            ui.tip(id(("commit-tip", &commit.hash)), about, || {
                 let mut tip = commit_tip(commit, now);
                 if self.config.streamer {
                     tip.rows.retain(|row| row.name != AUTHOR);
@@ -1396,33 +1490,137 @@ impl Shell {
             });
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
-                if ui.clicked(row) {
+                if let Some(page) = page.filter(|_| to_page) {
+                    actions.push(Action::OpenLink(page));
+                } else if ui.clicked(row) {
                     open = Some(commit.clone());
                 }
             }
         }
         if commits.len() > COMMITS_SHOWN {
-            let words =
-                if self.git.all_unpushed { "Show fewer".to_owned() } else { format!("Show all {}", commits.len()) };
+            let words = if all { "Show fewer".to_owned() } else { format!("Show all {}", commits.len()) };
             let width = p.layout(&words, theme::TINY, None).width();
             if link(p, ui, &words, (x + 18.0 + width, y + 3.0)) {
-                self.git.all_unpushed = !self.git.all_unpushed;
+                let all = if waiting { &mut self.git.all_unpushed } else { &mut self.git.all_pushed };
+                *all = !*all;
                 ui.animating = true;
             }
             y += 24.0;
         }
         // More wait than are read: the oldest are only counted.
-        if listed == commits.len() && waiting > commits.len() {
-            let older = format!("and {} older", waiting - commits.len());
+        if listed == commits.len() && count > commits.len() {
+            let older = format!("and {} older", count - commits.len());
             p.label(&older, theme::TINY, x + 18.0, y + 3.0, t.text_faint);
             y += 24.0;
         }
         if let Some(commit) = open {
             actions.push(Action::Git { folder: self.git.folder.clone(), job: Job::Show(commit.hash.clone()) });
-            self.modal = Some(Modal::Diff(Box::new(DiffView::of_commit(commit))));
+            let page = status.commit_page(&commit);
+            self.modal = Some(Modal::Diff(Box::new(DiffView::of_commit(commit, page))));
         }
         y
     }
+
+    /// The other branches that hold commits no remote has: what would be forgotten there. A click opens the
+    /// list of branches. Returns where they end.
+    fn draw_elsewhere(
+        &mut self,
+        p: &mut Painter,
+        ui: &mut Ui,
+        (x, mut y, w): (f32, f32, f32),
+        branches: &[(String, u32)],
+    ) -> f32 {
+        let t = p.theme;
+        p.label("On other branches", theme::CAPTION, x, y, t.text_muted);
+        y += 24.0;
+        for (name, count) in branches {
+            let row = Rect::new(x - 8.0, y, w + 16.0, FILE_H - 2.0);
+            y += FILE_H;
+            let hovered = ui.hovered(row);
+            let hover = ui.anim(id(("elsewhere", name)), f32::from(u8::from(hovered)));
+            p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
+            let mid = row.y + row.h * 0.5;
+            icon::draw(p, icon::BRANCH, (row.x + 14.0, mid), 14.0, mix(t.text_faint, t.text_muted, hover));
+            let mut called = p.layout(name, theme::SMALL, None);
+            let top = mid - called.height() * 0.5;
+            let waits = p.layout(&format!("{count} to push"), theme::TINY, None);
+            let left = row.right() - 8.0 - waits.width();
+            p.text(&waits, left, waits.top_beside(&called, top), t.text_faint);
+            called.truncate(p.fonts, left - row.x - 34.0);
+            p.text(&called, row.x + 26.0, top, mix(t.text_muted, t.text, 0.5 + 0.5 * hover));
+            if hovered {
+                ui.cursor = CursorIcon::Pointer;
+                if ui.clicked(row) {
+                    self.toggle_menu(Menu::Branch, row);
+                }
+            }
+        }
+        y
+    }
+}
+
+/// The way to the page on the web of what `row` is about, at its right end, `shown` that far. Returns whether it
+/// was clicked.
+fn page_icon(p: &mut Painter, ui: &mut Ui, key: u64, row: Rect, shown: f32) -> bool {
+    let t = p.theme;
+    let area = Rect::new(row.right() - 30.0, row.y, 30.0, row.h);
+    let hovered = ui.hovered(area);
+    let hover = ui.anim(key, f32::from(u8::from(hovered)));
+    ui.tip(key, area, || Tip::text("Open on the web".to_owned()));
+    icon::draw(
+        p,
+        icon::ARROW_OUT,
+        (row.right() - 15.0, row.y + row.h * 0.5),
+        14.0,
+        fade(mix(t.text_faint, t.text, hover), shown),
+    );
+    hovered && ui.clicked(area)
+}
+
+/// How the branch stands against its remote, in a line.
+fn sync_line(status: &GitStatus) -> String {
+    if !status.remote {
+        return "Only on this computer".to_owned();
+    }
+    let remote = status.upstream.split('/').next().unwrap_or_default();
+    match (status.gone, status.upstream.is_empty(), status.ahead, status.behind) {
+        (true, _, 0, _) => format!("Deleted on {remote}, nothing left to push"),
+        (true, _, ahead, _) => format!("Deleted on {remote} · {ahead} to push"),
+        (_, true, 0, _) => "Nothing of its own to push yet".to_owned(),
+        (_, true, ..) => "Not pushed anywhere yet".to_owned(),
+        (.., 0, 0) => format!("Up to date with {}", status.upstream),
+        (.., ahead, 0) => format!("{ahead} to push to {}", status.upstream),
+        (.., 0, behind) => format!("{behind} to pull from {}", status.upstream),
+        (.., ahead, behind) => format!("{ahead} to push · {behind} to pull"),
+    }
+}
+
+/// What stands under the changes when there are none: where the work went.
+fn clean_line(status: &GitStatus) -> &'static str {
+    if status.ahead > 0 {
+        "Everything is committed"
+    } else if status.pushed.is_empty() {
+        "Nothing changed"
+    } else if status.remote {
+        "Everything is committed and pushed"
+    } else {
+        "Everything is committed"
+    }
+}
+
+/// Whether the tool called `name` may have changed the repository: it edits, runs something, or is not known.
+fn may_change(name: &str) -> bool {
+    matches!(tool_icon(name), icon::TERMINAL | icon::PEN | icon::WRENCH)
+}
+
+/// What the refresh button does, and how old what git knows of the remote is.
+fn heard_tip(heard: u64, now: u64) -> Tip {
+    let when = match ago(now, heard).as_str() {
+        _ if heard == 0 => "not yet".to_owned(),
+        "now" => "just now".to_owned(),
+        past => format!("{past} ago"),
+    };
+    Tip::text(format!("Ask the remote what is new. Last heard: {when}."))
 }
 
 /// The first line of a commit's message, or what stands in for one left empty.
@@ -1981,7 +2179,8 @@ mod tests {
         assert!(actions.iter().any(|a| matches!(a, Action::Git { folder, job: Job::Refresh } if folder == "/work")));
 
         let status = GitStatus { branch: "main".into(), ..GitStatus::default() };
-        let report = |status: &GitStatus| Report::Status { status: Some(status.clone()), problem: None };
+        let report =
+            |status: &GitStatus| Report::Status { status: Some(status.clone()), problem: None, fetched: false };
         shell.git_report("/elsewhere", report(&status));
         assert!(shell.git.status.is_none(), "an answer about another folder is dropped");
         shell.git_report("/work", report(&status));
@@ -2039,7 +2238,7 @@ mod tests {
             unpushed: (1..=7).map(commit).collect(),
             ..GitStatus::default()
         };
-        shell.git_report("/work", Report::Status { status: Some(status), problem: None });
+        shell.git_report("/work", Report::Status { status: Some(status), problem: None, fetched: false });
 
         // The mouse is let go on the panel, from its foot up, until a click lands on a commit:
         // the list is the last thing in it, and shows the newest few.
@@ -2086,6 +2285,117 @@ mod tests {
     }
 
     #[test]
+    fn the_line_under_the_branch_says_where_its_work_is() {
+        let status = |upstream: &str, gone, ahead, behind| GitStatus {
+            upstream: upstream.into(),
+            remote: true,
+            gone,
+            ahead,
+            behind,
+            ..GitStatus::default()
+        };
+        for (upstream, gone, ahead, behind, line) in [
+            ("", false, 0, 0, "Nothing of its own to push yet"),
+            ("", false, 2, 0, "Not pushed anywhere yet"),
+            ("origin/fix", false, 0, 0, "Up to date with origin/fix"),
+            ("origin/fix", false, 2, 0, "2 to push to origin/fix"),
+            ("origin/fix", false, 0, 3, "3 to pull from origin/fix"),
+            ("origin/fix", false, 2, 3, "2 to push · 3 to pull"),
+            // Merged and deleted there: what came after is never called up to date.
+            ("origin/fix", true, 1, 0, "Deleted on origin · 1 to push"),
+            ("origin/fix", true, 0, 0, "Deleted on origin, nothing left to push"),
+        ] {
+            assert_eq!(sync_line(&status(upstream, gone, ahead, behind)), line);
+        }
+        let alone = GitStatus { pushed: vec![Commit::default()], ..GitStatus::default() };
+        assert_eq!(
+            (sync_line(&alone).as_str(), clean_line(&alone)),
+            ("Only on this computer", "Everything is committed")
+        );
+        let pushed = GitStatus { remote: true, ..alone };
+        assert_eq!(clean_line(&pushed), "Everything is committed and pushed");
+        assert_eq!(clean_line(&GitStatus { ahead: 1, ..pushed }), "Everything is committed");
+        assert_eq!(clean_line(&status("origin/fix", false, 0, 0)), "Nothing changed");
+    }
+
+    #[test]
+    fn the_panel_looks_again_while_the_agent_works() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.pending_folder = "/work".into();
+        shell.toggle_panel(&mut actions);
+        let reads =
+            |actions: &[Action]| actions.iter().filter(|a| matches!(a, Action::Git { job: Job::Refresh, .. })).count();
+        let report = |fetched| Report::Status { status: Some(GitStatus::default()), problem: None, fetched };
+        // Something happens while it is read: one read is out at a time, and one more follows it.
+        shell.refresh_git(&mut actions);
+        shell.refresh_git(&mut actions);
+        assert_eq!((reads(&actions), shell.git.due()), (1, false));
+        // The remote's answer is not the one that is waited for.
+        shell.git_report("/work", report(true));
+        assert!(!shell.git.due());
+        shell.git_report("/work", report(false));
+        assert!(shell.git.due());
+        shell.refresh_git(&mut actions);
+        shell.git_report("/work", report(false));
+        assert_eq!((reads(&actions), shell.git.due()), (2, false));
+
+        // What only reads changes nothing; a command may have, and is followed once git had its rest.
+        shell.git.tool_ran("Read");
+        shell.git.tool_ran("Grep");
+        assert!(!shell.git.stale);
+        shell.git.tool_ran("Bash");
+        assert!(shell.git.stale && !shell.git.due(), "it was read this moment");
+        shell.git.read_at = Instant::now().checked_sub(Duration::from_secs(3));
+        assert!(shell.git.due());
+        shell.git.took = Duration::from_secs(2);
+        assert!(!shell.git.due(), "a repository that takes long is left alone longer");
+        for name in ["Edit", "apply_patch_command", "mcp__git__commit"] {
+            assert!(may_change(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pushed_commit_and_the_branch_open_their_pages() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        shell.pending_folder = "/work".into();
+        shell.toggle_panel(&mut Vec::new());
+        let status = GitStatus {
+            branch: "fix".into(),
+            upstream: "origin/fix".into(),
+            remote: true,
+            pushed: vec![Commit { hash: "ab".repeat(20), subject: "Fix it".into(), ..Commit::default() }],
+            web: atroxabot_core::git::Web::of("git@github.com:me/parser.git"),
+            ..GitStatus::default()
+        };
+        shell.git_report("/work", Report::Status { status: Some(status), problem: None, fetched: false });
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let (view, mut ui) = (Rect::new(0.0, 0.0, 1440.0, 900.0), Ui::default());
+        let mut pages = Vec::new();
+        // The mouse comes down the right edge of the box, where the ways to the web are, and clicks all along.
+        for y in (0..900).step_by(8) {
+            let mut instances = Vec::new();
+            let mut asked = Vec::new();
+            ui.begin(0.016, 1.0);
+            ui.focused = true;
+            let at = (view.right() - theme::GAP - 16.0 - 8.0, y as f32);
+            (ui.mouse, ui.press_pos, ui.released) = (at, at, true);
+            let palette = crate::theme::Scheme::Black.palette();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            shell.draw(&mut p, &mut ui, view, crate::theme::Scheme::Black, &mut asked);
+            ui.end();
+            assert!(shell.modal.is_none() && shell.menu.is_none(), "the row under it is not clicked too, at {y}");
+            pages.extend(
+                asked.into_iter().filter_map(|a| if let Action::OpenLink(page) = a { Some(page) } else { None }),
+            );
+        }
+        pages.dedup();
+        let page = |rest: &str| format!("https://github.com/me/parser/{rest}");
+        assert_eq!(pages, [page("tree/fix"), page(&format!("commit/{}", "ab".repeat(20)))]);
+    }
+
+    #[test]
     fn the_branch_shows_its_pull_request() {
         let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
         let mut actions = Vec::new();
@@ -2095,7 +2405,7 @@ mod tests {
             |actions: &[Action]| actions.iter().filter(|a| matches!(a, Action::Git { job: Job::Pull, .. })).count();
         assert_eq!(pulls(&actions), 0, "a new folder: asked about once its status is in");
         let status = GitStatus { branch: "side".into(), ..GitStatus::default() };
-        shell.git_report("/work", Report::Status { status: Some(status), problem: None });
+        shell.git_report("/work", Report::Status { status: Some(status), problem: None, fetched: false });
         shell.ask_pull(false, &mut actions);
         assert_eq!(pulls(&actions), 1);
         assert_eq!(shell.git.pull_branch, "side");

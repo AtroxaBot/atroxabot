@@ -155,6 +155,9 @@ impl Shown {
     }
 }
 
+/// The format of what holds pictures.
+const PICTURES: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// The pipeline, its atlases and buffers: what draws a frame, whatever
 /// texture it lands in.
 struct Draw {
@@ -164,11 +167,66 @@ struct Draw {
     atlas: wgpu::Texture,
     /// RGBA thumbnails, the same size as the glyph atlas.
     images: wgpu::Texture,
+    /// What a texture that comes later is bound with: the layout, and what else is bound.
+    binds: Binds,
     instances: wgpu::Buffer,
     linear_output: bool,
 }
 
+/// What the pipeline draws with, but for the opened picture, whose texture comes and goes.
+struct Binds {
+    layout: wgpu::BindGroupLayout,
+    globals: wgpu::Buffer,
+    atlas: wgpu::TextureView,
+    images: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+}
+
+impl Binds {
+    /// Binds all of it, with `opened` as the opened picture.
+    fn with(&self, device: &wgpu::Device, opened: &wgpu::Texture) -> wgpu::BindGroup {
+        let opened = opened.create_view(&wgpu::TextureViewDescriptor::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.atlas) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.images) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&opened) },
+            ],
+        })
+    }
+}
+
+/// A texture of `size` with `levels` sizes, each half the one before, to be copied to and drawn from.
+fn texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: (u32, u32),
+    levels: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
 impl Renderer {
+    /// The longest side of a texture the GPU takes.
+    pub fn most_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
     /// Initialises wgpu for `window`, preferring the low-power GPU: a UI does
     /// not need the discrete card and waking it costs battery and startup time.
     ///
@@ -317,7 +375,7 @@ impl Renderer {
         {
             return Frame::Same;
         }
-        self.draw.upload(&self.queue, glyphs, images);
+        self.draw.upload(&self.device, &self.queue, glyphs, images);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -371,7 +429,7 @@ impl Renderer {
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => true,
             _ => return None,
         };
-        self.draw.upload(&self.queue, glyphs, images);
+        self.draw.upload(&self.device, &self.queue, glyphs, images);
         let aside = match self.aside.take() {
             Some(aside) if aside.size == size => aside,
             _ => Aside::new(&self.device, format, size),
@@ -515,30 +573,17 @@ impl Draw {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let texture = |label, format| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: ATLAS_SIZE, height: ATLAS_SIZE, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-        };
-        let atlas = texture("glyph atlas", wgpu::TextureFormat::R8Unorm);
-        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
+        let square = (ATLAS_SIZE, ATLAS_SIZE);
+        let atlas = texture(device, "glyph atlas", square, 1, wgpu::TextureFormat::R8Unorm);
         // Unorm, not sRGB: texels are sRGB values like every other colour here.
-        let images = texture("image atlas", wgpu::TextureFormat::Rgba8Unorm);
-        let images_view = images.create_view(&wgpu::TextureViewDescriptor::default());
+        let images = texture(device, "image atlas", square, 1, PICTURES);
         // Glyph quads land exactly on texels, so filtering never blends
         // neighbours; linear only smooths float rounding error.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -581,16 +626,16 @@ impl Draw {
                     },
                     count: None,
                 },
-            ],
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ui"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&images_view) },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -631,7 +676,17 @@ impl Draw {
         });
 
         let instances = Self::instance_buffer(device, 1024);
-        Self { pipeline, bind_group, globals, atlas, images, instances, linear_output: format.has_srgb_suffix() }
+        let binds = Binds {
+            layout,
+            globals: globals.clone(),
+            atlas: atlas.create_view(&wgpu::TextureViewDescriptor::default()),
+            images: images.create_view(&wgpu::TextureViewDescriptor::default()),
+            sampler,
+        };
+        // No picture is open: the least there can be.
+        let bind_group = binds.with(device, &texture(device, "opened picture", (1, 1), 1, PICTURES));
+        let linear_output = format.has_srgb_suffix();
+        Self { pipeline, bind_group, globals, atlas, images, binds, instances, linear_output }
     }
 
     fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -643,8 +698,41 @@ impl Draw {
         })
     }
 
-    /// Copies pending glyphs and thumbnails into the atlases.
-    fn upload(&self, queue: &wgpu::Queue, glyphs: &mut Vec<Upload>, images: &mut Vec<Upload>) {
+    /// Gives the opened picture a texture of its own, of the size it has, in the place of the last one's.
+    fn open(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, picture: &Upload) {
+        let levels = crate::image::levels(picture.w, picture.h);
+        let opened = texture(device, "opened picture", (picture.w, picture.h), levels, PICTURES);
+        let mut rest = picture.data.as_slice();
+        for level in 0..levels {
+            let (width, height) = ((picture.w >> level).max(1), (picture.h >> level).max(1));
+            let Some((pixels, smaller)) = rest.split_at_checked(width as usize * height as usize * 4) else { break };
+            rest = smaller;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &opened,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+        }
+        self.bind_group = self.binds.with(device, &opened);
+    }
+
+    /// Copies pending glyphs and thumbnails into the atlases, and an opened picture into its own texture.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        glyphs: &mut Vec<Upload>,
+        images: &mut Vec<Upload>,
+    ) {
+        for picture in images.extract_if(.., |upload| upload.alone) {
+            self.open(device, queue, &picture);
+        }
         for (texture, bytes_per_texel, uploads) in [(&self.atlas, 1, glyphs), (&self.images, 4, images)] {
             for upload in uploads.drain(..) {
                 queue.write_texture(
@@ -759,7 +847,7 @@ impl Offscreen {
         scale: f32,
         clear: [f32; 4],
     ) -> Vec<u8> {
-        self.draw.upload(&self.queue, glyphs, images);
+        self.draw.upload(&self.device, &self.queue, glyphs, images);
         let aside = Aside::new(&self.device, Self::FORMAT, (width, height));
         aside
             .drawn(&mut self.draw, &self.device, &self.queue, instances, scale, clear)
@@ -777,7 +865,7 @@ impl Offscreen {
         clear: [f32; 4],
         frames: u32,
     ) -> (std::time::Duration, std::time::Duration) {
-        self.draw.upload(&self.queue, glyphs, images);
+        self.draw.upload(&self.device, &self.queue, glyphs, images);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("bench"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },

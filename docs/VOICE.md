@@ -27,6 +27,16 @@ on it next: how it is put together, what was decided, and what is left.
   loop by `App::follow_speech`, so it never depends on which event came last). Keys pressed while words
   are written wait for those (`Next`). A tap is told from a hold by the times whoever watches the keys
   stamped on them (`SpeechEvent::Keys`), never by when the drawing thread got to them.
+- **Looking elsewhere does not end it** (`Shell::lost_the_keyboard`, `SpeechView::away`). Who speaks to a
+  text box of the app and goes to another window goes on speaking to that box: the words land where they were
+  begun. The bar shows over the other program what the box would, first that it still listens and for whom
+  (`STAYS`), and at the end where the words are. Esc is not taken from the other program then, since it is
+  pressed there for something else and would cost what was said: the keys end it, or Esc back in the app. The
+  other way round, a dictation that began in another program and ends with the app in front goes into the box
+  the user is in, as the app is never pasted into. Tab with Alt or the Windows key while the keys are held
+  (`Pressed::Stays`) goes on without them, and so do keys whose way up the window cannot hear any more. A
+  key pressed with modifiers that dictate alone (Ctrl+Alt, then T) forgets what they began only in the first
+  0.7 s (`MEANT`): later it is a paste of somebody who speaks.
 - **The app's own window hears its keys too** (`Shell::own_speech_key`), and they speak to the message
   box. Keys taken from every program never reach the window, so a press is heard once; should both hear
   one, it counts once (`SAME`). On Wayland it is the only way the keys work at all, and on Windows what is

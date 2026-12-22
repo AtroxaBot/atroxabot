@@ -280,6 +280,8 @@ pub enum Pressed {
     Up,
     /// Another key came with them: they were meant for something else.
     Aborted,
+    /// The user switches windows while they are down: what they began goes on without them.
+    Stays,
     /// The keys that paste the last dictation again.
     Again,
     /// Esc, while they dictate.
@@ -323,6 +325,9 @@ pub const FORGOTTEN: u32 = 1_300;
 /// How long after a dictation another program's writing still goes with it, in milliseconds: one that
 /// listened to the same keys is done about as soon as this app is.
 const AFTER: u32 = 2_000;
+/// How long after modifiers alone went down another key still makes them the start of other keys, in
+/// milliseconds. Whoever held them for longer speaks, and pastes something meanwhile.
+const MEANT: u32 = 700;
 
 /// Follows which keys are down and says when they are the user's.
 #[derive(Debug, Clone, Default)]
@@ -336,6 +341,8 @@ pub struct Watcher {
     pub escape: bool,
     /// The keys that dictate are down.
     active: bool,
+    /// When they went down.
+    since: u32,
     /// Keys that were kept from the other programs, and when each last told it is down: so are their
     /// repeats and their way up.
     taken: Vec<(KeyCode, u32)>,
@@ -428,7 +435,7 @@ impl Watcher {
             self.active = false;
         }
         if self.active {
-            return self.held(key, down, mods);
+            return self.held(key, down, mods, now);
         }
         if !down {
             return Verdict::default();
@@ -449,7 +456,7 @@ impl Watcher {
             if !starts || mods != wanted {
                 continue;
             }
-            self.active = pressed == Pressed::Down;
+            (self.active, self.since) = (pressed == Pressed::Down, now);
             // Modifiers are left to the other programs, which would otherwise think one is still down.
             let taken = !is_modifier(key);
             if taken {
@@ -461,13 +468,16 @@ impl Watcher {
     }
 
     /// A key while those that dictate are down, which is none of them that was taken.
-    fn held(&mut self, key: KeyCode, down: bool, mods: Mods) -> Verdict {
+    fn held(&mut self, key: KeyCode, down: bool, mods: Mods, now: u32) -> Verdict {
         let Some(chord) = self.dictate else {
             return Verdict { said: Some(self.ended(Pressed::Up)), ..Verdict::default() };
         };
         let alone = chord.key.filter(|key| is_modifier(*key));
         let wanted = alone.map_or(chord.mods, |key| chord.mods.with(key, true));
-        let said = if down && !is_modifier(key) && chord.key.is_none_or(is_modifier) {
+        let new = now.wrapping_sub(self.since) < MEANT;
+        let said = if down && key == KeyCode::Tab && (mods.alt || mods.meta) && !new {
+            Some(self.ended(Pressed::Stays))
+        } else if down && !is_modifier(key) && chord.key.is_none_or(is_modifier) && new {
             // Ctrl+Alt was the start of Ctrl+Alt+T.
             Some(self.ended(Pressed::Aborted))
         } else if mods.hold(wanted) {
@@ -638,6 +648,27 @@ mod tests {
         let keys = [(KeyCode::ControlRight, true), (KeyCode::ControlRight, true), (KeyCode::ControlRight, false)];
         assert_eq!(press(&mut watcher, &keys).0, [Pressed::Down, Pressed::Up]);
         assert_eq!(press(&mut watcher, &[(KeyCode::ControlLeft, true)]).0, [], "the one at the left is not it");
+    }
+
+    #[test]
+    fn what_is_pressed_while_they_speak_does_not_end_it() {
+        // Ctrl+V with Ctrl+Space down, and with modifiers alone once they were held for a while.
+        for chord in ["Ctrl+Space", "Right Ctrl"].into_iter().filter_map(Chord::parse) {
+            let mut watcher = Watcher { dictate: Some(chord), ..Watcher::default() };
+            assert_eq!(watcher.key(chord.key.expect("a key"), true, CTRL, 1_000).said, Some(Pressed::Down));
+            assert_eq!(watcher.key(KeyCode::KeyV, true, CTRL, 1_000 + MEANT), Verdict::default(), "{chord:?}");
+            assert_eq!(watcher.key(KeyCode::KeyV, false, CTRL, 1_100 + MEANT), Verdict::default());
+            assert_eq!(watcher.key(KeyCode::ControlRight, false, NONE, 5_000).said, Some(Pressed::Up));
+        }
+        // Another window: it goes on, and letting go of the keys says nothing any more.
+        let mut watcher = Watcher { dictate: Chord::parse("Ctrl+Space"), ..Watcher::default() };
+        let switches = Mods { alt: true, ..CTRL };
+        watcher.key(KeyCode::Space, true, CTRL, 1_000);
+        let verdict = watcher.key(KeyCode::Tab, true, switches, 2_500);
+        assert_eq!((verdict.said, verdict.taken), (Some(Pressed::Stays), false), "the system still gets it");
+        assert_eq!(watcher.key(KeyCode::Space, false, switches, 2_600), Verdict { taken: true, ..Verdict::default() });
+        assert_eq!(watcher.key(KeyCode::ControlLeft, false, NONE, 2_700), Verdict::default());
+        assert_eq!(watcher.key(KeyCode::Space, true, CTRL, 9_000).said, Some(Pressed::Down), "and again ends it");
     }
 
     #[test]

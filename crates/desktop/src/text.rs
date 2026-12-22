@@ -563,6 +563,9 @@ pub struct Upload {
     pub h: u32,
     /// Coverage values, row-major.
     pub data: Vec<u8>,
+    /// It goes into no atlas: it is the opened picture, which has a texture of its own, with its smaller
+    /// copies behind it, each half the one before.
+    pub alone: bool,
 }
 
 /// The interface's short texts as they were last laid out. Nearly all of them stay the same from one frame to
@@ -718,7 +721,14 @@ impl GlyphAtlas {
                 shelf: slot.shelf,
             };
             // The padding is uploaded too: an evicted glyph may have left ink there.
-            self.uploads.push(Upload { x: slot.x, y: slot.y, w: w + 1, h: h + 1, data: pad(&bitmap.data, w, h, 1) });
+            self.uploads.push(Upload {
+                x: slot.x,
+                y: slot.y,
+                w: w + 1,
+                h: h + 1,
+                data: pad(&bitmap.data, w, h, 1),
+                alone: false,
+            });
         }
         Some(entry)
     }
