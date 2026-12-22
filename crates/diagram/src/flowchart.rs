@@ -100,9 +100,16 @@ pub(crate) fn parse(source: &mut Source) -> Box<dyn Chart> {
 
 /// Reads a flowchart's lines.
 fn read(source: &mut Source) -> Flowchart {
-    let mut chart =
-        Flowchart { direction: Direction::named(source.header).unwrap_or_default(), ..Flowchart::default() };
+    let mut chart = Flowchart::default();
     let mut reader = Reader::default();
+    // The way it flows, and what may follow it on that line: `graph LR; A --> B`.
+    let mut header = statements(source.header).into_iter();
+    chart.direction = header.next().and_then(Direction::named).unwrap_or_default();
+    for statement in header {
+        if let Err(problem) = reader.statement(statement, &mut chart) {
+            source.problem(source.number, problem);
+        }
+    }
     let lines = std::mem::take(&mut source.lines);
     for (line, said) in text::unbroken(&lines) {
         for statement in statements(&said) {
@@ -121,14 +128,21 @@ fn read(source: &mut Source) -> Flowchart {
     chart
 }
 
-/// A line's statements: it may hold several, parted by `;` (outside quotes).
+/// A line's statements: it may hold several, parted by `;` (outside quotes, and not the one that closes a
+/// character's code).
 fn statements(line: &str) -> Vec<&str> {
+    // In these a `#` begins a colour.
+    let styles = |said: &str| ["style", "classDef", "linkStyle"].iter().any(|word| said.starts_with(word));
     let (mut parts, mut start, mut quoted) = (Vec::new(), 0, false);
     for (at, c) in line.char_indices() {
         match c {
             '"' => quoted = !quoted,
             ';' if !quoted => {
-                parts.push(line[start..at].trim());
+                let said = line[start..at].trim();
+                if text::in_code(said) && !styles(said) {
+                    continue;
+                }
+                parts.push(said);
                 start = at + 1;
             }
             _ => {}
@@ -144,10 +158,12 @@ fn statements(line: &str) -> Vec<&str> {
 struct Reader {
     /// Each node's place in the chart, by its name.
     named: HashMap<String, usize>,
-    /// The subgraphs that are open, the innermost last.
-    open: Vec<usize>,
+    /// The subgraphs that are open, the innermost last: for one too many, the one around it (`None`: none).
+    open: Vec<Option<usize>>,
     /// What each `classDef` asks for.
     classes: HashMap<String, Styling>,
+    /// The classes subgraphs were given, by their names.
+    grouped: Vec<(String, String)>,
     /// What `style` asks for, by a node's or a subgraph's name: laid over its classes.
     styles: Vec<(String, Styling)>,
     /// What `linkStyle` asks for: for one line by its number, or for all (`None`).
@@ -167,17 +183,21 @@ impl Reader {
                     _ => (rest, text::label(rest)),
                 };
                 let id = if id.is_empty() { format!("subgraph {}", chart.groups.len()) } else { text::label(id) };
-                let parent = self.open.last().copied();
+                let parent = self.group();
+                if chart.groups.len() >= MOST {
+                    self.open.push(parent);
+                    return Err("too many subgraphs".to_owned());
+                }
                 chart.groups.push(GroupDef { id, title, parent, direction: None, styling: Styling::default() });
-                self.open.push(chart.groups.len() - 1);
+                self.open.push(Some(chart.groups.len() - 1));
             }
             "end" if rest.is_empty() => {
                 self.open.pop().ok_or("an end without a subgraph")?;
             }
             "direction" => {
                 let way = Direction::named(rest).ok_or_else(|| format!("{rest} is no direction"))?;
-                match self.open.last() {
-                    Some(&group) => chart.groups[group].direction = Some(way),
+                match self.group() {
+                    Some(group) => chart.groups[group].direction = Some(way),
                     None => chart.direction = way,
                 }
             }
@@ -191,11 +211,15 @@ impl Reader {
             "class" => {
                 let (ids, class) = rest.rsplit_once(char::is_whitespace).ok_or("class needs nodes and a class")?;
                 // A class for a named line only animates it: nothing here moves.
-                for id in ids.split(',') {
-                    if self.lines.contains(id.trim()) {
+                for id in ids.split(',').map(str::trim) {
+                    if self.lines.contains(id) {
                         continue;
                     }
-                    let node = self.node(id.trim(), chart)?;
+                    if chart.groups.iter().any(|group| group.id == id) {
+                        self.grouped.push((id.to_owned(), class.trim().to_owned()));
+                        continue;
+                    }
+                    let node = self.node(id, chart)?;
                     chart.nodes[node].classes.push(class.trim().to_owned());
                 }
             }
@@ -221,7 +245,7 @@ impl Reader {
                 }
             }
             // What a browser would act on: nothing here does.
-            "click" | "interpolate" | "href" | "call" => {}
+            "click" | "interpolate" | "href" | "call" if !rest.starts_with(['-', '=', '~', '<', '&']) => {}
             // `e1@{ animate: true }`, `e1@{ curve: linear }`: how a named line moves or bends,
             // which a still, routed drawing has no use for.
             _ if statement.split_once("@{").is_some_and(|(id, _)| self.lines.contains(id.trim())) => {}
@@ -230,11 +254,16 @@ impl Reader {
         Ok(())
     }
 
+    /// The subgraph that is open, if one is.
+    fn group(&self) -> Option<usize> {
+        self.open.last().copied().flatten()
+    }
+
     /// `A --> B & C -->|words| D`: nodes, and lines from each of one set to each of the next.
     ///
     /// All of it is read before any of it is kept: a statement that makes no sense leaves nothing behind.
     fn chain(&mut self, statement: &str, chart: &mut Flowchart) -> Result<(), String> {
-        let mut cursor = Cursor { text: statement, at: 0 };
+        let mut cursor = Cursor { text: statement, at: 0, nodes: 0 };
         let mut sets = vec![cursor.set()?];
         let mut links = Vec::new();
         while let Some(link) = cursor.link()? {
@@ -275,9 +304,10 @@ impl Reader {
         for said in set {
             let node = self.node(said.id, chart)?;
             let known = &mut chart.nodes[node];
-            if let Some((text, shape)) = said.shown {
-                (known.text, known.shape) = (text, shape);
+            if let Some(text) = said.text {
+                known.text = text;
             }
+            known.shape = said.shape.unwrap_or(known.shape);
             known.classes.extend(said.classes);
             nodes.push(node);
         }
@@ -292,7 +322,7 @@ impl Reader {
         if let Some(&node) = self.named.get(id) {
             // First said outside a subgraph, then inside one: it is in that subgraph.
             if chart.nodes[node].group.is_none() {
-                chart.nodes[node].group = self.open.last().copied();
+                chart.nodes[node].group = self.group();
             }
             return Ok(node);
         }
@@ -303,7 +333,7 @@ impl Reader {
             id: id.to_owned(),
             text: text::name(id),
             shape: Shape::Box,
-            group: self.open.last().copied(),
+            group: self.group(),
             styling: Styling::default(),
             classes: Vec::new(),
         });
@@ -321,6 +351,11 @@ impl Reader {
                 styling = styling.with(class(name));
             }
             node.styling = styling;
+        }
+        for (id, name) in &self.grouped {
+            for group in chart.groups.iter_mut().filter(|group| group.id == *id) {
+                group.styling = group.styling.with(class(name));
+            }
         }
         for (id, styling) in &self.styles {
             if let Some(&node) = self.named.get(id) {
@@ -346,8 +381,9 @@ impl Reader {
 /// A node as one place in a statement says it.
 struct Said<'a> {
     id: &'a str,
-    /// Its words and its shape, when it was written with brackets.
-    shown: Option<(String, Shape)>,
+    /// Its words and its shape, where they are said here.
+    text: Option<String>,
+    shape: Option<Shape>,
     classes: Vec<String>,
 }
 
@@ -384,6 +420,15 @@ const BRACKETS: [(&str, &str, Shape); 14] = [
 struct Cursor<'a> {
     text: &'a str,
     at: usize,
+    /// How many nodes were read.
+    nodes: usize,
+}
+
+/// Where the search for what closes `text` begins: after the words, if they are quoted, which may hold it.
+fn past_quotes(text: &str) -> usize {
+    let words = text.trim_start();
+    let end = words.strip_prefix('"').and_then(|words| words.find('"'));
+    end.map_or(0, |end| text.len() - words.len() + end + 2)
 }
 
 impl<'a> Cursor<'a> {
@@ -404,12 +449,15 @@ impl<'a> Cursor<'a> {
         there
     }
 
-    /// A node: its name, then perhaps its words in brackets, then perhaps `:::class`.
-    /// `A & B[Text] & C`: one node or several.
+    /// `A & B[Text] & C`: one node or several. What follows as many as are drawn is not looked at.
     fn set(&mut self) -> Result<Vec<Said<'a>>, String> {
         let mut nodes = Vec::new();
         loop {
             nodes.push(self.node()?);
+            self.nodes += 1;
+            if self.nodes >= MOST {
+                self.at = self.text.len();
+            }
             self.skip();
             if !self.take("&") {
                 return Ok(nodes);
@@ -417,6 +465,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// A node: its name, then perhaps its words in brackets, then perhaps `:::class`.
     fn node(&mut self) -> Result<Said<'a>, String> {
         self.skip();
         let rest = self.rest();
@@ -431,27 +480,21 @@ impl<'a> Cursor<'a> {
             }
             end = at + c.len_utf8();
         }
-        // `A x--x B` and `A o--o B`: no node is named by what starts a line.
         let id = &rest[..end];
         if id.is_empty() {
             return Err(format!("expected a node at \"{}\"", text::clip(rest)));
         }
         self.at += end;
-        let mut said = Said { id, shown: None, classes: Vec::new() };
+        let mut said = Said { id, text: None, shape: None, classes: Vec::new() };
         if self.take("@{") {
             let inner = self.until("}")?;
-            said.shown = Some(attributes(inner, id));
+            (said.text, said.shape) = attributes(inner);
         } else {
             let rest = self.rest();
-            // The closer is looked for after the words, which may be quoted and hold anything.
             let closed =
                 BRACKETS.iter().filter(|(open, ..)| rest.starts_with(open)).filter_map(|&(open, close, shape)| {
                     let inner = &rest[open.len()..];
-                    let quoted = inner.trim_start().strip_prefix('"').and_then(|words| words.find('"')).map(|end| {
-                        let lead = inner.len() - inner.trim_start().len();
-                        lead + end + 2
-                    });
-                    let from = quoted.unwrap_or(0);
+                    let from = past_quotes(inner);
                     let end = inner.get(from..)?.find(close)? + from;
                     Some((open.len() + end + close.len(), text::label(&inner[..end]), shape, open.len()))
                 });
@@ -462,7 +505,7 @@ impl<'a> Cursor<'a> {
                 .map(|(used, words, shape, _)| (used, words, shape));
             if let Some((used, words, shape)) = found {
                 self.at += used;
-                said.shown = Some((words, shape));
+                (said.text, said.shape) = (Some(words), Some(shape));
             } else if BRACKETS.iter().any(|(open, ..)| rest.starts_with(open) && *open != ">") {
                 return Err(format!("the words of {id} are never closed"));
             }
@@ -533,8 +576,9 @@ impl<'a> Cursor<'a> {
                 b'.' => ".-",
                 _ => "--",
             };
-            let found =
-                rest[at..].find(closing).ok_or_else(|| format!("the line at \"{}\" never ends", text::clip(rest)))?;
+            let from = past_quotes(&rest[at..]);
+            let found = rest.get(at + from..).and_then(|after| after.find(closing));
+            let found = from + found.ok_or_else(|| format!("the line at \"{}\" never ends", text::clip(rest)))?;
             words = text::label(&rest[at..at + found]);
             at += found;
             strokes = &rest[at..at + run(at)];
@@ -558,10 +602,8 @@ impl<'a> Cursor<'a> {
         self.at += at;
         self.skip();
         if self.take("|") {
-            // Quoted words may hold a pipe: `-->|"a | b"|`.
             let rest = self.rest();
-            let quoted = rest.trim_start().strip_prefix('"').and_then(|inner| inner.find('"'));
-            let from = quoted.map_or(0, |end| rest.len() - rest.trim_start().len() + end + 2);
+            let from = past_quotes(rest);
             let close = rest.get(from..).and_then(|after| after.find('|')).ok_or("expected |")? + from;
             words = text::label(&rest[..close]);
             self.at += close + 1;
@@ -579,10 +621,10 @@ fn head(mark: u8) -> Head {
     }
 }
 
-/// A node written as `@{ shape: diamond, label: "Words" }`: its words (its name when it gives
-/// none) and its shape (a box for one that is not known).
-fn attributes(inner: &str, id: &str) -> (String, Shape) {
-    let (mut words, mut shape) = (id.to_owned(), Shape::Box);
+/// What `@{ shape: diamond, label: "Words" }` says of a node: its words, and its shape (a box for one that is
+/// not known).
+fn attributes(inner: &str) -> (Option<String>, Option<Shape>) {
+    let (mut words, mut shape) = (None, None);
     let mut rest = inner;
     while let Some((key, after)) = rest.split_once(':') {
         let after = after.trim_start();
@@ -592,9 +634,9 @@ fn attributes(inner: &str, id: &str) -> (String, Shape) {
             None => after.split_once(',').unwrap_or((after, "")),
         };
         match key.trim() {
-            "label" => words = text::label(value),
+            "label" => words = Some(text::label(value)),
             "shape" => {
-                shape = match value.trim() {
+                shape = Some(match value.trim() {
                     "rounded" | "event" => Shape::Round,
                     "stadium" | "pill" | "terminal" => Shape::Pill,
                     "subproc" | "subprocess" | "subroutine" | "fr-rect" | "framed-rectangle" => Shape::Subroutine,
@@ -611,7 +653,7 @@ fn attributes(inner: &str, id: &str) -> (String, Shape) {
                     // Mermaid's `flag` is a paper tape, a box with wavy edges: no `odd` one.
                     "odd" => Shape::Flag,
                     _ => Shape::Box,
-                }
+                });
             }
             _ => {}
         }
@@ -1002,12 +1044,68 @@ mod tests {
         let many = (0..2000).fold(String::new(), |text, n| text + &format!(" n{n} --> n{}\n", n + 1));
         let (large, problems) = parsed(&format!("flowchart TD\n{many}"));
         assert!(large.nodes.len() <= MOST && large.edges.len() <= MOST && !problems.is_empty());
-        let nested = format!("flowchart TD\n{} A --> B\n", " subgraph s\n".repeat(300));
-        assert!(parsed(&nested).0.layout(&Roughly, 800.0).width.is_finite());
+        let nested = format!("flowchart TD\n{} A --> B\n", " subgraph s\n".repeat(3_000));
+        let (nested, problems) = parsed(&nested);
+        assert!(nested.groups.len() == MOST && !problems.is_empty());
+        assert!(nested.layout(&Roughly, 800.0).width.is_finite());
+        // One too many still ends where its end is.
+        let after = format!("flowchart TD\n{} end\n A", " subgraph s\n end\n".repeat(MOST) + " subgraph s\n");
+        assert_eq!(parsed(&after).0.nodes[0].group, None);
+        // What no node is drawn for is not looked at: every search for a bracket would go through all of the rest.
+        let long = format!("flowchart TD\n {}", "A[/x]&".repeat(40_000));
+        assert_eq!(parsed(&long).0.nodes.len(), 1);
         for odd in ["--", "-->", "A --", "A -->|", "A[", "A@{", "&", "A & ", "::: x", "A:::", "o--o", "é-->ü"] {
             let (chart, _) = parsed(&format!("flowchart TD\n {odd}"));
             assert!(chart.layout(&Roughly, 800.0).width.is_finite(), "{odd}");
         }
+    }
+
+    #[test]
+    fn a_node_is_said_again_a_piece_at_a_time() {
+        let (chart, problems) = parsed(
+            "flowchart LR\n A[Start] --> B{Sure?}\n A@{ shape: stadium }\n B@{ label: \"Quite?\" }\n C@{ shape: cyl }",
+        );
+        assert_eq!(problems, []);
+        let nodes: Vec<(&str, Shape)> = chart.nodes.iter().map(|node| (node.text.as_str(), node.shape)).collect();
+        assert_eq!(nodes, [("Start", Shape::Pill), ("Quite?", Shape::Decision), ("C", Shape::Database)]);
+    }
+
+    #[test]
+    fn a_semicolon_ends_a_statement_and_not_a_character() {
+        let (chart, problems) = parsed(
+            "graph LR; A{x &lt; 5} --> B[R&amp;D #9829;]; B --> call\n style A fill:#fff; style B fill:#000\n call --> A &B; C --> A",
+        );
+        assert_eq!((problems, chart.direction), (Vec::new(), Direction::Right));
+        assert_eq!((chart.nodes[0].text.as_str(), chart.nodes[1].text.as_str()), ("x < 5", "R&D \u{2665}"));
+        assert_eq!((chart.nodes.len(), chart.edges.len()), (4, 5));
+        assert_eq!(chart.nodes[1].styling.fill, Some(Paint::Rgb(0, 0, 0)));
+        let (_, problems) = parsed("\ngraph LR; A --> B; what is this");
+        assert_eq!(problems.iter().map(|problem| problem.line).collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn the_words_of_a_line_from_a_node_to_itself_lie_on_nothing_else() {
+        for direction in ["TD", "LR"] {
+            for (before, after) in
+                [("", ""), ("subgraph g\n direction LR\n", "\n end"), ("subgraph g\n direction TB\n", "\n end")]
+            {
+                let (chart, problems) = parsed(&format!(
+                    "flowchart {direction}\n {before} R --> A\n R --> B\n A -->|try it again later| A\n A -->|or never| A\n A --> C{after}"
+                ));
+                assert_eq!(problems, []);
+                chart.layout(&Roughly, 800.0).assert_words_apart(0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_class_for_a_subgraph_is_the_subgraphs() {
+        let (chart, problems) = parsed(
+            "flowchart LR\n classDef hot fill:#f00,stroke:#0f0\n subgraph one\n A\n end\n class one hot\n style one stroke:#00f",
+        );
+        assert_eq!((problems, chart.nodes.len()), (Vec::new(), 1));
+        let styling = chart.groups[0].styling;
+        assert_eq!((styling.fill, styling.stroke), (Some(Paint::Rgb(255, 0, 0)), Some(Paint::Rgb(0, 0, 255))));
     }
 
     #[test]
@@ -1050,6 +1148,10 @@ mod tests {
     fn quoted_words_between_pipes_may_hold_a_pipe() {
         let (chart, problems) = parsed("flowchart LR\n A -->|\"a | b\"| B");
         assert_eq!((problems, chart.edges[0].text.as_str()), (Vec::new(), "a | b"));
+        // Nor do the words of a line end it.
+        let (chart, problems) = parsed("flowchart LR\n A -- \"push --force\" --> B == \"a == b\" ==> C");
+        let words: Vec<&str> = chart.edges.iter().map(|edge| edge.text.as_str()).collect();
+        assert_eq!((problems, words), (Vec::new(), vec!["push --force", "a == b"]));
     }
 
     #[test]

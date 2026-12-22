@@ -237,13 +237,11 @@ fn read(source: &mut Source, title: &mut String) -> Sequence {
 }
 
 /// A line's statements: a `;` ends one, as it does in Mermaid, except the one that closes a
-/// character's code (`#9829;`, `#59;` for a `;` in words).
+/// character's code (`#59;` for a `;` in words).
 fn statements(line: &str) -> Vec<&str> {
     let (mut parts, mut start) = (Vec::new(), 0);
     for (at, _) in line.match_indices(';') {
-        let before = &line[start..at];
-        let code = before.rfind('#').map(|hash| &before[hash + 1..]);
-        if code.is_some_and(|code| (1..=8).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric())) {
+        if text::in_code(&line[start..at]) {
             continue;
         }
         parts.push(line[start..at].trim());
@@ -1607,10 +1605,10 @@ mod tests {
         let ends: Vec<(usize, usize, bool)> = messages(&chart).iter().map(|m| (m.from, m.to, m.wake.1)).collect();
         assert_eq!(ends, [(2, 0, false), (0, 2, true)]);
         // A character's code ends with a `;` that ends no statement.
-        let (chart, problems) = parsed("A->>B: I #9829; you #59; more; B->>A: ok");
+        let (chart, problems) = parsed("A->>B: I #9829; you #59; more; B->>A: 1 &lt; 2");
         assert_eq!(problems, []);
         let words: Vec<&str> = messages(&chart).iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(words, ["I \u{2665} you ; more", "ok"]);
+        assert_eq!(words, ["I \u{2665} you ; more", "1 < 2"]);
         // Half arrowheads, either way, and numbers that count in parts.
         let (chart, problems) = parsed("autonumber 1.5 0.25\nA-|\\B: a\nA--//B: b\nA/|-B: c\nA//--B: d\nA->>B: e");
         assert_eq!(problems, []);

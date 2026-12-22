@@ -97,7 +97,22 @@ fn entity(lead: char, after: &str) -> Option<(char, usize)> {
     let end = after.find(';').filter(|end| *end <= 8)?;
     let name = &after[..end];
     let numbered = |digits: &str, radix| u32::from_str_radix(digits, radix).ok().and_then(char::from_u32);
-    let decoded = match name {
+    let decoded = if let Some(decoded) = named(name) {
+        decoded
+    } else {
+        // By number: `#35;` as Mermaid writes it, `&#35;` and `&#x23;` as HTML does.
+        let digits = if lead == '&' { name.strip_prefix('#')? } else { name };
+        match digits.strip_prefix(['x', 'X']) {
+            Some(hex) => numbered(hex, 16)?,
+            None => numbered(digits, 10)?,
+        }
+    };
+    (!decoded.is_control()).then_some((decoded, end + 1))
+}
+
+/// The character an entity gives by name.
+fn named(name: &str) -> Option<char> {
+    Some(match name {
         "quot" => '"',
         "amp" => '&',
         "lt" => '<',
@@ -107,16 +122,16 @@ fn entity(lead: char, after: &str) -> Option<(char, usize)> {
         "colon" => ':',
         "semi" => ';',
         "hash" => '#',
-        _ => {
-            // By number: `#35;` as Mermaid writes it, `&#35;` and `&#x23;` as HTML does.
-            let digits = if lead == '&' { name.strip_prefix('#')? } else { name };
-            match digits.strip_prefix(['x', 'X']) {
-                Some(hex) => numbered(hex, 16)?,
-                None => numbered(digits, 10)?,
-            }
-        }
-    };
-    (!decoded.is_control()).then_some((decoded, end + 1))
+        _ => return None,
+    })
+}
+
+/// Whether a `;` after `before` closes a character's code (`#9829;`, `&lt;`) and so ends no statement.
+#[must_use]
+pub fn in_code(before: &str) -> bool {
+    let after = |lead: char| before.rfind(lead).map(|at| &before[at + 1..]);
+    let short = |code: &str| (1..=8).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric());
+    after('#').is_some_and(short) || after('&').and_then(named).is_some()
 }
 
 /// A name shown as it was written (what a node is called, where it was given no words of its
@@ -253,8 +268,11 @@ impl Styling {
                     styling.width = width.map(|width| width.clamp(0.5, 6.0)).or(styling.width);
                 }
                 "stroke-dasharray" => {
-                    let first =
-                        value.split([' ', ',']).next().and_then(|dash| dash.trim_end_matches("px").parse::<f32>().ok());
+                    // `5 5`, or `9\,5` as Mermaid has a comma written here.
+                    let first = value
+                        .split([' ', '\\'])
+                        .next()
+                        .and_then(|dash| dash.trim_end_matches("px").parse::<f32>().ok());
                     styling.dash = match first {
                         Some(dash) if dash <= 0.0 => Some(Dash::Solid),
                         Some(dash) if dash < 3.0 => Some(Dash::Dotted),
@@ -324,6 +342,7 @@ mod tests {
         let over = read.with(Styling::read("fill:none,stroke-dasharray:1,stroke-width:NaN,stroke:nonsense"));
         assert_eq!((over.fill, over.dash, over.width), (Some(Paint::None), Some(Dash::Dotted), Some(6.0)));
         assert_eq!(over.stroke, read.stroke, "what names no colour changes nothing");
+        assert_eq!(Styling::read("stroke-dasharray: 9\\,5,fill:#f96").dash, Some(Dash::Dashed));
         assert_eq!(Styling::read("just words, no:properties; :"), Styling::default());
     }
 }
