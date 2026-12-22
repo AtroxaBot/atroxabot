@@ -1593,8 +1593,6 @@ mod tests {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             permission_mode: String::new(),
-            api_key_source: String::new(),
-            claude_code_version: String::new(),
             raw,
         })
     }

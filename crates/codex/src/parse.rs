@@ -247,7 +247,6 @@ pub(crate) fn token_usage(usage: &Value) -> TokenUsage {
         cached_input: number(usage, "cachedInputTokens"),
         cache_write_input: number(usage, "cacheWriteInputTokens"),
         output: number(usage, "outputTokens"),
-        reasoning_output: number(usage, "reasoningOutputTokens"),
         total: number(usage, "totalTokens"),
     }
 }
@@ -451,7 +450,6 @@ pub(crate) fn request(request_id: String, method: &str, params: Value) -> Asked 
                     id: text(question, "id"),
                     header: text(question, "header"),
                     question: text(question, "question"),
-                    is_other: flag(question, "isOther"),
                     is_secret: flag(question, "isSecret"),
                     options: items(question, "options")
                         .iter()
@@ -903,22 +901,8 @@ mod tests {
             "last":{"totalTokens":300,"inputTokens":250,"cachedInputTokens":200,"cacheWriteInputTokens":0,
             "outputTokens":50,"reasoningOutputTokens":30},"modelContextWindow":272000}}}"#;
         let expected = Event::TokenUsage {
-            last: TokenUsage {
-                input: 250,
-                cached_input: 200,
-                cache_write_input: 0,
-                output: 50,
-                reasoning_output: 30,
-                total: 300,
-            },
-            total: TokenUsage {
-                input: 1000,
-                cached_input: 800,
-                cache_write_input: 50,
-                output: 200,
-                reasoning_output: 120,
-                total: 1200,
-            },
+            last: TokenUsage { input: 250, cached_input: 200, cache_write_input: 0, output: 50, total: 300 },
+            total: TokenUsage { input: 1000, cached_input: 800, cache_write_input: 50, output: 200, total: 1200 },
             context_window: Some(272_000),
         };
         assert_eq!(event(usage), expected);
@@ -1136,7 +1120,6 @@ mod tests {
             id: "db".into(),
             header: "Database".into(),
             question: "Which one?".into(),
-            is_other: true,
             is_secret: false,
             options: vec![("SQLite".into(), "a file".into()), ("Postgres".into(), "a server".into())],
         };
@@ -1144,7 +1127,6 @@ mod tests {
             id: "key".into(),
             header: "Key".into(),
             question: "The key?".into(),
-            is_other: false,
             is_secret: true,
             options: Vec::new(),
         };

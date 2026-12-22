@@ -179,8 +179,6 @@ pub enum Decision {
 pub struct Info {
     /// The binary's version, e.g. `0.167.1`.
     pub version: String,
-    /// The folder holding the account's configuration and conversations (`CODEX_HOME`).
-    pub codex_home: String,
     /// The account the binary is signed in to; `None` when it is not.
     pub account: Option<Account>,
     /// Whether the configured model provider needs a sign-in.
@@ -640,8 +638,6 @@ pub struct TokenUsage {
     pub cache_write_input: u64,
     /// Output tokens, reasoning included.
     pub output: u64,
-    /// Output tokens spent on reasoning.
-    pub reasoning_output: u64,
     /// Input and output together.
     pub total: u64,
 }
@@ -728,8 +724,6 @@ pub struct Question {
     pub header: String,
     /// The question.
     pub question: String,
-    /// Whether an answer in the user's own words is welcome besides the options.
-    pub is_other: bool,
     /// Whether the answer is a secret and should not be shown as typed.
     pub is_secret: bool,
     /// The answers to choose from, each a label and a description; empty for a free answer.

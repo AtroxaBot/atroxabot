@@ -568,10 +568,6 @@ pub struct Init {
     pub mcp_servers: Vec<(String, String)>,
     /// The permission mode, in the binary's spelling.
     pub permission_mode: String,
-    /// Where the binary says its API credential came from (`apiKeySource`); `none` for a claude.ai sign-in.
-    pub api_key_source: String,
-    /// The binary's version.
-    pub claude_code_version: String,
     /// The whole message.
     pub raw: Value,
 }

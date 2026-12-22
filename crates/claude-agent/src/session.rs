@@ -1041,11 +1041,9 @@ mod tests {
                 Event::Init(seen) => {
                     println!("init keys: {:?}", seen.raw.as_object().unwrap().keys().collect::<Vec<_>>());
                     println!(
-                        "init: model={} permissionMode={} apiKeySource={} version={} tools={} mcp={:?}",
+                        "init: model={} permissionMode={} tools={} mcp={:?}",
                         seen.model,
                         seen.permission_mode,
-                        seen.api_key_source,
-                        seen.claude_code_version,
                         seen.tools.len(),
                         seen.mcp_servers
                     );

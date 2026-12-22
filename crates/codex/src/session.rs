@@ -436,7 +436,6 @@ impl Probe {
         let limits = self.ask("account/rateLimits/read", Value::Null).ok();
         Ok(Info {
             version: parse::version_of(&text(&hello, "userAgent")),
-            codex_home: text(&hello, "codexHome"),
             account,
             requires_auth,
             models,
@@ -524,15 +523,12 @@ mod tests {
     fn live_info_and_ready() {
         let options = live_options();
         let info = info(&options, Duration::from_secs(60)).unwrap();
-        println!(
-            "info: version={} home={} account={:?} requires_auth={}",
-            info.version, info.codex_home, info.account, info.requires_auth
-        );
+        println!("info: version={} account={:?} requires_auth={}", info.version, info.account, info.requires_auth);
         println!("limits: {:?}", info.limits);
         for model in &info.models {
             println!("model: {model:?}");
         }
-        assert!(!info.version.is_empty() && !info.codex_home.is_empty());
+        assert!(!info.version.is_empty());
         assert!(!info.models.is_empty());
         assert!(info.models.iter().all(|model| !model.id.is_empty() && !model.name.is_empty()));
 

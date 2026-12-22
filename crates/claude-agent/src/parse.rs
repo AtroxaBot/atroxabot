@@ -380,8 +380,6 @@ fn system(data: Value) -> Parsed {
                 .map(|server| (text(server, "name"), text(server, "status")))
                 .collect(),
             permission_mode: text(&data, "permissionMode"),
-            api_key_source: text(&data, "apiKeySource"),
-            claude_code_version: text(&data, "claude_code_version"),
             raw: data,
         }),
         "api_retry" => {
@@ -728,8 +726,6 @@ mod tests {
             [("docs".to_owned(), "connected".to_owned()), ("x".to_owned(), String::new()), Default::default()];
         assert_eq!(init.mcp_servers, servers);
         assert_eq!(init.permission_mode, "default");
-        assert_eq!(init.api_key_source, "none");
-        assert_eq!(init.claude_code_version, "2.1.322");
         assert_eq!(init.raw["slash_commands"], json!([]));
     }
 
