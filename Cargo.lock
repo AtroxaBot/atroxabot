@@ -152,7 +152,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "atroxabot"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "arboard",
  "atroxabot-core",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "atroxabot-acp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-cli",
  "serde_json",
@@ -182,14 +182,14 @@ dependencies = [
 
 [[package]]
 name = "atroxabot-antigravity"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-acp",
 ]
 
 [[package]]
 name = "atroxabot-claude-agent"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-cli",
  "serde_json",
@@ -197,14 +197,14 @@ dependencies = [
 
 [[package]]
 name = "atroxabot-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "atroxabot-codex"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-cli",
  "serde_json",
@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "atroxabot-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-acp",
  "atroxabot-antigravity",
@@ -233,18 +233,18 @@ dependencies = [
 
 [[package]]
 name = "atroxabot-diagram"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "atroxabot-grok"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-acp",
 ]
 
 [[package]]
 name = "atroxabot-mcp"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "atroxabot-cli",
  "serde_json",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "atroxabot-voice"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cpal",
  "serde_json",
