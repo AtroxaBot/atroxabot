@@ -787,7 +787,7 @@ impl Chart for Flowchart {
         let end = |node: usize| stands_for[node].map_or(End::Node(node), End::Group);
         let graph = Graph {
             direction: self.direction,
-            // A node that only stands for a subgraph takes no room.
+            // A node that only stands for a subgraph has no size.
             nodes: (0..self.nodes.len())
                 .map(|node| Node {
                     size: if stands_for[node].is_some() { (0.0, 0.0) } else { sizes[node] },

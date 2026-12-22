@@ -128,7 +128,7 @@ pub fn part(nth: usize) -> Role {
 }
 
 /// What the nth group of a diagram stands on: a breath of the nth colour, so that the groups
-/// are told apart at a glance. Past the theme's colours it is the grey every group had.
+/// are told apart at a glance. Past the theme's colours it is a grey.
 #[must_use]
 pub fn group_ground(nth: usize) -> Paint {
     Paint::Role(Role::Tint(u8::try_from(nth).unwrap_or(u8::MAX)))

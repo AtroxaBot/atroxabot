@@ -474,8 +474,7 @@ struct Entry<'a> {
     size: (f32, f32),
 }
 
-/// The legend's entries in rows no wider than `room`: each row's entries with where they start
-/// in it, and the size of it all.
+/// The legend's entries in rows, each with where it starts in its row.
 type Rows<'a> = Vec<Vec<(f32, &'a Entry<'a>)>>;
 
 /// Lays out the legend in rows no wider than `room`.
@@ -753,7 +752,7 @@ impl XyChart {
         let top = head + if written.is_some() { (line_h * 0.5).ceil() } else { 0.0 };
         let plot = Rect::new(left, top, plot_w, PLOT_TALL);
         let y_of = |value: f64| (plot.bottom() - frame.scale.along(value) * plot.h).round();
-        // A line one pixel wide is sharp when it lies between two rows of pixels.
+        // A line one pixel wide is sharp when its middle is the middle of a row of pixels.
         let zero = y_of(0.0_f64.clamp(frame.scale.low, frame.scale.high)) + 0.5;
 
         for (tick, name) in &ticks {

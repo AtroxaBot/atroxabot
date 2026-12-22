@@ -305,7 +305,7 @@ impl Mindmap {
         let mut right = 0.0;
         for split in 0..=children.len() {
             let differ = (right - (total - right)).abs();
-            // The right side takes the first child, and the one that would tip the balance.
+            // Of two splits as even, the one that gives the right side fewer; one child at least.
             if split > 0 && differ < best.1 - 0.5 {
                 best = (split, differ);
             }

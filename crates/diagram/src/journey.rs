@@ -3,7 +3,7 @@
 //!
 //! What is read: `title`, `section Name`, and tasks `Task name: score: Actor, Actor`. A score is
 //! a number from 1 to 5: one outside that is kept at the nearer end, and said. A task's actors
-//! are dots in its column, each actor in a grey of its own, named in a legend.
+//! are dots in its column, each actor in a colour of its own, named in a legend.
 
 use std::collections::HashMap;
 
@@ -391,7 +391,7 @@ mod tests {
                 let scene = chart.layout(&Roughly, width);
                 let found = scene.word_boxes();
                 scene.assert_words_apart(0.0);
-                // No words lie on an actor's grey.
+                // No words lie on an actor's dot.
                 for item in &scene.items {
                     if let Item::Rect { rect, fill: crate::Paint::Role(Role::Part(_)), .. } = item {
                         assert!(found.iter().all(|(_, words)| !words.overlaps(*rect)));
