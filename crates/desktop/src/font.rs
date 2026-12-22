@@ -16,6 +16,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -49,14 +50,54 @@ impl FontId {
 /// A colour-glyph layer: glyph id and its colour, or `None` for "text colour".
 pub type Layer = (u16, Option<[u8; 4]>);
 
+/// A table looked up for every glyph that is laid out or drawn, thousands of times a frame.
+pub type GlyphMap<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
+
+/// Hashes the few small numbers a glyph goes by, each folded in with one multiplication. Keys that are made
+/// to collide would slow it down, which the standard hasher prevents: a font has too few glyphs for that.
+#[derive(Default)]
+pub struct Numbers(u64);
+
+impl Numbers {
+    fn fold(&mut self, number: u64) {
+        self.0 = (self.0 ^ number).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+    }
+}
+
+impl Hasher for Numbers {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.fold(u64::from(byte));
+        }
+    }
+
+    fn write_u8(&mut self, number: u8) {
+        self.fold(u64::from(number));
+    }
+
+    fn write_u16(&mut self, number: u16) {
+        self.fold(u64::from(number));
+    }
+
+    fn write_u32(&mut self, number: u32) {
+        self.fold(u64::from(number));
+    }
+}
+
 /// One parsed face with the lookups the layout needs.
 pub struct Face {
     inner: ttf_parser::Face<'static>,
+    /// The glyphs of the first characters of Unicode, nearly all that is written: zero where there is none.
+    latin: Box<[u16]>,
     /// GPOS lookups behind the `kern` feature.
     kern_lookups: Vec<u16>,
     /// GSUB lookups behind ligature-forming features.
     liga_lookups: Vec<u16>,
-    kern_cache: RefCell<HashMap<u32, i16>>,
+    kern_cache: RefCell<GlyphMap<u32, i16>>,
 }
 
 impl Face {
@@ -75,12 +116,17 @@ impl Face {
         };
         let kern_lookups = lookups(face.tables().gpos, &[b"kern"]);
         let liga_lookups = lookups(face.tables().gsub, &[b"ccmp", b"liga", b"rlig", b"clig"]);
-        Some(Self { inner: face, kern_lookups, liga_lookups, kern_cache: RefCell::default() })
+        let latin = (0..=u8::MAX).map(|c| face.glyph_index(char::from(c)).map_or(0, |glyph| glyph.0)).collect();
+        Some(Self { inner: face, latin, kern_lookups, liga_lookups, kern_cache: RefCell::default() })
     }
 
     /// Glyph for `c`, if the face has one.
     pub fn glyph(&self, c: char) -> Option<u16> {
-        self.inner.glyph_index(c).map(|g| g.0).filter(|&g| g != 0)
+        match self.latin.get(c as usize) {
+            Some(&glyph) => Some(glyph),
+            None => self.inner.glyph_index(c).map(|g| g.0),
+        }
+        .filter(|&g| g != 0)
     }
 
     /// Font units per em.
@@ -351,7 +397,7 @@ pub struct Fonts {
     embedded: [Face; FontId::EMBEDDED],
     fallbacks: Vec<Fallback>,
     /// Resolution results for characters the requested face lacks.
-    resolved: RefCell<HashMap<(FontId, char), (FontId, u16)>>,
+    resolved: RefCell<GlyphMap<(FontId, char), (FontId, u16)>>,
     /// Whether what is private in a text is laid out as dots (streamer mode).
     veiled: Cell<bool>,
     /// What the user is called on this computer, as their home folder is named.

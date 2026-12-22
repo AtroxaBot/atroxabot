@@ -7,13 +7,12 @@
 //! `font.rs`. Emoji sequences collapse into single ligature glyphs, and lines
 //! may break between CJK characters, which have no spaces.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
 use crate::atlas::{NO_SHELF, Shelves};
 pub use crate::font::{FontId, Fonts};
-use crate::font::{Layer, is_cjk, is_emoji_joiner, is_invisible, is_regional_indicator};
+use crate::font::{GlyphMap, Layer, is_cjk, is_emoji_joiner, is_invisible, is_regional_indicator};
 use crate::raster::Bitmap;
 
 /// Side length of the square R8 glyph atlas texture. 2048 is the largest
@@ -259,21 +258,18 @@ impl TextLayout {
             wrap_at: None,
             prev: None,
         };
-        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut chars = text.char_indices().peekable();
         // What streamer mode hides, as dots that all stand where it starts: a place in the text stays one.
         let hidden = fonts.hidden(text);
         let mut veil = 0;
         let mut span = 0;
-        let mut i = 0;
-        while i < chars.len() {
-            let (byte, ch) = chars[i];
+        while let Some((byte, ch)) = chars.next() {
             while span < spans.len() && spans[span].0.end <= byte {
                 span += 1;
             }
             let run_index = if spans.get(span).is_some_and(|(r, _)| r.start <= byte) { span + 1 } else { 0 };
             let run = runs[run_index];
             let run_index = run_index as u16;
-            i += 1;
             if ch == '\n' {
                 b.newline(byte);
                 continue;
@@ -294,7 +290,7 @@ impl TextLayout {
                 }
                 continue;
             }
-            let next = chars.get(i).map(|&(_, c)| c);
+            let next = chars.peek().map(|&(_, c)| c);
             let (font, index) = fonts.resolve(run.font, if ch == '\t' { ' ' } else { ch }, next);
             if font != FontId::EMOJI {
                 b.push(font, index, run_index, glyph_px, byte, ch);
@@ -305,14 +301,15 @@ impl TextLayout {
             // second half of a flag all belong to the first character.
             let face = fonts.face(font);
             let mut sequence = vec![index];
-            while let Some(&(_, c)) = chars.get(i) {
-                let prev = chars[i - 1].1;
+            let mut prev = ch;
+            while let Some(&(_, c)) = chars.peek() {
                 let flag_pair = is_regional_indicator(ch) && is_regional_indicator(c) && sequence.len() == 1;
                 if !(is_emoji_joiner(c) || prev == '\u{200D}' || flag_pair) {
                     break;
                 }
                 sequence.extend(face.glyph(c));
-                i += 1;
+                prev = c;
+                chars.next();
             }
             let mut k = 0;
             while k < sequence.len() {
@@ -565,11 +562,11 @@ pub struct Upload {
 /// single frame needs more than the whole atlas is it wiped and the frame
 /// redrawn.
 pub struct GlyphAtlas {
-    entries: HashMap<(FontId, u16, u32), AtlasEntry>,
+    entries: GlyphMap<(FontId, u16, u32), AtlasEntry>,
     /// Marks that are no font's glyphs (logos), by the caller's key and their size.
-    marks: HashMap<(u16, u32), AtlasEntry>,
+    marks: GlyphMap<(u16, u32), AtlasEntry>,
     /// Colour layers per glyph (`None`: not a colour glyph).
-    layers: HashMap<(FontId, u16), Option<Rc<[Layer]>>>,
+    layers: GlyphMap<(FontId, u16), Option<Rc<[Layer]>>>,
     shelves: Shelves,
     /// Rasterised glyphs not yet copied to the GPU texture.
     pub uploads: Vec<Upload>,
@@ -578,9 +575,9 @@ pub struct GlyphAtlas {
 impl Default for GlyphAtlas {
     fn default() -> Self {
         Self {
-            entries: HashMap::new(),
-            marks: HashMap::new(),
-            layers: HashMap::new(),
+            entries: GlyphMap::default(),
+            marks: GlyphMap::default(),
+            layers: GlyphMap::default(),
             shelves: Shelves::new(ATLAS_SIZE),
             uploads: Vec::new(),
         }
