@@ -661,7 +661,7 @@ impl OwnLine {
             }
         }
         if self.marking && (ui.pressed || ui.clicks < 2) {
-            let at = layout.hit(ui.mouse.0 - origin.0, ui.mouse.1.clamp(text.y, text.bottom() - 1.0) - origin.1);
+            let at = layout.caret_at(ui.mouse.0 - origin.0, ui.mouse.1.clamp(text.y, text.bottom() - 1.0) - origin.1);
             editor.set_cursor(at, !ui.pressed || ui.mods.shift_key());
             if ui.pressed && ui.clicks == 2 {
                 editor.select_word();

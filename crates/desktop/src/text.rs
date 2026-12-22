@@ -422,7 +422,8 @@ impl TextLayout {
             let (start, end) = (line.byte_start as usize, line.byte_end as usize);
             let (s, e) = (from.max(start), to.min(end));
             let past_line = to > end || continues;
-            if s > e || (s == e && !past_line) {
+            // What begins at a wrapped line's end is all on the next.
+            if s > e || (s == e && (!past_line || self.wraps(row))) {
                 return None;
             }
             let tail = if past_line && e == end { 6.0 } else { 0.0 };
@@ -430,11 +431,33 @@ impl TextLayout {
         })
     }
 
+    /// Whether line `row` goes on in the next for want of room, not for a line break.
+    fn wraps(&self, row: usize) -> bool {
+        self.lines.get(row + 1).is_some_and(|next| next.byte_start == self.lines[row].byte_end)
+    }
+
+    /// The line closest to the logical `y`.
+    fn row_at(&self, y: f32) -> usize {
+        ((y / self.line_height()).floor().max(0.0) as usize).min(self.lines.len() - 1)
+    }
+
+    /// Where a caret put at the logical point `(x, y)` goes. Past the end of a wrapped line that is before
+    /// the blank it wrapped at: after it, the caret would stand on the next line.
+    #[must_use]
+    pub fn caret_at(&self, x: f32, y: f32) -> usize {
+        let (at, row) = (self.hit(x, y), self.row_at(y));
+        let line = self.lines[row];
+        if at != line.byte_end as usize || !self.wraps(row) {
+            return at;
+        }
+        let last = self.glyphs[line.start as usize..line.end as usize].last();
+        last.filter(|glyph| glyph.space).map_or(at, |glyph| glyph.byte as usize)
+    }
+
     /// Byte offset closest to the logical point `(x, y)`.
     #[must_use]
     pub fn hit(&self, x: f32, y: f32) -> usize {
-        let row = ((y / self.line_height()).floor().max(0.0) as usize).min(self.lines.len() - 1);
-        let line = self.lines[row];
+        let line = self.lines[self.row_at(y)];
         let x = x * self.scale;
         self.glyphs[line.start as usize..line.end as usize]
             .iter()
@@ -824,6 +847,22 @@ mod tests {
         // start of the next line (which shares that byte).
         assert!(spans.iter().all(|(x0, x1, _)| x1 > x0), "{spans:?}");
         assert!(spans[0].1 > 50.0, "{spans:?}");
+        // One that begins with the second line leaves nothing at the end of the first.
+        let second = l.line_spans().nth(1).unwrap().0;
+        assert_eq!(l.selection_spans(second, text.len(), false).count(), l.line_count() - 1);
+    }
+
+    #[test]
+    fn a_caret_put_past_a_wrapped_lines_end_stays_on_it() {
+        let l = layout("hello world hello world\nand on", Some(100.0));
+        assert!(l.line_count() > 2);
+        for (_, _, y) in l.line_spans() {
+            let at = l.caret_at(500.0, y + 1.0);
+            assert!((l.caret(at).1 - y).abs() < 0.01, "byte {at} for the line at {y}");
+        }
+        // A click in the middle of a line is where it was, and the text's end is its end.
+        assert_eq!(l.caret_at(0.0, 1.0), 0);
+        assert_eq!(l.caret_at(500.0, 500.0), 30);
     }
 
     #[test]

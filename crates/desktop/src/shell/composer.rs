@@ -395,7 +395,7 @@ impl Shell {
         // Mouse: click to place the caret, drag to select. Past the top or the bottom of what shows, the
         // line at that edge is marked to, and the draft scrolls on under it.
         let (first, last) = (text_area.y, text_area.bottom() - 1.0);
-        let hit = |ui: &Ui| layout.hit(ui.mouse.0 - origin.0, ui.mouse.1.clamp(first, last) - origin.1);
+        let hit = |ui: &Ui| layout.caret_at(ui.mouse.0 - origin.0, ui.mouse.1.clamp(first, last) - origin.1);
         let beyond = past(ui.mouse.1, first, last);
         if composer.selecting && !ui.pressed && ui.down && ui.clicks < 2 && beyond != 0.0 {
             composer.scroll.nudge(beyond * ui.dt * DRAG_SCROLL);

@@ -561,7 +561,7 @@ pub fn move_line(editor: &mut Editor, layout: &TextLayout, up: bool, select: boo
     } else if target > layout.height() {
         editor.text().len()
     } else {
-        layout.hit(x, target)
+        layout.caret_at(x, target)
     };
     editor.set_cursor(byte, select);
 }

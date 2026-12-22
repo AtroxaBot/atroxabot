@@ -174,7 +174,7 @@ impl Fields {
         // At the box's edge when the mouse is past it: what shows there is what is marked.
         let byte_at = |ui: &Ui| {
             let x = if single { ui.mouse.0.clamp(left, left + inner) } else { ui.mouse.0 };
-            layout.hit(x - origin.0, ui.mouse.1 - origin.1)
+            layout.caret_at(x - origin.0, ui.mouse.1 - origin.1)
         };
         let hovered = interactive && ui.hovered(rect);
         if hovered {
