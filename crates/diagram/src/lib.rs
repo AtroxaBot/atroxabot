@@ -155,6 +155,8 @@ pub struct Line<'a> {
 /// kind, without comments, directives and empty lines.
 #[derive(Debug)]
 pub struct Source<'a> {
+    /// The number of the line that names the kind, counted from 1.
+    pub number: usize,
     /// What stands after the kind on the first line (`TD` of `flowchart TD`).
     pub header: &'a str,
     /// The lines to read.
@@ -196,10 +198,11 @@ impl Diagram {
         }
         if !self.title.is_empty() {
             scene.fit(measure, 0.0);
-            let (_, tall) = measure.text(&self.title, Font::TITLE, Some(width));
+            let wrap = Some(scene.width.max(width - 2.0 * MARGIN));
+            let (_, tall) = measure.text(&self.title, Font::TITLE, wrap);
             scene.shift(0.0, tall + 12.0);
             let at = Point::new(scene.width.max(1.0) * 0.5, 0.0);
-            scene.text_at(at, (Align::Middle, Align::Start), self.title.clone(), Font::TITLE, Role::Ink, None);
+            scene.text_at(at, (Align::Middle, Align::Start), self.title.clone(), Font::TITLE, Role::Ink, wrap);
         }
         scene.fit(measure, MARGIN);
         scene
@@ -238,12 +241,17 @@ fn read(text: &str) -> Option<(Kind, String, Source<'_>)> {
     let mut title = String::new();
     let mut lines = Vec::new();
     let mut matter = None;
-    // Inside `accDescr { … }`: a description for readers, over as many lines as it takes.
-    let mut described = false;
+    // Inside `accDescr { … }`, a description for readers, or a directive `%%{ … }%%`, over as many lines as
+    // it takes: what ends it.
+    let mut until = None;
     for (index, raw) in text.lines().enumerate().take(LINES) {
         let trimmed = raw.trim();
-        if described {
-            described = !trimmed.contains('}');
+        if let Some(end) = until {
+            until = Some(end).filter(|end| !trimmed.contains(end));
+            continue;
+        }
+        if trimmed.starts_with("%%{") && !trimmed.contains("}%%") {
+            until = Some("}%%");
             continue;
         }
         // The front matter: lines between two `---` at the very top; only its title is read.
@@ -261,7 +269,8 @@ fn read(text: &str) -> Option<(Kind, String, Source<'_>)> {
         }
         let said = uncommented(trimmed);
         if said.is_empty() || said.starts_with("accTitle") || said.starts_with("accDescr") {
-            described = said.starts_with("accDescr") && said.contains('{') && !said.contains('}');
+            let open = said.starts_with("accDescr") && said.contains('{') && !said.contains('}');
+            until = open.then_some("}");
             continue;
         }
         let indent = raw.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum();
@@ -271,7 +280,8 @@ fn read(text: &str) -> Option<(Kind, String, Source<'_>)> {
     let (word, header) = first.text.split_once(char::is_whitespace).unwrap_or((first.text, ""));
     // `stateDiagram-v2`, `pie title Pets`, `pie showData`.
     let kind = Kind::named(word.trim_end_matches(':'))?;
-    Some((kind, title, Source { header: header.trim(), lines: lines.split_off(1), problems: Vec::new() }))
+    let header = header.trim();
+    Some((kind, title, Source { number: first.number, header, lines: lines.split_off(1), problems: Vec::new() }))
 }
 
 /// A line without the comment that ends it (`%% …`) and without a directive (`%%{ … }%%`).
@@ -330,6 +340,21 @@ mod tests {
         );
         assert_eq!(uncommented("A[\"never closed] --> B %% é"), "A[\"never closed] --> B %% é");
         assert_eq!(uncommented("é\t%% said"), "é");
+    }
+
+    #[test]
+    fn a_long_title_is_drawn_in_the_lines_it_was_measured_in() {
+        let text = format!("pie title {}\n \"One\" : 1", "What came of it all ".repeat(12));
+        let scene = parse(&text).unwrap().layout(&Roughly, 400.0);
+        assert!(scene.width < 402.0, "{}", scene.width);
+        scene.assert_words_apart(0.0);
+    }
+
+    #[test]
+    fn a_directive_over_several_lines_is_not_the_diagram() {
+        let text = "%%{init: {\n  'theme': 'base',\n  'flowchart': {'curve': 'linear'}\n}}%%\nflowchart LR\n  A --> B";
+        let (kind, _, source) = read(text).unwrap();
+        assert_eq!((kind, source.number, source.lines.len()), (Kind::Flowchart, 5, 1));
     }
 
     #[test]
