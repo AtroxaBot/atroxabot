@@ -248,14 +248,14 @@ impl Renderer {
     }
 
     /// What it draws through, to say beside a measurement.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn through(&self) -> String {
         let info = self.device.adapter_info();
         format!("{:?} on {}", info.backend, info.name)
     }
 
     /// Waits until the GPU has done all it was given: the last frame then has its place on the screen.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn finish(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }

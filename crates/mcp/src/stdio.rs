@@ -218,11 +218,10 @@ fn keep_end(mut stderr: ChildStderr, kept: &Mutex<Vec<u8>>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn the_shell_fallback_refuses_what_cmd_would_interpret() {
         let key = ("KEY".to_owned(), "s3cret-value".to_owned());
