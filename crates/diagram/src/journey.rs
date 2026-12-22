@@ -15,8 +15,8 @@ use crate::{Chart, Source};
 
 /// The most tasks read: more are left out, and said.
 const MOST: usize = 200;
-/// The most actors told apart: as many as there are greys for parts.
-const ACTORS: usize = 8;
+/// The most actors read.
+const ACTORS: usize = 50;
 /// How wide a task's column is: at least (fewer fit, and the journey goes on over another
 /// row), and at most.
 const COLUMN: (f32, f32) = (96.0, 200.0);
@@ -102,11 +102,15 @@ fn statement(
             if name.is_empty() {
                 return Err("a task needs a name".to_owned());
             }
-            let (score, problem) = scored(score)?;
+            let (score, mut problem) = scored(score)?;
             let mut named = Vec::new();
             for actor in parts.next().unwrap_or_default().split(',').map(text::label).filter(|actor| !actor.is_empty())
             {
                 let next = chart.actors.len();
+                if next >= ACTORS && !actors.contains_key(&actor) {
+                    problem.get_or_insert_with(|| format!("only the first {ACTORS} actors are drawn"));
+                    continue;
+                }
                 let index = *actors.entry(actor.clone()).or_insert(next);
                 if index == next {
                     chart.actors.push(actor);
@@ -225,7 +229,7 @@ impl Journey {
             for (nth, actor) in task.actors.iter().enumerate() {
                 let x = (middle - spread * 0.5 + nth as f32 * (ACTOR.0 + ACTOR.1)).round();
                 let swatch = Rect::new(x, actors_y, ACTOR.0, ACTOR.0);
-                scene.rect(swatch, ACTOR.0 * 0.5, Role::Part((actor % ACTORS) as u8), Stroke::NONE);
+                scene.rect(swatch, ACTOR.0 * 0.5, look::part(*actor), Stroke::NONE);
             }
             let wrap = column - 2.0 * NAME_PAD;
             let (_, tall) = measure.text(&task.name, Font::LABEL, Some(wrap));
@@ -271,7 +275,7 @@ fn legend(scene: &mut Scene, measure: &dyn Measure, actors: &[String], right: f3
         for (index, w) in row {
             let (name, _, _) = entries[*index];
             let swatch = Rect::new(x, (y + (tall - LEGEND.0) * 0.5).round(), LEGEND.0, LEGEND.0);
-            scene.rect(swatch, LEGEND.0 * 0.5, Role::Part((index % ACTORS) as u8), Stroke::NONE);
+            scene.rect(swatch, LEGEND.0 * 0.5, look::part(*index), Stroke::NONE);
             let at = Point::new(x + LEGEND.0 + LEGEND.1, y + tall * 0.5);
             scene.text_at(at, (Align::Start, Align::Middle), name, Font::SMALL, Role::Muted, None);
             x += w + LEGEND.2;
@@ -364,6 +368,14 @@ mod tests {
         assert!(!chart.problems.is_empty());
         assert!(chart.layout(&Roughly, 720.0).width.is_finite());
         assert_eq!(crate::parse("journey").unwrap().layout(&Roughly, 720.0).items.len(), 0);
+        let everyone = (0..5000).fold(String::from("journey\n T: 3: "), |text, n| text + &format!("A{n}, "));
+        let (chart, _, problems) = parsed(&everyone);
+        assert_eq!((chart.actors.len(), problems.len()), (ACTORS, 1));
+        // The ninth is a grey, and not the first one's colour again.
+        let scene = chart.layout(&Roughly, 720.0);
+        let first =
+            |item: &&Item| matches!(item, Item::Rect { fill, .. } if *fill == crate::Paint::Role(Role::Part(0)));
+        assert_eq!(scene.items.iter().filter(first).count(), 2, "in the legend, and under the task");
     }
 
     #[test]
