@@ -851,6 +851,10 @@ fn uti(extension: &str) -> &'static str {
     }
 }
 
+/// Makes the folder picker `$d` in PowerShell. Windows PowerShell 5's cannot have the title at its top.
+const FOLDER_DIALOG: &str = "$d = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{Description = $env:ATROXABOT_TITLE}; \
+    if ($d.PSObject.Properties['UseDescriptionForTitle']) { $d.UseDescriptionForTitle = $true };";
+
 /// Asks the user for a folder. `None` when cancelled.
 ///
 /// # Errors
@@ -858,7 +862,7 @@ fn uti(extension: &str) -> &'static str {
 pub fn pick_folder(title: &str) -> io::Result<Option<PathBuf>> {
     let lines = if cfg!(target_os = "windows") {
         powershell(
-            "$d = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{Description = $env:ATROXABOT_TITLE; UseDescriptionForTitle = $true}; if ($d.ShowDialog($owner) -eq 'OK') { $d.SelectedPath }",
+            &format!("{FOLDER_DIALOG} if ($d.ShowDialog($owner) -eq 'OK') {{ $d.SelectedPath }}"),
             &[("ATROXABOT_TITLE", title)],
         )?
     } else if cfg!(target_os = "macos") {
@@ -1135,6 +1139,17 @@ mod terminal {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Windows PowerShell 5 is all a Windows has that nobody added PowerShell 7 to.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_folder_picker_is_made_in_windows_powershell_too() {
+        let script = format!("Add-Type -AssemblyName System.Windows.Forms; {FOLDER_DIALOG} $d.Description");
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+        command.env("ATROXABOT_TITLE", "Choose a folder");
+        assert_eq!(run_picker(command).expect("PowerShell is there"), ["Choose a folder"]);
+    }
 
     /// Whether a process with `pid` runs.
     #[cfg(target_os = "windows")]
