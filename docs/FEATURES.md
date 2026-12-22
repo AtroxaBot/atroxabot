@@ -113,6 +113,20 @@ account's tool is run is in [ACCOUNTS.md](ACCOUNTS.md), what is not done yet in 
   drag one up or down to put it where you want it. Agents are dragged the same way. Take hold of a row
   anywhere: it follows the mouse, the others make room, near an end of the list it scrolls on, and let go
   the row slides into its place (Esc puts it back where it was). The order is remembered.
+- **Give a session to another agent.** Drag it onto that agent: the agent's row and the one you hold take its
+  colour, and where you let go the session is that agent's. Hold it there for a moment and the agent opens,
+  so that you choose the place among its sessions.
+  - From your next message on the new agent answers: with its instructions, its notes, and what it may do
+    without asking. What you allowed the first agent for the rest of the session is asked about again. A
+    line in the conversation says where it changed hands.
+  - The conversation, its folder and worktree, and its provider, model and effort stay as they are. Every
+    provider keeps a conversation under the instructions it began with, so the new agent's go along with
+    your next message, and again once the conversation was summarised. Nothing before them changes: what is
+    cached of the conversation stays cached.
+  - What the first agent noted of the project stays with that agent, and what was used so far stays
+    counted as its use. A session a lead steers is yours again, and the lead is told.
+  - Only a finished session moves: not one at work, with something running in the background, or with a
+    message waiting. A lead stays with its agent.
 - **Fork a session.** Under a reply, beside its copy button, the fork icon opens a session of its own that
   holds the conversation up to that reply; beside a message of yours it opens one that ends just before
   it, with the message back in the message box to be written again. The fork is a session of the same

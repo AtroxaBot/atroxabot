@@ -307,6 +307,8 @@ pub enum Action {
     },
     /// End the agent's process (Claude Code, Codex, Antigravity, Grok Build) of this session, if it has one.
     CloseLive(String),
+    /// Forget what the user allowed for the rest of this API session: another agent goes on with it.
+    ForgetApprovals(String),
     /// Stop the commands an API session's agent left running in the background.
     StopJobs(String),
     /// Ask the Claude Agent process of this session, if it has one, what its context holds.
@@ -1319,6 +1321,7 @@ impl App {
             }
             Action::Compact { agent, connection, model, session } => self.compact(&agent, &connection, model, *session),
             Action::StopJobs(session) => self.stop_jobs(&session),
+            Action::ForgetApprovals(session) => drop(self.approved.remove(&session)),
             Action::Stop(session) => self.halt(&session, true),
             Action::Interrupt(session) => self.halt(&session, false),
             Action::Abandon(session) => self.abandon(&session),

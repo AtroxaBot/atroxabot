@@ -233,6 +233,10 @@ pub struct Session {
     /// its agent's notes are the repository's all the while ([`Session::project`]). Empty otherwise.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub project: String,
+    /// Set on a session that was given to another agent ([`Session::give_to`]) and goes on in the
+    /// conversation it had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given: Option<Given>,
     /// Set on a session forked from another ([`Session::fork_at`]) whose account's engine has yet to
     /// copy that one's conversation: until it has, [`Session::remote`] is still the other session's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -334,6 +338,16 @@ impl Sender {
             Self::App => "The app",
         }
     }
+}
+
+/// Whose a conversation was before it was another agent's ([`Session::give_to`]), both by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Given {
+    /// The agent whose instructions it began with, which its engine keeps.
+    pub began: String,
+    /// The agent the engine was last told it is; empty when it may have lost that.
+    pub told: String,
 }
 
 /// What an account's engine is asked when a session forked from another sends its first message:
@@ -765,6 +779,8 @@ impl Session {
             account: if native { self.account.clone() } else { String::new() },
             // The engine goes on counting where the conversation it copies stood.
             metered: if native { self.metered.clone() } else { Vec::new() },
+            // The fork may be cut before the engine was told who answers now.
+            given: self.given.clone().map(|given| Given { told: String::new(), ..given }),
             fork,
             forked: true,
             copied: taken,
@@ -818,6 +834,58 @@ impl Session {
         agent.connection.clone_into(&mut self.provider);
         agent.model.clone_into(&mut self.model);
         agent.effort.clone_into(&mut self.effort);
+    }
+
+    /// Makes the session, until now `from`'s (its name), the agent `to`'s. From its next message on `to`
+    /// answers, as far as it may go by itself; what was said, the provider, model and effort, the folder and
+    /// the worktree stay as they are. A line in the conversation says so.
+    ///
+    /// Every engine keeps a conversation under the instructions it began with, and nothing before the end of
+    /// it is changed here either, so that it stays cached: who answers now is said with the next message
+    /// ([`Session::introduce`]). The lead that steered it is the other agent's: it lets go.
+    pub fn give_to(&mut self, to: &Agent, from: &str) {
+        let was = std::mem::replace(&mut self.agent, to.id.clone());
+        (self.memory, self.led) = (None, None);
+        if self.entries.is_empty() {
+            return;
+        }
+        let given = self.given.take().unwrap_or_else(|| Given { began: was.clone(), told: was });
+        // Back with the agent it began with before the other said a word, nothing happened to it.
+        self.given = Some(given).filter(|given| given.began != to.id || given.told != to.id);
+        let named = |name: &str| if name.trim().is_empty() { "another agent" } else { name.trim() }.to_owned();
+        self.entries.push(Entry::Note { text: format!("Moved from {} to {}", named(from), named(&to.name)) });
+    }
+
+    /// What goes before the next message in a session that was given to `agent` since its engine was last
+    /// told who it is: the instructions and notes it goes by from there. Empty when it knows. `fresh` when
+    /// the engine begins a conversation of its own with that message, under `agent`'s prompt.
+    pub fn introduce(&mut self, agent: &Agent, fresh: bool) -> String {
+        let Some(given) = &mut self.given else { return String::new() };
+        if fresh {
+            self.given = None;
+            // An API's is made anew too, the next time one answers.
+            self.system.clear();
+            return String::new();
+        }
+        if given.told == agent.id {
+            return String::new();
+        }
+        agent.id.clone_into(&mut given.told);
+        let (prompt, made) = self.account_prompt(agent);
+        self.memory = made.or(self.memory.take());
+        format!(
+            "(The user moved this conversation to you. Another agent answered in it so far: what was said and done \
+             stands, but its name, instructions and notes are not yours. From here on these are, in place of the ones \
+             the conversation began with:)\n\n{prompt}\n\n(Now the next message:)"
+        )
+    }
+
+    /// The engine may not have what it was told of who answers ([`Session::introduce`]): it summarised the
+    /// conversation, or the turn that said it failed. It is told again.
+    pub(crate) fn introduce_again(&mut self) {
+        if let Some(given) = &mut self.given {
+            given.told.clear();
+        }
     }
 
     /// The entries that are the session's own: all of them, or for a fork those after the
@@ -2806,6 +2874,60 @@ mod tests {
         session.cached_until = 77;
         "/work".clone_into(&mut session.workdir);
         session
+    }
+
+    #[test]
+    fn a_session_given_to_another_agent_is_told_who_that_one_is() {
+        let scout = Agent { instructions: "Be brief.".into(), ..Agent::new("Scout") };
+        let press = Agent { instructions: "Be thorough.".into(), ..Agent::new("Press") };
+        let mut session = Session { workdir: "/work".into(), remote: "abc".into(), ..Session::new(&scout.id) };
+        session.prompt("Find the bug", "");
+        session.memory = session.account_prompt(&scout).1;
+        (session.system, session.cached_until) = ("You are Scout.".into(), 99);
+        (session.provider, session.model, session.effort) = ("me".into(), "opus".into(), "high".into());
+        session.led = Some(Led { by: "lead".into(), ..Led::default() });
+        let before = session.clone();
+        session.give_to(&press, &scout.name);
+        assert!(matches!(session.entries.last(), Some(Entry::Note { text }) if text == "Moved from Scout to Press"));
+        // The rest is the session's own, whoever answers in it, and what is cached of it stays as it was.
+        let mut rest = session.clone();
+        rest.entries.pop();
+        let given = Some(Given { began: scout.id.clone(), told: scout.id.clone() });
+        assert_eq!(rest, Session { agent: press.id.clone(), memory: None, led: None, given, ..before });
+
+        // Its next message says who answers from there, once; again when what said it may be gone.
+        let mut fork = session.fork_at(session.entries.len(), true);
+        let told = session.introduce(&press, false);
+        assert!(told.contains("You are Press.") && told.contains("Be thorough.") && !told.contains("Scout"), "{told}");
+        assert!(
+            session.memory.as_ref().is_some_and(|notes| notes.contains(&press.id) && told.contains(notes.as_str()))
+        );
+        assert_eq!(session.introduce(&press, false), "");
+        for summarised in [AgentEvent::Summarized("So far.".into()), AgentEvent::Compacted] {
+            session.apply(&summarised);
+            assert_eq!(session.introduce(&press, false), told, "the summary may have left it out");
+        }
+        session.apply(&AgentEvent::TurnEnded { problem: None });
+        assert_eq!(session.introduce(&press, false), "");
+        session.apply(&AgentEvent::TurnEnded { problem: Some("No connection.".into()) });
+        assert_eq!(session.introduce(&press, false), told, "it may never have arrived");
+        assert_eq!(fork.introduce(&press, false), told, "a fork of it is told by itself");
+
+        // Back with the first, that one is told too, for the other spoke in between.
+        session.give_to(&scout, &press.name);
+        assert!(session.introduce(&scout, false).contains("You are Scout."));
+        // An engine that begins anew does so under the agent's own prompt: there is nothing to say.
+        session.give_to(&press, &scout.name);
+        assert_eq!(session.introduce(&press, true), "");
+        assert!(session.given.is_none() && session.system.is_empty());
+
+        // Given and given back with nothing said in between, it is as it was; so is one nothing was said in.
+        for entries in [session.entries.clone(), Vec::new()] {
+            let mut session = Session { entries, ..Session::new(&scout.id) };
+            session.give_to(&press, &scout.name);
+            session.give_to(&scout, &press.name);
+            assert!(session.given.is_none() && session.introduce(&scout, false).is_empty());
+        }
     }
 
     #[test]

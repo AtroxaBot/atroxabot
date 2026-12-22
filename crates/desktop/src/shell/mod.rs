@@ -60,6 +60,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
+use atroxabot_core::lead::What;
 use atroxabot_core::notes;
 use atroxabot_core::stats::{Ledger, Record};
 use atroxabot_core::{
@@ -334,6 +335,10 @@ pub struct Shell {
     drag: Option<sidebar::Drag>,
     /// The row that was let go, until it lies in its place.
     landing: Option<sidebar::Held>,
+    /// The other agent a carried session is over, which takes it where it is let go.
+    over: Option<sidebar::Over>,
+    /// The agents that opened for a session held over them, by id, until it lies in its place.
+    peeked: Vec<String>,
     /// How tall the message box was that a session begins with, with the room around it.
     start_box: f32,
     /// The skill library, and the repositories looked in.
@@ -418,6 +423,8 @@ impl Shell {
             swept: None,
             drag: None,
             landing: None,
+            over: None,
+            peeked: Vec::new(),
             start_box: 0.0,
             skills: SkillsView::default(),
             updater: Updater::default(),
@@ -1037,14 +1044,18 @@ impl Shell {
         match result {
             Ok(loaded) => {
                 let Some(thread) = self.threads.get_mut(session).filter(|thread| !thread.loaded) else { return };
-                // Who steers it may have changed while it was being read.
-                let led = std::mem::replace(&mut thread.session, loaded).led;
+                // Who steers it, and whose it is, may have changed while it was being read.
+                let Session { agent, led, .. } = std::mem::replace(&mut thread.session, loaded);
                 if thread.session.led != led {
                     thread.session.led = led;
                     actions.push(Action::SaveSession(Box::new(thread.session.clone())));
                 }
                 thread.loaded = true;
                 thread.touch();
+                if thread.session.agent != agent {
+                    self.change_agent(session, &agent, actions);
+                }
+                let Some(thread) = self.threads.get_mut(session) else { return };
                 let waiting = std::mem::take(&mut thread.queued);
                 if self.current.as_deref() == Some(session) {
                     self.want_models_in_use(actions);
@@ -1403,11 +1414,20 @@ impl Shell {
         if !going_on && typed {
             self.was_on_call = spoken;
         }
+        // An engine keeps the instructions a conversation began with: one that was another agent's is told here
+        // whose it is now. A command goes as it is, and the message after it says so.
+        let foreign = thread.session.remote.is_empty() || thread.session.account != connection.id;
+        let introduced = if queue::is_command(text) && connection.kind.is_account() {
+            String::new()
+        } else {
+            let fresh = if connection.kind.is_account() { foreign } else { thread.session.system.is_empty() };
+            thread.session.introduce(&agent, fresh)
+        };
         let stopped_note = if interrupted && typed { Self::interrupting_note(connection.kind, text) } else { "" };
         // A command (`/compact`) must come first to run: it goes as it is.
         let limit_note = if going_on && !text.trim_start().starts_with('/') { limits::GO_ON } else { "" };
         let skill_note = skill_note.as_deref().unwrap_or_default();
-        let note = [news.as_str(), out.note, call_note, stopped_note, limit_note, skill_note]
+        let note = [introduced.as_str(), news.as_str(), out.note, call_note, stopped_note, limit_note, skill_note]
             .into_iter()
             .filter(|note| !note.is_empty())
             .collect::<Vec<_>>()
@@ -1433,7 +1453,6 @@ impl Shell {
         }
         thread.session.reach = reach;
         // An account that never saw this conversation is told what was said.
-        let foreign = thread.session.remote.is_empty() || thread.session.account != connection.id;
         if connection.kind.is_account() && foreign {
             let earlier = thread.session.digest(TAKEOVER_BUDGET);
             if !earlier.is_empty() {
@@ -1620,6 +1639,88 @@ impl Shell {
             let moved = self.sessions.remove(from);
             self.sessions.insert(to, moved);
         }
+    }
+
+    /// Why `session` cannot go to another agent now, for the user to read; `None` when it can. Only what is
+    /// finished moves: whoever began a turn ends it, and what waits was written for them.
+    fn stays(&self, session: &str) -> Option<&'static str> {
+        let known = self.sessions.iter().find(|known| known.id == session)?;
+        if self.call.as_ref().is_some_and(|call| call.session == session) {
+            return Some("Hang up before you move the session you are talking in to another agent.");
+        }
+        let unfinished = |thread: &Thread| {
+            thread.at_work()
+                || !thread.asks.is_empty()
+                || !thread.queued.is_empty()
+                || !thread.follow_ups.is_empty()
+                || thread.resume.is_some()
+                || thread.desk.waits()
+        };
+        let waits = known.led.as_ref().is_some_and(|led| !led.waiting.is_empty());
+        (waits || self.threads.get(session).is_some_and(unfinished))
+            .then_some("That session is not finished. Move it to another agent once it is, or stop it first.")
+    }
+
+    /// Gives `session` to the agent `agent`, as the `place`th of its sessions: a drag onto it in the sidebar.
+    /// It answers there from the next message on ([`Session::give_to`]), and where the session is open the
+    /// user goes along. One that is not finished stays where it is, and the user is told why. Notes the agent
+    /// it leaves made of its project stay with that agent.
+    fn give_session(&mut self, session: &str, agent: &str, place: usize, actions: &mut Vec<Action>) {
+        let known = self.sessions.iter().find(|known| known.id == session);
+        if !known.is_some_and(|known| !known.lead && known.agent != agent) || !self.agents.iter().any(|a| a.id == agent)
+        {
+            return;
+        }
+        if let Some(why) = self.stays(session) {
+            self.notify(why.to_owned());
+            return;
+        }
+        let lead = self.lead_loses(session, What::Moved, actions);
+        self.remember(session, actions);
+        if let Some(known) = self.sessions.iter_mut().find(|known| known.id == session) {
+            agent.clone_into(&mut known.agent);
+            known.led = None;
+        }
+        match self.threads.get_mut(session) {
+            Some(thread) if thread.loaded => self.change_agent(session, agent, actions),
+            // The rest is done once its messages are in (`Shell::session_loaded`).
+            Some(thread) => {
+                agent.clone_into(&mut thread.session.agent);
+                thread.session.led = None;
+            }
+            None => {}
+        }
+        self.history.moved(session, agent);
+        self.move_session(session, place);
+        self.keep_order(actions);
+        if self.current.as_deref() == Some(session) {
+            self.choose_agent(agent, actions);
+        }
+        // The room it took is another's.
+        if let Some(lead) = lead {
+            self.pump(&lead, actions);
+        }
+    }
+
+    /// Has the read `session` be the agent `agent`'s, with nothing left of the one it was with: neither its
+    /// process nor what the user allowed it.
+    fn change_agent(&mut self, session: &str, agent: &str, actions: &mut Vec<Action>) {
+        let Some(to) = self.agents.iter().find(|known| known.id == agent) else { return };
+        let Some(thread) = self.threads.get(session) else { return };
+        let from = self.agents.iter().find(|known| known.id == thread.session.agent);
+        // One that never chose thinks with what its agent does: it goes on with that, not with the other's.
+        let chosen = from.filter(|_| thread.session.provider.is_empty()).cloned();
+        let (to, from) = (to.clone(), from.map(|from| from.name.clone()).unwrap_or_default());
+        self.close_idle(session, actions);
+        actions.push(Action::ForgetApprovals(session.to_owned()));
+        let Some(thread) = self.threads.get_mut(session) else { return };
+        if let Some(chosen) = chosen {
+            thread.session.keep_choice(&chosen);
+        }
+        thread.session.give_to(&to, &from);
+        thread.touch();
+        actions.push(Action::SaveSession(Box::new(thread.session.clone())));
+        self.touch_summary(session);
     }
 
     /// The sessions' order is the user's from now on: it is kept with the settings.
@@ -2068,7 +2169,7 @@ impl Shell {
                 }
                 return false;
             }
-            return self.lead_hears_end(session, atroxabot_core::lead::What::OutOfUsage, actions);
+            return self.lead_hears_end(session, What::OutOfUsage, actions);
         }
         let (stopped, failed) = over.unwrap_or_default();
         let what = self.ended_as(session, stopped, failed);
@@ -2216,7 +2317,7 @@ impl Shell {
         if self.call.as_ref().is_some_and(|call| call.session == session) {
             self.end_call(actions);
         }
-        let lead = self.lead_loses(session, actions);
+        let lead = self.lead_loses(session, What::Deleted, actions);
         actions.push(Action::Stop(session.to_owned()));
         actions.push(Action::CloseLive(session.to_owned()));
         actions.push(Action::DeleteSession(session.to_owned()));
@@ -3741,6 +3842,179 @@ mod tests {
         assert!(shell.menu.is_some());
         paints_at(&mut shell, &mut ui, (1200.0, 900.0), 1);
         assert!(shell.menu.is_none());
+    }
+
+    /// Two agents, the first with the finished sessions `a` and `b` on a Claude account, `a` open.
+    fn two_agents() -> (Shell, Agent, Agent) {
+        let (scout, press) = (Agent { created: 1, ..Agent::new("Scout") }, Agent::new("Press"));
+        let mut shell = Shell::new(Config::default(), vec![scout.clone(), press.clone()], Vec::new());
+        signed_in(&mut shell);
+        shell.choose_agent(&scout.id, &mut Vec::new());
+        for id in ["b", "a"] {
+            let mut session = Session { id: id.into(), title: id.into(), ..Session::new(&scout.id) };
+            session.prompt("Find the bug", "");
+            shell.sessions.insert(0, session.summary());
+            shell.threads.insert(id.into(), Thread::new(session));
+        }
+        shell.current = Some("a".into());
+        (shell, scout, press)
+    }
+
+    #[test]
+    fn a_session_given_to_another_agent_goes_on_there() {
+        let (mut shell, scout, press) = two_agents();
+        let mut actions = Vec::new();
+        shell.mark_place();
+        shell.threads.get_mut("a").expect("open").live = true;
+        shell.give_session("a", &press.id, 0, &mut actions);
+        // The user goes along with the open one; its process and what they allowed it stay behind.
+        assert_eq!((shell.agent.as_deref(), shell.current.as_deref()), (Some(press.id.as_str()), Some("a")));
+        assert!(actions.iter().any(|action| matches!(action, Action::CloseLive(id) if id == "a")));
+        assert!(actions.iter().any(|action| matches!(action, Action::ForgetApprovals(id) if id == "a")));
+        let saved = actions.iter().rev().find_map(|action| match action {
+            Action::SaveSession(session) => Some(session),
+            _ => None,
+        });
+        assert!(saved.is_some_and(|session| session.id == "a" && session.agent == press.id));
+        assert_eq!(shell.sessions.iter().find(|known| known.id == "a").map(|known| &known.agent), Some(&press.id));
+        assert!(!shell.threads["a"].live && shell.history.is_at(&press.id, "a", None));
+        // It never chose what to think with: that is what its first agent did, whatever the other does.
+        assert_eq!(shell.threads["a"].session.provider, scout.connection);
+
+        // One that is not looked at leaves the user where they are.
+        shell.give_session("a", &scout.id, 1, &mut actions);
+        shell.give_session("b", &press.id, 0, &mut actions);
+        assert_eq!((shell.agent.as_deref(), shell.current.as_deref()), (Some(scout.id.as_str()), Some("a")));
+        assert_eq!(shell.threads["b"].session.agent, press.id);
+
+        // Only what is finished moves, and nowhere there is no agent.
+        for unfinished in [
+            (|thread: &mut Thread| thread.busy = true) as fn(&mut Thread),
+            |thread| thread.background_task("t".into(), "cargo test".into(), false),
+            |thread| thread.desk.due = true,
+        ] {
+            let (mut shell, scout, press) = two_agents();
+            unfinished(shell.threads.get_mut("a").expect("open"));
+            actions.clear();
+            shell.give_session("a", &press.id, 0, &mut actions);
+            assert!(shell.threads["a"].session.agent == scout.id && actions.is_empty());
+        }
+        actions.clear();
+        shell.give_session("a", "gone", 0, &mut actions);
+        shell.give_session("gone", &press.id, 0, &mut actions);
+        shell.give_session("a", &scout.id, 0, &mut actions);
+        assert!(actions.is_empty() && shell.threads["a"].session.agent == scout.id);
+    }
+
+    #[test]
+    fn the_next_message_says_whose_a_given_session_is() {
+        let (mut shell, _, press) = two_agents();
+        let mut actions = Vec::new();
+        let session = &mut shell.threads.get_mut("a").expect("open").session;
+        (session.remote, session.account) = ("r1".into(), Connection::CLAUDE_AGENT.into());
+        shell.give_session("a", &press.id, 0, &mut actions);
+        let mut sends = |shell: &mut Shell, text: &str| {
+            actions.clear();
+            shell.send(text, false, Vec::new(), &mut actions);
+            shell.agent_event("a", AgentEvent::TurnEnded { problem: None }, &mut Vec::new());
+            let sent = actions.iter().find_map(|action| match action {
+                Action::Send { text, session, agent, .. } => {
+                    Some((text.clone(), session.remote.clone(), agent.id.clone()))
+                }
+                _ => None,
+            });
+            sent.expect("it goes")
+        };
+        // A command must stand alone to run; the message after it says it, in the same conversation.
+        assert_eq!(sends(&mut shell, "/cost").0, "/cost");
+        let (text, remote, agent) = sends(&mut shell, "Go on");
+        assert!(text.contains("You are Press.") && text.ends_with("Go on"), "{text}");
+        assert_eq!((remote.as_str(), agent), ("r1", press.id.clone()));
+        let shown = shell.threads["a"].session.entries.iter().rev().find_map(|entry| match entry {
+            atroxabot_core::Entry::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(shown, Some("Go on"), "the conversation shows what the user wrote");
+        assert_eq!(sends(&mut shell, "And now?").0, "And now?");
+    }
+
+    #[test]
+    fn a_session_that_was_not_read_yet_is_given_once_it_is() {
+        let (mut shell, scout, press) = two_agents();
+        let mut actions = Vec::new();
+        let saved = shell.threads.remove("b").expect("there").session;
+        shell.give_session("b", &press.id, 0, &mut actions);
+        assert!(actions.iter().any(|action| matches!(action, Action::LoadSession(id) if id == "b")));
+        assert!(!actions.iter().any(|action| matches!(action, Action::SaveSession(_))), "it would lose its messages");
+        assert!(
+            shell.sessions.iter().any(|known| known.id == "b" && known.agent == press.id),
+            "it shows there at once"
+        );
+        actions.clear();
+        shell.session_loaded("b", Ok(saved.clone()), &mut actions);
+        let session = &shell.threads["b"].session;
+        assert_eq!((session.agent.as_str(), session.entries.len()), (press.id.as_str(), saved.entries.len() + 1));
+        assert!(actions.iter().any(|action| matches!(action, Action::SaveSession(s) if s.agent == press.id)));
+        assert_ne!(session.agent, scout.id);
+    }
+
+    #[test]
+    fn a_session_is_dragged_to_another_agent() {
+        let (mut shell, scout, press) = two_agents();
+        let mut ui = Ui::default();
+        let of = |shell: &Shell, agent: &Agent| {
+            let own = shell.sessions.iter().filter(|session| session.agent == agent.id);
+            own.map(|session| session.id.clone()).collect::<Vec<_>>().join(" ")
+        };
+        // The open agent's two sessions, from 184 down, and under its sheet the other agent.
+        let (first, other) = ((120.0, 198.0), (120.0, 280.0));
+        let take = |shell: &mut Shell, ui: &mut Ui, from: (f32, f32), to: (f32, f32), at: f32| {
+            ui.mouse = from;
+            ui.press(at);
+            paint(shell, ui);
+            ui.mouse = to;
+            paints(shell, ui, 3);
+        };
+        let let_go = |shell: &mut Shell, ui: &mut Ui| {
+            (ui.down, ui.released) = (false, true);
+            paint(shell, ui);
+            paints(shell, ui, 90);
+        };
+        paints(&mut shell, &mut ui, 60);
+
+        // Over the other agent it is that one's to take; Esc leaves all as it was.
+        take(&mut shell, &mut ui, first, other, 1.0);
+        assert!(shell.over.as_ref().is_some_and(|over| over.agent == press.id && over.takes && over.place == 0));
+        assert!(shell.peeked.is_empty(), "it opens for one that stays");
+        assert!(shell.drop_drag() && shell.over.is_none());
+        let_go(&mut shell, &mut ui);
+        assert_eq!((of(&shell, &scout), of(&shell, &press)), ("a b".into(), String::new()));
+
+        // Held there, the agent opens; carried back, the row has its place among its own.
+        take(&mut shell, &mut ui, first, other, 2.0);
+        paints(&mut shell, &mut ui, 60);
+        assert_eq!(shell.peeked, std::slice::from_ref(&press.id));
+        ui.mouse = (first.0, first.1 + 30.0);
+        paints(&mut shell, &mut ui, 2);
+        assert!(shell.over.is_none());
+        let_go(&mut shell, &mut ui);
+        assert_eq!((of(&shell, &scout), of(&shell, &press)), ("b a".into(), String::new()));
+        assert!(shell.peeked.is_empty() && shell.landing.is_none(), "and what opened for it is folded again");
+
+        // Let go over it, that agent has it. The open session is still the other one.
+        take(&mut shell, &mut ui, first, other, 3.0);
+        let_go(&mut shell, &mut ui);
+        assert_eq!((of(&shell, &scout), of(&shell, &press)), ("a".into(), "b".into()));
+        assert_eq!((shell.agent.as_deref(), shell.current.as_deref()), (Some(scout.id.as_str()), Some("a")));
+        assert!(shell.landing.is_none() && shell.over.is_none());
+
+        // One at work goes nowhere, and the user is told why.
+        shell.threads.get_mut("a").expect("open").busy = true;
+        take(&mut shell, &mut ui, first, (120.0, 250.0), 4.0);
+        assert!(shell.over.as_ref().is_some_and(|over| !over.takes));
+        let_go(&mut shell, &mut ui);
+        assert_eq!((of(&shell, &scout), of(&shell, &press)), ("a".into(), "b".into()));
+        assert_eq!(shell.notices.len(), 1);
     }
 
     #[test]

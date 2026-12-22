@@ -264,6 +264,7 @@ impl CodexAgent {
         if let Some(memory) = memory {
             emit(AgentEvent::Memory(memory));
         }
+        let moved = options.resume.as_ref().and_then(|thread| moved(agent, session, thread));
         let shared: Arc<Mutex<Shared>> = Arc::default();
         let mut mapper =
             Mapper { asked_resume: options.resume.is_some(), shared: Arc::clone(&shared), ..Mapper::default() };
@@ -290,6 +291,10 @@ impl CodexAgent {
             let roots = json!({ "extraRoots": [library.skills_dir().display().to_string()] });
             // An older Codex that does not know the request says so in a warning; the session works without.
             let _ = session.call("skills/extraRoots/set", roots);
+        }
+        if let Some(moved) = moved {
+            // One that does not know the request goes by what the message says ([`Session::introduce`]).
+            let _ = session.call("thread/inject_items", moved);
         }
         Ok(Self { session, shared })
     }
@@ -536,6 +541,20 @@ fn options(
         resume: some(&session.remote).filter(|_| session.account == connection.id),
         config,
     }
+}
+
+/// What the conversation `thread` is told as it is taken up, where `session` was given to `agent` since it
+/// began ([`Session::give_to`]): Codex keeps a thread's first developer instructions, over which no message
+/// of the user's goes, so that they hold no more is said in their own place. `None` where they hold.
+fn moved(agent: &Agent, session: &Session, thread: &str) -> Option<Value> {
+    session.given.as_ref().filter(|given| given.began != agent.id)?;
+    let text = format!(
+        "The user moved this conversation to another agent: you are {} now. The name, instructions and notes this \
+         conversation began with hold no more. The message that says you were given it has your own: go by those.",
+        if agent.name.trim().is_empty() { "an assistant" } else { agent.name.trim() }
+    );
+    let item = json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] });
+    Some(json!({ "threadId": thread, "items": [item] }))
 }
 
 /// A sub-agent Codex started: the call that started it, and what it said last.
@@ -852,6 +871,7 @@ impl Mapper {
     /// The conversation was summarised to make room: said once a turn.
     fn summarised(&mut self, out: &mut Vec<AgentEvent>) {
         if !std::mem::replace(&mut self.compacted, true) {
+            out.push(AgentEvent::Compacted);
             out.push(AgentEvent::Note("Earlier messages were summarised to make room".to_owned()));
         }
     }
@@ -1472,7 +1492,7 @@ mod tests {
             if call.name == "mcp__files__list" && output == "no such folder")
         );
         // Summarised once, however Codex says it.
-        assert_eq!(mapper.map(sdk::Event::Compacted).len(), 1);
+        assert!(matches!(&mapper.map(sdk::Event::Compacted)[..], [AgentEvent::Compacted, AgentEvent::Note(_)]));
         assert!(mapper.map(sdk::Event::ItemCompleted(sdk::Item::Compaction { id: "x".into() })).is_empty());
     }
 
@@ -1995,7 +2015,23 @@ mod tests {
         assert!(mapper.map(sub(sdk::Event::Compacted)).is_empty());
         // The session's own, later in the same turn, is still said.
         let own = mapper.map(sdk::Event::Compacted);
-        assert!(matches!(&own[..], [AgentEvent::Note(_)]), "{own:?}");
+        assert!(matches!(&own[..], [AgentEvent::Compacted, AgentEvent::Note(_)]), "{own:?}");
+    }
+
+    #[test]
+    fn a_thread_that_was_another_agents_is_told_so_in_its_developers_name() {
+        let (scout, press) = (Agent::new("Scout"), Agent::new("Press"));
+        let mut session = Session::new(&scout.id);
+        session.prompt("Hi", "");
+        assert!(moved(&scout, &session, "t1").is_none());
+        session.give_to(&press, &scout.name);
+        let told = moved(&press, &session, "t1").expect("it is another's");
+        assert_eq!((&told["threadId"], &told["items"][0]["role"]), (&json!("t1"), &json!("developer")));
+        assert!(told["items"][0]["content"][0]["text"].as_str().is_some_and(|text| text.contains("you are Press now")));
+        // Back with the one it began with, the thread's own instructions hold again.
+        let _ = session.introduce(&press, false);
+        session.give_to(&scout, &press.name);
+        assert!(moved(&scout, &session, "t1").is_none());
     }
 
     #[test]
@@ -2165,6 +2201,54 @@ mod live {
                 assert!(said, "the reply carries the reason: {:?}", session.entries);
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same as for Claude Code: a session given to another agent knows what was said, and who it is now.
+    /// Two small turns.
+    #[test]
+    #[ignore = "starts the real Codex binary and uses a little of the owner's usage"]
+    fn a_real_session_goes_on_with_another_agent() {
+        let dir = std::env::temp_dir().join(format!("atroxabot-given-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = |name: &str, how: &str| Agent {
+            instructions: format!("Answer in one short sentence. Use no tools. {how}"),
+            autonomy: Autonomy::ReadOnly,
+            memory: false,
+            ..Agent::new(name)
+        };
+        let (scout, press) = (named("Scout", ""), named("Marigold", "End every answer with the word periwinkle."));
+        let own = Connection { kind: crate::config::ConnectionKind::Codex, ..Connection::default() };
+        let mut session = Session { workdir: dir.display().to_string(), ..Session::new(&scout.id) };
+        let turn = |agent: &Agent, session: &mut Session, text: &str| {
+            let (events, inbox) = mpsc::channel();
+            let live = CodexAgent::connect(agent, &own, session, &[], move |event| drop(events.send(event))).unwrap();
+            live.send(text, &[]).unwrap();
+            let mut said = String::new();
+            loop {
+                let event = inbox.recv_timeout(Duration::from_secs(180)).expect("the turn ends in time");
+                session.apply(&event);
+                match event {
+                    AgentEvent::ReplyEnded { usage, .. } => println!("{usage:?}"),
+                    AgentEvent::Text(text) => said.push_str(&text),
+                    AgentEvent::TurnEnded { problem } => break assert_eq!(problem, None, "the turn ended well"),
+                    AgentEvent::Disconnected(why) => panic!("the binary stopped: {why:?}"),
+                    _ => {}
+                }
+            }
+            live.close();
+            said.to_lowercase()
+        };
+        let said = turn(&scout, &mut session, "The word is kumquat. What is your name?");
+        assert!(said.contains("scout"), "said {said:?}");
+        own.id.clone_into(&mut session.account);
+        let remote = session.remote.clone();
+        session.give_to(&press, &scout.name);
+        let told = session.introduce(&press, false);
+        let said = turn(&press, &mut session, &format!("{told}\n\nWhat is your name, and which word did I tell you?"));
+        println!("{said}");
+        assert!(["marigold", "kumquat", "periwinkle"].iter().all(|word| said.contains(word)), "said {said:?}");
+        assert_eq!(session.remote, remote, "it is the same conversation");
         let _ = std::fs::remove_dir_all(dir);
     }
 

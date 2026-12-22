@@ -81,6 +81,12 @@ impl History {
         Some(place)
     }
 
+    /// `session` is the agent `agent`'s from now on: the places in it are still there to go back to.
+    pub fn moved(&mut self, session: &str, agent: &str) {
+        let places = self.here.iter_mut().chain(&mut self.back).chain(&mut self.forward);
+        places.filter(|place| place.session == session).for_each(|place| agent.clone_into(&mut place.agent));
+    }
+
     /// The step went to `now`, which may be less than was asked for (a subagent that is gone): that
     /// is where the user is, without it counting as a place gone to by hand.
     pub fn arrive(&mut self, now: Option<Place>) {
