@@ -1429,10 +1429,9 @@ const AFTER_NAME: [char; 14] = ['.', ',', ';', ':', '!', '?', ')', ']', '}', '>'
 /// and that are found from `folder`, added to `found` with where each
 /// stands: a word that could be a name ([`names_file`]: `docs/plan.md`,
 /// `Cargo.toml`), without the punctuation of the sentence around it. A
-/// path written from its root (`C:\Users\me\My Files\plan.md`, `~/notes`,
-/// `/usr/share/doc`) may run on over the blanks in its folders' names: the
-/// shortest that is there is it, and it is looked for only under a folder
-/// that is there. Only what is there is a name, so a word is looked for on
+/// path (`C:\Users\me\My Files\plan.md`, `~/notes`, `docs/The plan.md`)
+/// may run on over the blanks in its names: the shortest that is there is
+/// it, and it is looked for only under a folder that is there. Only what is there is a name, so a word is looked for on
 /// disk: at most [`NAMES_LOOKED_FOR`] times in a block (`looked` counts
 /// them), and never for a word that cannot be one. A word that starts at
 /// the root without being such a path (`/users`, `\Windows`, `\n`) is none.
@@ -1456,10 +1455,11 @@ fn written_out(
             continue;
         }
         let rooted = from_root(word);
-        // Where the name may end: with its word, and from a root with each of the next few on its line.
+        let path = rooted || (word.contains(['/', '\\']) && !word.starts_with(['/', '\\']));
+        // Where the name may end: with its word, and a path's with each of the next few on its line.
         let mut ends = [word_end; WORDS_ON + 1];
         let mut count = 1;
-        while rooted && count <= WORDS_ON {
+        while path && count <= WORDS_ON {
             let Some(next) =
                 part[ends[count - 1]..].strip_prefix(' ').filter(|next| !next.starts_with(char::is_whitespace))
             else {
@@ -1535,10 +1535,6 @@ fn names_file(text: &str) -> bool {
         return false;
     }
     let slashed = name.contains(['/', '\\']);
-    // A space is in a path's folder names, never in a word with a dot.
-    if name.contains(' ') && !slashed {
-        return false;
-    }
     // An extension has a letter: `1.5` and `0.1.17` are numbers. A name may be all extension (`.env`).
     let dotted = name.rsplit_once('.').is_some_and(|(_, extension)| {
         (1..=10).contains(&extension.len())
@@ -2029,9 +2025,16 @@ mod tests {
 
     #[test]
     fn code_spans_that_name_files() {
-        for file in
-            ["theme-options.html", "src/main.rs:12", "crates/desktop", r"a\b", ".env", "My Docs/a.txt", "x.md#top"]
-        {
+        for file in [
+            "theme-options.html",
+            "src/main.rs:12",
+            "crates/desktop",
+            r"a\b",
+            ".env",
+            "My Docs/a.txt",
+            "x.md#top",
+            "two words.md",
+        ] {
             assert!(names_file(file), "{file}");
         }
         for code in [
@@ -2043,7 +2046,7 @@ mod tests {
             "--release",
             "plain",
             "https://a.io/x.html",
-            "two words.md",
+            "two words",
             "/",
         ] {
             assert!(!names_file(code), "{code}");
@@ -2098,10 +2101,17 @@ mod tests {
         let plan = folder.join("My Files").join("the plan.md");
         fs::create_dir_all(folder.join("My Files")).expect("a folder to make");
         fs::write(&plan, "plan").expect("a file to write");
+        // So may a path from the session's folder, in all but its first folder.
+        let below = folder.join("My Files");
+        fs::create_dir_all(below.join("docs")).expect("a folder to make");
+        fs::write(below.join("docs/the plan.md"), "plan").expect("a file to write");
         let (plan, folder) = (plan.to_string_lossy().into_owned(), folder.to_string_lossy().into_owned());
         let found = linked(&format!("It is in {plan} now, and ({folder}) is its folder."), Path::new(""));
         let gone = linked(&format!("Not {plan}.gone and more words after it"), Path::new(""));
+        let named = linked("It is in docs/the plan (2).md now, or in docs/the plan.md, not docs/the end.", &below);
         fs::remove_dir_all(&folder).expect("the folder to remove");
+        let whole = below.join("docs/the plan.md").to_string_lossy().into_owned();
+        assert_eq!(named, [("docs/the plan.md".to_owned(), whole)]);
         assert_eq!(found, [(plan.clone(), plan), (folder.clone(), folder)]);
         assert!(gone.is_empty());
 
