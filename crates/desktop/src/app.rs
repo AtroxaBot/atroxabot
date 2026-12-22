@@ -495,8 +495,10 @@ pub struct App {
     covered: bool,
     /// When to look again whether a covered window still is.
     look_at: Option<Instant>,
-    /// A frame was put off until then, the window being watched at most: nothing on screen is due sooner.
+    /// A frame was put off until then: nothing on screen is due sooner.
     hold: Option<Instant>,
+    /// The last frame looked as the one before it, so the window was left as it was.
+    same: bool,
     /// The refresh rate of the window's screen in millihertz, when the platform says.
     refresh: Option<u32>,
     fonts: Fonts,
@@ -689,6 +691,7 @@ impl App {
             covered: false,
             look_at: None,
             hold: None,
+            same: false,
             refresh,
             fonts: Fonts::load(),
             atlas: GlyphAtlas::default(),
@@ -883,7 +886,10 @@ impl App {
                 self.window.request_redraw();
             }
             // Uncovered, it is drawn again at once (below).
-            WindowEvent::Occluded(occluded) => self.occluded = occluded,
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.forget_frame();
+            }
             // Onto another screen, which may refresh at another rate.
             WindowEvent::Moved(_) => {
                 self.refresh = refresh_rate(&self.window);
@@ -1036,6 +1042,7 @@ impl App {
         if std::mem::take(&mut self.hidden) {
             self.window.set_visible(true);
         }
+        self.forget_frame();
         self.end_notice();
         if self.window.is_minimized() == Some(true) {
             self.window.set_minimized(false);
@@ -1970,7 +1977,14 @@ impl App {
         }
     }
 
-    /// Builds and presents one frame.
+    /// What the window shows is not to be relied on: the next frame is drawn, even one like the last.
+    fn forget_frame(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.forget();
+        }
+    }
+
+    /// Builds one frame, and presents it unless the window shows just that.
     fn frame(&mut self) {
         if self.renderer.as_ref().is_none_or(Renderer::is_lost) {
             self.recover_gpu();
@@ -2043,7 +2057,7 @@ impl App {
         }
         let drawn = self.renderer.as_mut().map_or(Frame::Skipped, |renderer| {
             renderer.render(
-                &self.instances,
+                &mut self.instances,
                 &mut self.atlas.uploads,
                 &mut self.images.uploads,
                 scale,
@@ -2051,6 +2065,7 @@ impl App {
             )
         });
         self.ui.end();
+        self.same = drawn == Frame::Same;
         if drawn == Frame::Retry {
             // The surface was set up again: draw this frame onto it.
             self.window.request_redraw();
@@ -2064,6 +2079,7 @@ impl App {
             self.window.set_visible(true);
             // Some platforms refuse to present to a hidden surface; draw
             // again now that the window is visible.
+            self.forget_frame();
             self.window.request_redraw();
         }
         if self.cursor != self.ui.cursor {
@@ -2111,13 +2127,24 @@ impl App {
         }
     }
 
-    /// Whether the frame asked for now waits, the window not having the keyboard: under other windows it is
+    /// Whether the frame asked for now waits. After one that looked as the one before it does, for the
+    /// screen's next refresh: presenting is what holds a frame back otherwise, and a mouse moves many times
+    /// between two. And it does when the window does not have the keyboard: under other windows it is
     /// drawn once in a long while, and looked at again soon; seen with the mouse elsewhere, at a watcher's
     /// pace. With the mouse over it nothing waits. A working agent otherwise has the whole window drawn many
     /// times a second for nobody.
     fn put_off(&mut self, now: Instant) -> bool {
         self.covered = false;
-        if !self.shown || self.ui.focused {
+        if !self.shown {
+            return false;
+        }
+        if self.same
+            && let Some(next) = due(self.last_frame, now, refresh_time(self.refresh))
+        {
+            (self.redraw_at, self.hold) = (Some(next), Some(next));
+            return true;
+        }
+        if self.ui.focused {
             return false;
         }
         let sight = match self.sight {
@@ -2414,6 +2441,11 @@ fn is_key(key: &Key, letter: &str) -> bool {
 /// The refresh rate of `window`'s screen in millihertz, when the platform says.
 fn refresh_rate(window: &Window) -> Option<u32> {
     window.current_monitor().and_then(|screen| screen.refresh_rate_millihertz())
+}
+
+/// From one refresh of the screen to the next: one of sixty a second when its rate is unknown.
+fn refresh_time(refresh_millihertz: Option<u32>) -> Duration {
+    Duration::from_secs(1000) / refresh_millihertz.filter(|rate| *rate >= 1000).unwrap_or(60_000)
 }
 
 /// How long the next frame waits to show something at `fps` frames a second or a little more: until
@@ -2751,6 +2783,9 @@ mod tests {
         assert_eq!(refreshes(24_000, BUSY_FPS), 1.0, "never more often than the screen refreshes");
         assert_eq!(frame_interval(None, BUSY_FPS), Duration::from_secs_f64(1.0 / 30.0), "unknown: by the clock");
         assert_eq!(frame_interval(Some(0), STREAM_FPS), Duration::from_secs_f64(1.0 / 60.0));
+        // After a frame like the last one: a whole refresh, of a screen that says none (or nonsense) a sixtieth.
+        assert_eq!(refresh_time(Some(100_000)), Duration::from_millis(10));
+        assert_eq!((refresh_time(None), refresh_time(Some(0))), (refresh_time(Some(60_000)), refresh_time(None)));
         // A face at work asks for its next frame at every frame.
         assert_eq!(frames_drawn(165, 1, frame_interval(Some(165_000), BUSY_FPS)), 33);
         assert_eq!(frames_drawn(60, 1, frame_interval(Some(60_000), BUSY_FPS)), 30);
