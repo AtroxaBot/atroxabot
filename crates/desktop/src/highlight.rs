@@ -452,7 +452,7 @@ const RUBY: Lang = Lang {
         "case",
         "class",
         "def",
-        "defined?",
+        "defined",
         "do",
         "else",
         "elsif",
@@ -531,7 +531,7 @@ const MARKUP: Lang = Lang {
 const CSS: Lang = Lang {
     line: &["//"],
     block: Some(("/*", "*/")),
-    keywords: &["@media", "@import", "@keyframes", "@font-face", "!important", "@use", "@include", "@mixin", "@extend"],
+    keywords: &["@media", "@import", "@keyframes", "@font-face", "@use", "@include", "@mixin", "@extend"],
     constants: &[],
     types: false,
     kind: Kind::Dashed,
@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn python_and_shell() {
+    fn scripts_and_queries() {
         assert_eq!(
             tokens("py", "def f():\n    return None  # done"),
             [
@@ -739,6 +739,7 @@ mod tests {
             tokens("bash", "echo \"$HOME\" # c\nfoo#bar"),
             [("echo", Token::Keyword), ("\"$HOME\"", Token::String), ("# c", Token::Comment)]
         );
+        assert_eq!(tokens("ruby", "defined?(x)"), [("defined", Token::Keyword)]);
         assert_eq!(tokens("sql", "SELECT id FROM t"), [("SELECT", Token::Keyword), ("FROM", Token::Keyword)]);
     }
 
