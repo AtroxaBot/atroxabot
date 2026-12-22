@@ -223,9 +223,6 @@ impl ColorPicker {
                 None
             };
         }
-        if !ui.down {
-            self.drag = None;
-        }
         if let Some(drag) = self.drag {
             let across = ((ui.mouse.0 - shade.x) / shade.w).clamp(0.0, 1.0);
             match drag {
@@ -243,6 +240,10 @@ impl ColorPicker {
             ui.animating = true;
         } else if ui.hovered(shade) || ui.hovered(strip) {
             ui.cursor = CursorIcon::Crosshair;
+        }
+        // Only now: a quick click goes down and up within one frame.
+        if !ui.down {
+            self.drag = None;
         }
 
         let shown = if chosen.is_empty() { auto } else { theme::agent_color("", chosen) };
@@ -266,7 +267,7 @@ impl ColorPicker {
         }
 
         let outside = !card.contains(ui.press_pos) && !anchor.contains(ui.press_pos);
-        if !self.fresh && ui.released && outside && self.drag.is_none() {
+        if !self.fresh && ui.released && outside {
             result = Pick::Close;
         }
         self.fresh = false;
@@ -304,6 +305,9 @@ pub fn rgb_to_hsv([red, green, blue]: [f32; 3]) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::ImageAtlas;
+    use crate::text::{Fonts, GlyphAtlas};
+    use crate::theme::Scheme;
 
     #[test]
     fn hsv_round_trips() {
@@ -332,5 +336,25 @@ mod tests {
         picker.show([0.5, 0.5, 0.5], true);
         assert!((picker.hue - hue).abs() < f32::EPSILON && picker.hex.text() == "#808080");
         assert_eq!(ColorPicker::new("#e8a55e", [0.0; 4]).hex(), "#e8a55e");
+    }
+
+    #[test]
+    fn a_click_within_one_frame_picks() {
+        let fonts = Fonts::load();
+        let (mut atlas, mut images) = (GlyphAtlas::default(), ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut instances = Vec::new();
+        let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, Scheme::Black.palette());
+        let anchor = Rect::new(400.0, 20.0, 60.0, 30.0);
+        let mut picker = ColorPicker::new("#808080", [0.0; 4]);
+        let mut ui = Ui::default();
+        ui.begin(1.0, 10.0);
+        assert_eq!(picker.draw(&mut p, &mut ui, anchor, "#808080", [0.0; 4]), Pick::Stay);
+        let card = picker.rect.expect("it was drawn");
+        // The strongest colour there is, at the shade square's top right.
+        ui.mouse = (card.right() - PAD, card.y + PAD + SWATCH + 12.0);
+        (ui.press_pos, ui.pressed, ui.released, ui.down) = (ui.mouse, true, true, false);
+        assert_eq!(picker.draw(&mut p, &mut ui, anchor, "#808080", [0.0; 4]), Pick::Set("#ff0000".into()));
+        assert!(picker.drag.is_none(), "it is let go of");
     }
 }
