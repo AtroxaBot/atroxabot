@@ -717,7 +717,9 @@ fn inline_into(src: &str, mark: Mark, out: &mut Inline, depth: usize, mut pictur
     push_text(out, &src[plain..], mark);
 }
 
-/// `[text](url "title")` at `i`: the text, the URL and the index after it.
+/// `[text](url "title")` at `i`: the text, the URL and the index after it. A model writes a file's
+/// name as it is, so blanks and pairs of brackets are part of it (`(My Files/offer (1).pdf)`), which
+/// Markdown would have in `<` and `>`.
 fn link_at(src: &str, i: usize) -> Option<(&str, &str, usize)> {
     let bytes = src.as_bytes();
     let mut depth = 0;
@@ -740,11 +742,38 @@ fn link_at(src: &str, i: usize) -> Option<(&str, &str, usize)> {
     }
     let close = close?;
     let rest = src.get(close + 1..)?.strip_prefix('(')?;
-    let end = rest.find(')')?;
-    let target = rest[..end].trim();
-    let url = target.split_once([' ', '\t']).map_or(target, |(u, _)| u);
-    let url = url.trim_start_matches('<').trim_end_matches('>');
+    let end = target_end(rest)?;
+    let url = without_title(rest[..end].trim());
+    let url = url.trim_start_matches('<').trim_end_matches('>').trim();
+    // A page's address has no blanks: what follows one is no part of it.
+    let url = if bare_url(url, 0).is_some() { url.split([' ', '\t']).next().unwrap_or(url) } else { url };
     (!url.is_empty()).then_some((&src[i + 1..close], url, close + 2 + end + 1))
+}
+
+/// Where the bracket that closes a link's target stands: the one that pairs with the link's own on
+/// that line, or the first there is when the name leaves one open.
+fn target_end(rest: &str) -> Option<usize> {
+    let mut open = 0usize;
+    for (at, byte) in rest.bytes().enumerate() {
+        match byte {
+            b'(' => open += 1,
+            b')' if open == 0 => return Some(at),
+            b')' => open -= 1,
+            b'\n' => break,
+            _ => {}
+        }
+    }
+    rest.find(')')
+}
+
+/// A link's target without the title in quotes after it (`a.md "The plan"`).
+fn without_title(target: &str) -> &str {
+    let titled = ['"', '\''].into_iter().find_map(|quote| {
+        let title = target.strip_suffix(quote)?;
+        let mut before = title.match_indices(quote).map(|(at, _)| &target[..at]);
+        before.find(|before| before.ends_with([' ', '\t']))
+    });
+    titled.unwrap_or(target).trim_end()
 }
 
 #[cfg(test)]
@@ -801,6 +830,32 @@ mod tests {
         assert_eq!(i.links, ["https://a.io/x", "https://b.io/y", "https://c.io"]);
         let docs = i.spans.iter().find(|(r, _)| &i.text[r.clone()] == "docs").unwrap().1;
         assert!(docs.strong && docs.link == 1);
+    }
+
+    #[test]
+    fn a_link_to_a_name_with_blanks_and_brackets() {
+        for (target, url) in [
+            ("docs/The plan.pdf", "docs/The plan.pdf"),
+            ("docs/The plan - v2.pdf \"The plan\"", "docs/The plan - v2.pdf"),
+            ("docs/The plan.pdf 'The plan'", "docs/The plan.pdf"),
+            ("<docs/The plan.pdf>", "docs/The plan.pdf"),
+            ("<docs/The plan.pdf> \"The plan\"", "docs/The plan.pdf"),
+            (r"C:\My Files\offer (1).pdf", r"C:\My Files\offer (1).pdf"),
+            ("Jerry's plan.pdf", "Jerry's plan.pdf"),
+            ("https://a.io/x_(y)", "https://a.io/x_(y)"),
+            ("https://a.io/x and more", "https://a.io/x"),
+        ] {
+            let i = parse_inline(&format!("see [it]({target}) (now)"));
+            assert_eq!((i.text.as_str(), i.links.as_slice()), ("see it (now)", [url.to_owned()].as_slice()));
+        }
+        // A bracket the name leaves open, and nothing at all.
+        assert_eq!(parse_inline("[it](a(b.md) and\n(more)").links, ["a(b.md"]);
+        for none in ["[it]()", "[it]( )", "[it](\"", "[it]("] {
+            assert!(parse_inline(none).links.is_empty(), "{none}");
+        }
+        // A picture's name too.
+        let (_, pictures) = parse_paragraph("![one](My Files/screen (2).png)");
+        assert_eq!(pictures[0].src, "My Files/screen (2).png");
     }
 
     #[test]
