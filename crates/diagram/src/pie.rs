@@ -114,14 +114,16 @@ fn row(line: &str, pie: &mut Pie, title: &mut String) -> Result<(), String> {
     }
 }
 
-/// A number as it is read best: whole without a point, else with at most two places.
+/// A number above zero as it is read best: whole without a point, else with two places, or two figures where
+/// those would say nothing.
 fn number(value: f64) -> String {
-    if (value - value.round()).abs() < 1e-9 && value.abs() < 1e15 {
-        format!("{value:.0}")
-    } else if value.abs() >= 1e15 {
+    if !(1e-6..1e15).contains(&value) {
         format!("{value:.2e}")
+    } else if (value - value.round()).abs() < 1e-9 {
+        format!("{value:.0}")
     } else {
-        let text = format!("{value:.2}");
+        let places = (1.0 - value.log10().floor()).max(2.0) as usize;
+        let text = format!("{value:.places$}");
         text.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
@@ -298,7 +300,8 @@ mod tests {
 
     #[test]
     fn numbers_and_percentages_read_alike() {
-        assert_eq!([number(386.0), number(42.96), number(0.5), number(1.0 / 3.0)], ["386", "42.96", "0.5", "0.33"]);
+        let written = [386.0, 42.96, 0.5, 1.0 / 3.0, 0.004, 0.012_34, 1e-9].map(number);
+        assert_eq!(written, ["386", "42.96", "0.5", "0.33", "0.004", "0.012", "1.00e-9"]);
         assert_eq!(percentages(&[0.5, 0.25, 0.25]), ["50%", "25%", "25%"]);
         assert_eq!(percentages(&[0.875, 0.125]), ["87.5%", "12.5%"], "one place for all where one needs it");
     }

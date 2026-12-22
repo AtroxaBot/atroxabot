@@ -221,7 +221,7 @@ impl Reader {
                 }
             }
             // What changes nothing here: a browser's link, and how Mermaid sizes its own drawing.
-            "click" | "hide" | "scale" => {}
+            "click" | "hide" | "scale" if !rest.is_empty() && !rest.starts_with(['-', ':']) => {}
             _ => self.transition(statement, chart)?,
         }
         Ok(())
@@ -895,6 +895,9 @@ mod tests {
         let kinds: Vec<Kind> = chart.states.iter().filter(|s| s.id == "[*]").map(|s| s.kind).collect();
         assert_eq!(kinds, [Kind::Start, Kind::End]);
         assert!(chart.states.iter().any(|s| s.id == "Lonely"));
+        // A state may be called what only changes how Mermaid draws.
+        let (chart, problems) = read_text("stateDiagram-v2\n scale 350 width\n show --> hide\n hide --> show : toggle");
+        assert_eq!((problems, chart.states.len(), chart.transitions.len()), (Vec::new(), 2, 2));
     }
 
     #[test]

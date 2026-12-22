@@ -154,8 +154,7 @@ fn read(source: &mut Source) -> GitGraph {
         commits: Vec::new(),
     };
     if way(source.header).is_none() {
-        let line = lines.first().map_or(1, |line| line.number.saturating_sub(1).max(1));
-        source.problem(line, format!("{} is no direction", source.header.trim()));
+        source.problem(source.number, format!("{} is no direction", source.header.trim()));
     }
     let mut reader = Reader::default();
     for line in &lines {
@@ -252,6 +251,10 @@ fn attributes(tokens: &[Token], allowed: &[Key]) -> (Vec<(Key, String)>, Option<
                     Some(key) => out.push((key, value.clone())),
                     None => _ = problem.get_or_insert_with(|| format!("{name}: is not read here")),
                 }
+            }
+            // `commit "words"`: its message, as with `msg:`.
+            Token::Word(word) if allowed.contains(&Key::Msg) && out.iter().all(|(key, _)| *key != Key::Msg) => {
+                out.push((Key::Msg, word.clone()));
             }
             Token::Word(word) => _ = problem.get_or_insert_with(|| format!("{word} is not read here")),
         }
@@ -1017,6 +1020,14 @@ mod tests {
 
     fn ids(chart: &GitGraph) -> Vec<&str> {
         chart.commits.iter().map(|commit| commit.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_commits_message_may_stand_by_itself() {
+        let (chart, problems) = parsed("gitGraph\n commit \"fix it\" tag: \"v1\"");
+        assert_eq!((problems, chart.commits[0].message.as_str()), (Vec::new(), "fix it"));
+        let (_, problems) = parsed("\n\ngitGraph sideways\n commit");
+        assert_eq!(problems[0].line, 3);
     }
 
     #[test]

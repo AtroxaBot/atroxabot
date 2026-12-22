@@ -209,6 +209,12 @@ fn read(source: &mut Source, title: &mut String) -> Gantt {
         }
     }
     let format = reading.format.take().unwrap_or_else(|| tokens("YYYY-MM-DD"));
+    for task in &mut reading.written {
+        // What looked like an id may be a date, now that it is known how one is written: `Mar 5 2024, 3d`.
+        if task.id.as_ref().is_some_and(|id| task.start.is_empty() && date(&format, id).is_ok()) {
+            task.start = task.id.take().unwrap_or_default();
+        }
+    }
     excludes(&mut chart, &reading, &format, source);
     place(&mut chart, &reading, &format, source);
     chart
@@ -881,7 +887,7 @@ fn step(text: &str) -> Option<Step> {
     let split = text.find(|c: char| !c.is_ascii_digit())?;
     let count = text[..split].parse::<i64>().ok().filter(|count| (1..=1000).contains(count))?;
     let unit = match &text[split..] {
-        "millisecond" | "second" => Unit::Second,
+        "second" => Unit::Second,
         "minute" => Unit::Minute,
         "hour" => Unit::Hour,
         "day" => Unit::Day,
@@ -1452,6 +1458,16 @@ mod tests {
         assert_eq!(chart.tasks[0].section, Some(0));
         assert_eq!(chart.tasks.iter().find(|task| task.name == "Launch").unwrap().section, Some(1));
         assert!(chart.tasks.iter().any(|task| task.tags.vert && !task.tags.milestone));
+    }
+
+    #[test]
+    fn a_date_that_starts_with_a_word_is_no_id() {
+        let (chart, _, problems) = parsed(
+            "gantt\n Design :Mar 5 2024, 3d\n Build :b, 2d\n dateFormat MMM D YYYY\n tickInterval 500millisecond",
+        );
+        assert_eq!(problems.iter().map(|problem| problem.line).collect::<Vec<_>>(), [5], "{problems:?}");
+        assert_eq!(span(&chart, "Design"), (on(2024, 3, 5), on(2024, 3, 8)));
+        assert_eq!(span(&chart, "Build"), (on(2024, 3, 8), on(2024, 3, 10)));
     }
 
     #[test]
