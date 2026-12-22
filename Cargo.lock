@@ -198,6 +198,9 @@ dependencies = [
 [[package]]
 name = "atroxabot-cli"
 version = "0.5.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "atroxabot-codex"
@@ -214,6 +217,7 @@ dependencies = [
  "atroxabot-acp",
  "atroxabot-antigravity",
  "atroxabot-claude-agent",
+ "atroxabot-cli",
  "atroxabot-codex",
  "atroxabot-grok",
  "atroxabot-mcp",
@@ -242,6 +246,7 @@ dependencies = [
 name = "atroxabot-mcp"
 version = "0.5.0"
 dependencies = [
+ "atroxabot-cli",
  "serde_json",
  "ureq",
 ]

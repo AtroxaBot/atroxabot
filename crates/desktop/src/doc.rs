@@ -241,8 +241,8 @@ pub struct Doc {
     pub decos: Vec<DecoPiece>,
     /// Total height in logical pixels.
     pub height: f32,
-    /// Blocks this document was built from, for incremental rebuilds.
-    blocks: Vec<Block>,
+    /// What this document was built from, for incremental rebuilds.
+    document: markdown::Document,
     /// After each top-level block: text count, deco count, code count and `y`.
     block_ends: Vec<(usize, usize, usize, f32)>,
     /// Width and scale the layout is valid for.
@@ -387,7 +387,9 @@ impl Doc {
         folder: &Path,
         mut previous: Option<Self>,
     ) -> Self {
-        let blocks = markdown::parse(src);
+        let mut document = previous.as_mut().map(|p| std::mem::take(&mut p.document)).unwrap_or_default();
+        let same = document.read(src);
+        let blocks = &document.blocks;
         let key = (width.to_bits(), scale.to_bits());
         let mut b = Builder { fonts, scale, texts: Vec::new(), decos: Vec::new(), codes: 0, folder };
         let mut block_ends = Vec::with_capacity(blocks.len());
@@ -397,9 +399,9 @@ impl Doc {
         let (mut code_scroll, code_drag) =
             previous.as_mut().map(|p| (std::mem::take(&mut p.code_scroll), p.code_drag)).unwrap_or_default();
         if let Some(prev) = previous.filter(|p| p.key == key) {
-            reused = prev.blocks.iter().zip(&blocks).take_while(|(a, b)| a == b).count();
             // The last reused block's end marks where rebuilding resumes.
-            if let Some(&(texts, decos, codes, end_y)) = reused.checked_sub(1).and_then(|i| prev.block_ends.get(i)) {
+            if let Some(&(texts, decos, codes, end_y)) = same.checked_sub(1).and_then(|i| prev.block_ends.get(i)) {
+                reused = same;
                 b.texts = prev.texts;
                 b.texts.truncate(texts);
                 b.decos = prev.decos;
@@ -407,8 +409,6 @@ impl Doc {
                 b.codes = codes;
                 y = end_y;
                 block_ends.extend_from_slice(&prev.block_ends[..reused]);
-            } else {
-                reused = 0;
             }
         }
         for block in &blocks[reused..] {
@@ -423,11 +423,19 @@ impl Doc {
             block_ends.push((b.texts.len(), b.decos.len(), b.codes, y));
         }
         code_scroll.resize(b.codes, 0.0);
+        for piece in &b.decos {
+            // What fits its frame now is not scrolled any more: nothing would scroll it back.
+            if let Deco::Code { w, content_w, index, .. } | Deco::Diagram { w, content_w, index, .. } = &piece.deco
+                && content_w <= w
+            {
+                code_scroll[*index] = 0.0;
+            }
+        }
         Self {
             texts: b.texts,
             decos: b.decos,
             height: y,
-            blocks,
+            document,
             block_ends,
             key,
             code_scroll,
@@ -684,9 +692,7 @@ impl Doc {
                     );
                     if interactive && self.code_drag.is_none() && ui.hovered(shown) && clip.contains(ui.mouse) {
                         ui.cursor = winit::window::CursorIcon::Pointer;
-                        // A click, not the end of a drag.
-                        let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
-                        if ui.released && still && shown.contains(ui.press_pos) {
+                        if ui.clicked_in_place() && shown.contains(ui.press_pos) {
                             event.open_diagram = Some(source.clone());
                         }
                     }
@@ -719,9 +725,7 @@ impl Doc {
                         crate::ui::icon::draw(p, crate::ui::icon::IMAGE, middle, 18.0, t.text_faint);
                     } else if interactive && ui.hovered(frame) && clip.contains(ui.mouse) {
                         ui.cursor = winit::window::CursorIcon::Pointer;
-                        // A click, not the end of a drag-selection.
-                        let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
-                        if ui.released && still && frame.contains(ui.press_pos) {
+                        if ui.clicked_in_place() && frame.contains(ui.press_pos) {
                             event.open_picture = Some(path.clone());
                         }
                     }
@@ -766,9 +770,8 @@ impl Doc {
                 let under = |(mx, my): (f32, f32)| piece.layout.link_at(mx - x, my - y);
                 if let Some(index) = under(ui.mouse) {
                     ui.cursor = winit::window::CursorIcon::Pointer;
-                    // A click, not the end of a drag-selection, on the same link.
-                    let still = (ui.press_pos.0 - ui.mouse.0).hypot(ui.press_pos.1 - ui.mouse.1) < 4.0;
-                    if ui.released && still && under(ui.press_pos) == Some(index) {
+                    // On the same link.
+                    if ui.clicked_in_place() && under(ui.press_pos) == Some(index) {
                         event.open_link = piece.links.get(usize::from(index)).cloned();
                     }
                 }
@@ -841,11 +844,6 @@ impl Builder<'_> {
         Some(h)
     }
 
-    /// [`with_files`], from the folder this document's files are found from.
-    fn with_files(&self, inline: &Inline) -> Option<Inline> {
-        with_files(inline, self.folder)
-    }
-
     fn inline(&self, inline: &Inline, style: Style, width: f32, base_ink: u8) -> TextLayout {
         let base = Run { ink: base_ink, ..Run::plain(style.font) };
         let mut spans: Vec<(Range<usize>, Run)> = Vec::with_capacity(inline.spans.len() * 2 + 1);
@@ -915,7 +913,7 @@ impl Builder<'_> {
     fn block(&mut self, block: &Block, x: f32, y: f32, width: f32, ink: u8, sep: &'static str) -> f32 {
         match block {
             Block::Paragraph(inline) => {
-                let linked = self.with_files(inline);
+                let linked = with_files(inline, self.folder);
                 let inline = linked.as_ref().unwrap_or(inline);
                 let layout = self.inline(inline, theme::BODY, width, ink);
                 self.text(x, y, layout, inline, sep)
@@ -929,7 +927,7 @@ impl Builder<'_> {
                 };
                 // Headings get extra air above, unless they open the document.
                 let above = if y > 0.0 { 6.0 } else { 0.0 };
-                let linked = self.with_files(text);
+                let linked = with_files(text, self.folder);
                 let text = linked.as_ref().unwrap_or(text);
                 let layout = self.inline(text, Style::semibold(size), width, ink);
                 above + self.text(x, y + above, layout, text, sep)
@@ -1171,7 +1169,7 @@ impl Builder<'_> {
             let mut row_h = 0.0f32;
             for (c, cell) in row.iter().enumerate().take(columns) {
                 let inner = widths[c] - 2.0 * PAD.0;
-                let linked = self.with_files(cell);
+                let linked = with_files(cell, self.folder);
                 let cell = linked.as_ref().unwrap_or(cell);
                 let layout = self.inline(cell, cell_style, inner, ink);
                 let offset = match align.get(c) {
@@ -1295,17 +1293,17 @@ pub fn local_file(src: &str, folder: &Path) -> Option<PathBuf> {
         None if src.contains("://") || src.starts_with("mailto:") => return None,
         None => src,
     };
-    if named.is_empty()
-        || named.starts_with('#')
-        || named.starts_with("\\\\")
-        || named.starts_with("//")
-        || named.starts_with("\\/")
-        || named.starts_with("/\\")
-    {
+    if named.is_empty() || named.starts_with('#') {
         return None;
     }
+    let on_network = |name: &str| name.len() > 1 && name.bytes().take(2).all(|b| matches!(b, b'/' | b'\\'));
     let found = |name: &str| -> Option<PathBuf> {
-        let path = match name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
+        let at_home = name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\"));
+        // Joined to a folder, a path on the network takes its place.
+        if on_network(at_home.unwrap_or(name)) {
+            return None;
+        }
+        let path = match at_home {
             Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
             None if Path::new(name).is_absolute() => Some(PathBuf::from(name)),
             None if folder.as_os_str().is_empty() => None,
@@ -1787,6 +1785,9 @@ mod tests {
         // A streamed rebuild keeps the scroll.
         let next = markdown(&fonts, &format!("{src}\n\nmore"), 400.0, Some(d));
         assert!((next.code_scroll[0] - 200.0).abs() < f32::EPSILON);
+        // Once it fits its frame it stands at its start.
+        let wide = markdown(&fonts, &src, 6_000.0, Some(next));
+        assert!(wide.code_scroll[0].abs() < f32::EPSILON);
     }
 
     /// A drag that marks text in a code block wider than its frame: past the side of what shows it marks to
@@ -1953,6 +1954,13 @@ mod tests {
             "icon/256.png",
         ] {
             assert_eq!(on_disk(elsewhere, Path::new("")), None, "{elsewhere}");
+        }
+        // One that is there, written as a path on the network is: not looked for, however it is spelled.
+        let there = if cfg!(windows) { format!(r"\\?\{absolute}") } else { format!("/{absolute}") };
+        assert!(Path::new(&there).exists(), "{there}");
+        let encoded = there.replace('\\', "%5C").replace('/', "%2F");
+        for spelled in [there.clone(), encoded.clone(), format!("~/{there}"), format!("~/{encoded}")] {
+            assert_eq!(on_disk(&spelled, Path::new("")), None, "{spelled}");
         }
         // Only pictures: not another file, nor a folder.
         assert_eq!(on_disk("../Cargo.toml", &assets), None);

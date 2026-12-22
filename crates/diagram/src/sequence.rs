@@ -212,6 +212,11 @@ struct Sequence {
 
 /// Reads a sequence diagram. A `title` line gives `title`.
 pub(crate) fn parse(source: &mut Source, title: &mut String) -> Box<dyn Chart> {
+    Box::new(read(source, title))
+}
+
+/// Reads a sequence diagram's lines.
+fn read(source: &mut Source, title: &mut String) -> Sequence {
     let mut reader = Reader::default();
     let lines = std::mem::take(&mut source.lines);
     for line in &lines {
@@ -228,17 +233,15 @@ pub(crate) fn parse(source: &mut Source, title: &mut String) -> Box<dyn Chart> {
     if !reader.chart.title.is_empty() {
         title.clone_from(&reader.chart.title);
     }
-    Box::new(reader.chart)
+    reader.chart
 }
 
 /// A line's statements: a `;` ends one, as it does in Mermaid, except the one that closes a
-/// character's code (`#9829;`, `#59;` for a `;` in words).
+/// character's code (`#59;` for a `;` in words).
 fn statements(line: &str) -> Vec<&str> {
     let (mut parts, mut start) = (Vec::new(), 0);
     for (at, _) in line.match_indices(';') {
-        let before = &line[start..at];
-        let code = before.rfind('#').map(|hash| &before[hash + 1..]);
-        if code.is_some_and(|code| (1..=8).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric())) {
+        if text::in_code(&line[start..at]) {
             continue;
         }
         parts.push(line[start..at].trim());
@@ -1503,7 +1506,7 @@ mod tests {
         // a patch on the band.
         let text =
             "participant A\nparticipant B\nparticipant C\nrect rgb(10, 20, 30)\nA->>C: over the one between\nend";
-        let scene = read(text).0.layout(&Roughly, 800.0);
+        let scene = parsed(text).0.layout(&Roughly, 800.0);
         let fills = |paint: Paint| {
             scene.items.iter().filter(|item| matches!(item, Item::Rect { fill, .. } if *fill == paint)).count()
         };
@@ -1511,26 +1514,12 @@ mod tests {
         assert_eq!(fills(Paint::Role(Role::Group)), 0);
     }
 
-    fn read(text: &str) -> (Sequence, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut reader = Reader::default();
-        for line in std::mem::take(&mut source.lines) {
-            for statement in statements(line.text) {
-                if let Err(problem) = reader.statement(statement) {
-                    source.problem(line.number, problem);
-                }
-            }
-        }
-        for problem in reader.finish() {
-            source.problem(0, problem);
-        }
-        (reader.chart, source.problems)
+    /// What `text`, the lines after the one that says it is a sequence diagram, is read as.
+    fn parsed(text: &str) -> (Sequence, Vec<crate::Problem>) {
+        let text = format!("sequenceDiagram\n{text}");
+        let (_, mut title, mut source) = crate::read(&text).expect("a sequence diagram");
+        let chart = read(&mut source, &mut title);
+        (chart, source.problems)
     }
 
     fn messages(chart: &Sequence) -> Vec<&Message> {
@@ -1541,23 +1530,9 @@ mod tests {
             .collect()
     }
 
-    /// Where each word stands, as `measure` sizes it.
-    fn word_boxes(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Text { .. }))
-            .filter_map(|item| {
-                let one = Scene { items: vec![item.clone()], ..Scene::default() };
-                let Item::Text { text, .. } = item else { return None };
-                Some((text.clone(), one.bounds(&Roughly)?))
-            })
-            .collect()
-    }
-
     #[test]
     fn participants_are_read_in_the_order_they_first_appear() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "participant B as The back end\nactor U as User<br/>on a phone\nU->>A: hi\nparticipant A as Alpha\n\
              participant D@{ \"type\": \"actor\" }\nbox rgb(10, 20, 30) Inside\nparticipant E\nend\nbox Plain title\nparticipant F\nend\n\
              box transparent\nparticipant G\nend\ncreate participant H\nA->>H: make\ndestroy H\nH-xA: gone\ntitle: The flow",
@@ -1588,7 +1563,7 @@ mod tests {
     #[test]
     fn every_arrow_is_read_with_its_line_and_its_heads() {
         let arrow = |written: &str| {
-            let (chart, problems) = read(&format!("A{written}B: words: and more"));
+            let (chart, problems) = parsed(&format!("A{written}B: words: and more"));
             assert_eq!(problems, [], "{written}");
             let message = messages(&chart)[0].clone();
             assert_eq!((message.from, message.to, message.text.as_str()), (0, 1, "words: and more"), "{written}");
@@ -1605,7 +1580,7 @@ mod tests {
         assert_eq!(arrow("<<->>"), (false, (Head::Arrow, Head::Arrow)));
         assert_eq!(arrow(" <<-->> "), (true, (Head::Arrow, Head::Arrow)));
         // Names with a dash in them, a message to itself, and one with no words.
-        let (chart, problems) = read("Web-App->>Web-App: think\nWeb-App-->>API\nAPI->>API");
+        let (chart, problems) = parsed("Web-App->>Web-App: think\nWeb-App-->>API\nAPI->>API");
         assert_eq!(problems, []);
         let ends: Vec<(usize, usize, &str)> =
             messages(&chart).iter().map(|m| (m.from, m.to, m.text.as_str())).collect();
@@ -1616,7 +1591,7 @@ mod tests {
     #[test]
     fn what_mermaids_docs_add_to_a_participant_and_a_message_is_read() {
         // The alias inside the attributes, which `as` overrides.
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "participant API@{ \"type\": \"boundary\", \"alias\": \"Public API\" }\n\
              participant DB@{ \"type\": \"database\", \"alias\": \"Inner\" } as Outer\n\
              A()->>()API: to the middle\nAPI()-->>+A: back",
@@ -1624,18 +1599,18 @@ mod tests {
         assert_eq!(problems, []);
         let names: Vec<(&str, &str)> = chart.members.iter().map(|m| (m.id.as_str(), m.text.as_str())).collect();
         assert_eq!(names, [("API", "Public API"), ("DB", "Outer"), ("A", "A")]);
-        let (typed, _) = read("actor DB@{ \"type\": \"database\" } as Store\nparticipant U@{ \"type\": \"actor\" }");
+        let (typed, _) = parsed("actor DB@{ \"type\": \"database\" } as Store\nparticipant U@{ \"type\": \"actor\" }");
         let figures: Vec<Figure> = typed.members.iter().map(|m| m.figure).collect();
         assert_eq!(figures, [Figure::Box, Figure::Actor], "the type wins over the word");
         let ends: Vec<(usize, usize, bool)> = messages(&chart).iter().map(|m| (m.from, m.to, m.wake.1)).collect();
         assert_eq!(ends, [(2, 0, false), (0, 2, true)]);
         // A character's code ends with a `;` that ends no statement.
-        let (chart, problems) = read("A->>B: I #9829; you #59; more; B->>A: ok");
+        let (chart, problems) = parsed("A->>B: I #9829; you #59; more; B->>A: 1 &lt; 2");
         assert_eq!(problems, []);
         let words: Vec<&str> = messages(&chart).iter().map(|m| m.text.as_str()).collect();
-        assert_eq!(words, ["I \u{2665} you ; more", "ok"]);
+        assert_eq!(words, ["I \u{2665} you ; more", "1 < 2"]);
         // Half arrowheads, either way, and numbers that count in parts.
-        let (chart, problems) = read("autonumber 1.5 0.25\nA-|\\B: a\nA--//B: b\nA/|-B: c\nA//--B: d\nA->>B: e");
+        let (chart, problems) = parsed("autonumber 1.5 0.25\nA-|\\B: a\nA--//B: b\nA/|-B: c\nA//--B: d\nA->>B: e");
         assert_eq!(problems, []);
         let all = messages(&chart);
         let heads: Vec<(bool, (Head, Head))> = all.iter().map(|m| (m.dashed, m.heads)).collect();
@@ -1655,7 +1630,7 @@ mod tests {
 
     #[test]
     fn activations_notes_numbers_and_blocks_are_read() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "autonumber 10 5\nA->>+B: one\nB-->>-A: two\nA->>B: three\nactivate B\nactivate A\ndeactivate A\n\
              autonumber off\nNote right of A: r\nnote LEFT OF B: l\nNote over A: o\nNote over A, B: both\n\
              loop every second\nalt yes\nA->>B: x\nelse no\nA->>B: y\nend\nend\nopt maybe\npar one\nand two\nend\nend\n\
@@ -1670,7 +1645,7 @@ mod tests {
         // `activate` right after a message to or from the one it names starts with it; else it is a step.
         assert_eq!(all[2].wake, (true, true));
         assert!(chart.events.contains(&Event::Deactivate(0)) && !chart.events.contains(&Event::Activate(0)));
-        assert_eq!(read("A->>B: x\nactivate C").0.events.last(), Some(&Event::Activate(2)));
+        assert_eq!(parsed("A->>B: x\nactivate C").0.events.last(), Some(&Event::Activate(2)));
         let notes: Vec<Place> = chart
             .events
             .iter()
@@ -1714,12 +1689,12 @@ mod tests {
 
     #[test]
     fn what_makes_no_sense_is_said_and_the_rest_is_drawn() {
-        let (chart, problems) = read(
+        let (chart, problems) = parsed(
             "A->>B: fine\nthis is no message\nNote beside A: lost\nend\nelse alone\ndeactivate A\nautonumber x\n\
              rect nocolour\nA->>B: in a band\nend\ncreate thing X\nB-->>-A: not active\n->>B: nobody\nloop open",
         );
         let lines: Vec<usize> = problems.iter().map(|problem| problem.line).collect();
-        assert_eq!(lines, [2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 0], "{problems:?}");
+        assert_eq!(lines, [3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15], "{problems:?}");
         assert!(problems[0].text.contains("did not understand"));
         assert!(problems.last().is_some_and(|problem| problem.text.contains("never ended")));
         // What was understood is all there, and the block left open is closed.
@@ -1727,7 +1702,7 @@ mod tests {
         assert_eq!(chart.events.last(), Some(&Event::Close));
         assert!(chart.layout(&Roughly, 800.0).items.len() > 10);
         // A creation and a destruction nothing comes of are said too.
-        let (_, problems) = read("create participant X\ndestroy A\nbox Open\nparticipant B");
+        let (_, problems) = parsed("create participant X\ndestroy A\nbox Open\nparticipant B");
         assert_eq!(problems.len(), 3, "{problems:?}");
     }
 
@@ -1735,10 +1710,10 @@ mod tests {
     fn hostile_text_never_breaks_it() {
         let many =
             (0..5000).fold(String::new(), |text, n| text + &format!("P{} ->> P{}: m{n}\n", n % 300, (n + 1) % 300));
-        let (large, problems) = read(&many);
+        let (large, problems) = parsed(&many);
         assert!(large.members.len() <= MOST && large.events.len() <= STEPS && !problems.is_empty());
         let deep = format!("{}A->>B: deep\n{}", "loop again\n".repeat(400), "end\n".repeat(400));
-        let (nested, problems) = read(&deep);
+        let (nested, problems) = parsed(&deep);
         assert!(problems.len() == 1 && nested.events.iter().filter(|event| **event == Event::Close).count() == DEEPEST);
         let unclosed = "alt x\n".repeat(400);
         for text in [
@@ -1757,7 +1732,7 @@ mod tests {
             "A->>B: <br/><br/><br/>\nNote right of B:",
             "create participant A\nA->>A: me\ndestroy A\nA-xA: gone",
         ] {
-            let (chart, _) = read(text);
+            let (chart, _) = parsed(text);
             let scene = chart.layout(&Roughly, 800.0);
             assert!(scene.width.is_finite() && scene.height.is_finite(), "{text:.40}");
             if let Some(bounds) = scene.bounds(&Roughly) {
@@ -1782,7 +1757,7 @@ mod tests {
             let all = Rect::new(0.0, 0.0, scene.width, scene.height);
             assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
             // No words lie over other words, nor does a message's line run through them.
-            let words = word_boxes(&scene);
+            let words = scene.word_boxes();
             for (index, (text, rect)) in words.iter().enumerate() {
                 for (other, near) in &words[index + 1..] {
                     assert!(!rect.grown(-0.5).overlaps(near.grown(-0.5)), "{text:?} over {other:?} in {sample:.40}");
@@ -1861,7 +1836,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        for (text, rect) in word_boxes(&scene) {
+        for (text, rect) in scene.word_boxes() {
             if text.starts_with("ping") || text == "pong" {
                 assert!(frame.grown(-8.0).holds(rect, 0.0), "{text}");
             }

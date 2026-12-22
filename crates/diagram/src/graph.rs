@@ -832,7 +832,16 @@ impl Graph {
                 shared.filter(|(_, from, to)| from != to)
             })
             .collect();
-        let loops = |node: usize| self.edges.iter().any(|edge| edge.from == End::Node(node) && edge.to == edge.from);
+        // The room for the words of the lines from a node back to itself; `None` where it has no such line.
+        let mut loops: Vec<Option<(f32, f32)>> = vec![None; self.nodes.len()];
+        for edge in self.edges.iter().filter(|edge| edge.from == edge.to) {
+            if let End::Node(node) = edge.from
+                && let Some(room) = loops.get_mut(node)
+            {
+                let (label, known) = (clean(edge.label), room.unwrap_or_default());
+                *room = Some((label.0.max(known.0), label.1.max(known.1)));
+            }
+        }
 
         let mut outer = vec![(0.0_f32, 0.0_f32); self.groups.len()];
         let mut inner = vec![Point::default(); self.groups.len()];
@@ -857,7 +866,10 @@ impl Graph {
                     Slot::Node(node) => {
                         let (across, along) = turned(clean(self.nodes[node].size));
                         let side = if self.nodes[node].pointed { 0.0 } else { across - 2.0 * PORT_INSET };
-                        Thing { size: (across + if loops(node) { 2.0 * LOOP } else { 0.0 }, along), side }
+                        // Beside it, on either side, there is room for what leads back to it.
+                        let label = loops[node].map(turned);
+                        let beside = label.map_or(0.0, |label| 2.0 * (LOOP + label.0));
+                        Thing { size: (across + beside, along.max(label.unwrap_or_default().1)), side }
                     }
                     Slot::Group(group) => {
                         let size = turned(outer[group]);
@@ -945,6 +957,7 @@ impl Graph {
             End::Node(node) => nodes.get(node).copied(),
             End::Group(group) => groups.get(group).copied(),
         };
+        let mut looped: Vec<End> = Vec::new();
         let edges = self
             .edges
             .iter()
@@ -952,7 +965,14 @@ impl Graph {
             .map(|(edge, wanted)| {
                 let (Some(from), Some(to)) = (box_of(wanted.from), box_of(wanted.to)) else { return Route::default() };
                 if wanted.from == wanted.to {
-                    return around(from, self.direction, clean(wanted.label));
+                    let holder = match wanted.from {
+                        End::Node(node) => group_of(node),
+                        End::Group(group) => parents[group],
+                    };
+                    let direction = holder.and_then(|group| self.groups[group].direction).unwrap_or(self.direction);
+                    looped.push(wanted.from);
+                    let before = looped.iter().filter(|end| **end == wanted.from).count() - 1;
+                    return around(from, direction, clean(wanted.label), before % 2 == 1);
                 }
                 let Some((container, left, reached)) = led[edge] else { return straight(from, to) };
                 let direction = container.and_then(|group| self.groups[group].direction).unwrap_or(self.direction);
@@ -1216,10 +1236,11 @@ fn straight(from: Rect, to: Rect) -> Route {
     Route { label: middle(&points), points }
 }
 
-/// A line from a node back to itself: a bow beside it, or under it where the graph flows sideways.
-fn around(rect: Rect, direction: Direction, label: (f32, f32)) -> Route {
+/// A line from a node back to itself: a bow beside it, or under it where the graph flows sideways; on the
+/// `opposite` side for the second of two.
+fn around(rect: Rect, direction: Direction, label: (f32, f32), opposite: bool) -> Route {
     let center = rect.center();
-    let (chain, label) = if direction.sideways() {
+    let (mut chain, mut label) = if direction.sideways() {
         let (y, out) = (rect.bottom(), rect.bottom() + LOOP);
         let chain = [
             Point::new(center.x - 10.0, y),
@@ -1238,6 +1259,11 @@ fn around(rect: Rect, direction: Direction, label: (f32, f32)) -> Route {
         ];
         (chain, Point::new(out + label.0 * 0.5, center.y))
     };
+    if opposite {
+        for point in chain.iter_mut().chain([&mut label]) {
+            *point = Point::new(2.0 * center.x - point.x, 2.0 * center.y - point.y);
+        }
+    }
     Route { points: Scene::curve(&chain), label }
 }
 

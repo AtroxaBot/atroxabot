@@ -40,6 +40,8 @@ mod titlebar;
 mod tray;
 mod ui;
 mod veil;
+#[cfg(windows)]
+mod win32;
 
 use std::process::ExitCode;
 use std::time::Duration;

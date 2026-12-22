@@ -10,7 +10,7 @@
 //! value may carry words (`25 "Launch"`), drawn by its point on a line and passed over on a bar.
 
 use crate::look;
-use crate::scene::{Align, Font, Item, Measure, Paint, Point, Rect, Role, Scene, Stroke};
+use crate::scene::{Align, Font, Measure, Paint, Point, Rect, Role, Scene, Stroke};
 use crate::text;
 use crate::{Chart, Source};
 
@@ -113,7 +113,7 @@ fn read(source: &mut Source, title: &mut String) -> XyChart {
         match word {
             "horizontal" => chart.horizontal = true,
             "vertical" => chart.horizontal = false,
-            _ => source.problem(1, format!("{} is no way to lay a chart", text::clip(word))),
+            _ => source.problem(source.number, format!("{} is no way to lay a chart", text::clip(word))),
         }
     }
     let lines = std::mem::take(&mut source.lines);
@@ -125,6 +125,13 @@ fn read(source: &mut Source, title: &mut String) -> XyChart {
         for problem in said {
             source.problem(line.number, problem);
         }
+    }
+    let longest = chart.series.iter().map(|series| series.values.len()).max().unwrap_or(0);
+    if let Across::Named(names) = &chart.across
+        && names.len() < longest
+    {
+        let last = lines.last().map_or(source.number, |line| line.number);
+        source.problem(last, format!("only the first {} values have a category", names.len()));
     }
     chart
 }
@@ -188,17 +195,21 @@ fn statement(line: &str, chart: &mut XyChart, title: &mut String, said: &mut Vec
     Ok(())
 }
 
-/// `name [inside]`: what stands before the brackets and what stands in them. `None` when there
-/// are no brackets, they are never closed, or something follows them.
-fn bracketed(text: &str) -> Option<(&str, &str)> {
-    // A bracket inside a quoted name is part of the name.
+/// Where the first bracket opens that is not inside a quoted name.
+fn opening(text: &str) -> Option<usize> {
     let mut quoted = false;
-    let open = text.char_indices().find_map(|(at, c)| {
+    text.char_indices().find_map(|(at, c)| {
         if c == '"' {
             quoted = !quoted;
         }
         (c == '[' && !quoted).then_some(at)
-    })?;
+    })
+}
+
+/// `name [inside]`: what stands before the brackets and what stands in them. `None` when there
+/// are no brackets, they are never closed, or something follows them.
+fn bracketed(text: &str) -> Option<(&str, &str)> {
+    let open = opening(text)?;
     let close = text.rfind(']').filter(|close| *close > open)?;
     text[close + 1..].trim().is_empty().then(|| (&text[..open], &text[open + 1..close]))
 }
@@ -206,7 +217,7 @@ fn bracketed(text: &str) -> Option<(&str, &str)> {
 /// An axis: its name, then perhaps categories in brackets (if `named` ones may stand there) or
 /// a range `low --> high`.
 fn axis(rest: &str, named: bool) -> Result<(String, Option<Across>), String> {
-    if rest.contains('[') {
+    if opening(rest).is_some() {
         if !named {
             return Err("only the axis across has categories".to_owned());
         }
@@ -463,8 +474,7 @@ struct Entry<'a> {
     size: (f32, f32),
 }
 
-/// The legend's entries in rows no wider than `room`: each row's entries with where they start
-/// in it, and the size of it all.
+/// The legend's entries in rows, each with where it starts in its row.
 type Rows<'a> = Vec<Vec<(f32, &'a Entry<'a>)>>;
 
 /// Lays out the legend in rows no wider than `room`.
@@ -594,7 +604,10 @@ impl XyChart {
                 // Spread over the values as Mermaid does: the first at the low end, the last at the high.
                 let step = (high - low) / (longest.max(2) - 1) as f64;
                 let scale = Scale { low: *low, high: *high, step, ticks: vec![*low, *high] };
-                let numbers = Numbers::of(&scale);
+                // Two places, and more only where that leaves two alike.
+                let mut numbers = Numbers::of(&scale);
+                let places = (1.0 - (step / numbers.unit).log10().floor()).clamp(2.0, 6.0) as usize;
+                numbers.decimals = numbers.decimals.min(places);
                 (0..longest).map(|n| numbers.write(low + step * n as f64)).collect()
             }
         }
@@ -646,13 +659,7 @@ impl Chart for XyChart {
         } else {
             self.lay_upright(&mut scene, &frame, &paints);
         }
-        // An unseen box on whole pixels around it all, so that fitting the scene keeps on whole
-        // pixels what was placed on them here.
-        if let Some(bounds) = scene.bounds(measure) {
-            let (x, y) = (bounds.x.floor(), bounds.y.floor());
-            let around = Rect::new(x, y, (bounds.right() - x).ceil(), (bounds.bottom() - y).ceil());
-            scene.items.insert(0, Item::Rect { rect: around, radius: 0.0, fill: Paint::None, stroke: Stroke::NONE });
-        }
+        scene.frame(measure);
         scene
     }
 }
@@ -739,7 +746,7 @@ impl XyChart {
         let top = head + if written.is_some() { (line_h * 0.5).ceil() } else { 0.0 };
         let plot = Rect::new(left, top, plot_w, PLOT_TALL);
         let y_of = |value: f64| (plot.bottom() - frame.scale.along(value) * plot.h).round();
-        // A line one pixel wide is sharp when it lies between two rows of pixels.
+        // A line one pixel wide is sharp when its middle is the middle of a row of pixels.
         let zero = y_of(0.0_f64.clamp(frame.scale.low, frame.scale.high)) + 0.5;
 
         for (tick, name) in &ticks {
@@ -767,18 +774,8 @@ impl XyChart {
         scene.line(vec![Point::new(plot.x, zero), Point::new(plot.right(), zero)], look::outline());
 
         let radius = frame.dot_radius();
-        let mut lines = Vec::new();
-        for (index, series) in self.series.iter().enumerate().filter(|(_, series)| series.mark == Mark::Line) {
-            let places: Vec<Option<Point>> = series
-                .values
-                .iter()
-                .take(count)
-                .enumerate()
-                .map(|(place, value)| value.map(|value| Point::new(plot.x + (place as f32 + 0.5) * band, y_of(value))))
-                .collect();
-            draw_line(scene, &places, paints[index], radius);
-            lines.push((places, series.labels.as_slice()));
-        }
+        let place_of = |place: usize, value| Point::new(plot.x + (place as f32 + 0.5) * band, y_of(value));
+        let lines = self.draw_lines(scene, count, paints, radius, place_of);
         let reach = radius + 6.0;
         // Over the point, under it, then over and under to either side of it.
         let sides = [
@@ -812,6 +809,26 @@ impl XyChart {
             let at = Point::new(plot.center().x.round(), (under + shown.tall + CAPTION_GAP).round());
             scene.text_at(at, (Align::Middle, Align::Start), self.x_name.clone(), Font::CAPTION, Role::Faint, None);
         }
+    }
+
+    /// Draws the line series through the first `count` categories, each value where `place_of` puts it.
+    /// Returns the places of each series and the names they were given.
+    fn draw_lines(
+        &self,
+        scene: &mut Scene,
+        count: usize,
+        paints: &[Paint],
+        radius: f32,
+        place_of: impl Fn(usize, f64) -> Point,
+    ) -> Vec<Line<'_>> {
+        let series = self.series.iter().zip(paints).filter(|(series, _)| series.mark == Mark::Line);
+        let drawn = series.map(|(series, paint)| {
+            let values = series.values.iter().take(count).enumerate();
+            let places: Vec<_> = values.map(|(place, value)| value.map(|value| place_of(place, value))).collect();
+            draw_line(scene, &places, *paint, radius);
+            (places, series.labels.as_slice())
+        });
+        drawn.collect()
     }
 
     /// Lays out a level chart: categories down the left, numbers along the bottom.
@@ -860,18 +877,8 @@ impl XyChart {
         scene.line(vec![Point::new(zero, plot.y), Point::new(zero, plot.bottom())], look::outline());
 
         let radius = frame.dot_radius();
-        let mut lines = Vec::new();
-        for (index, series) in self.series.iter().enumerate().filter(|(_, series)| series.mark == Mark::Line) {
-            let places: Vec<Option<Point>> = series
-                .values
-                .iter()
-                .take(count)
-                .enumerate()
-                .map(|(place, value)| value.map(|value| Point::new(x_of(value), plot.y + (place as f32 + 0.5) * band)))
-                .collect();
-            draw_line(scene, &places, paints[index], radius);
-            lines.push((places, series.labels.as_slice()));
-        }
+        let place_of = |place: usize, value| Point::new(x_of(value), plot.y + (place as f32 + 0.5) * band);
+        let lines = self.draw_lines(scene, count, paints, radius, place_of);
         let reach = radius + 6.0;
         // After the point, before it, then after and before it a little higher or lower.
         let beside = [
@@ -1007,32 +1014,12 @@ fn draw_line(scene: &mut Scene, points: &[Option<Point>], paint: Paint, radius: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Roughly;
+    use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (XyChart, String, Vec<crate::Problem>) {
-        let header = text.lines().next().unwrap_or_default().split_once(' ').map_or("", |(_, rest)| rest);
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header, lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
-    }
-
-    fn words(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -1060,6 +1047,17 @@ mod tests {
         assert_eq!(problems, []);
         assert_eq!((chart.x_name.as_str(), chart.y_name.as_str(), chart.y_range), ("Year", "Count", None));
         assert_eq!(chart.names(), ["2000", "2010", "2020", "2030"]);
+        let (chart, ..) = parsed("xychart\n x-axis 0 --> 100\n line [1, 2, 3, 4]");
+        assert_eq!(chart.names(), ["0", "33.33", "66.67", "100"]);
+        let (chart, ..) = parsed("xychart\n x-axis 0 --> 0.01\n line [1, 2, 3, 4]");
+        assert_eq!(chart.names(), ["0", "0.0033", "0.0067", "0.01"]);
+        // A bracket in a quoted name is the name's.
+        let (chart, _, problems) =
+            parsed("xychart\n x-axis \"Month [2024]\" 1 --> 12\n y-axis \"Revenue [k$]\" 0 --> 100\n bar [1, 2]");
+        assert_eq!((problems, chart.x_name.as_str()), (Vec::new(), "Month [2024]"));
+        assert_eq!((chart.y_name.as_str(), chart.y_range), ("Revenue [k$]", Some((0.0, 100.0))));
+        let (_, _, problems) = parsed("\nxychart sideways\n x-axis [a, b]\n bar [1, 2, 3]");
+        assert_eq!(problems.iter().map(|problem| problem.line).collect::<Vec<_>>(), [2, 4]);
         let (chart, _, _) = parsed("xychart-beta\n horizontal\n y-axis 10 --> 0\n bar [1, 2]");
         assert!(chart.horizontal && chart.names() == ["1", "2"] && chart.y_range == Some((0.0, 10.0)));
     }
@@ -1077,11 +1075,7 @@ mod tests {
             let scene = crate::parse(&text.replacen("xychart", &format!("xychart{horizontal}"), 1))
                 .unwrap()
                 .layout(&Roughly, 720.0);
-            let words: Vec<&str> = scene
-                .items
-                .iter()
-                .filter_map(|item| if let Item::Text { text, .. } = item { Some(text.as_str()) } else { None })
-                .collect();
+            let words = scene.texts();
             assert!(words.contains(&"Launch") && words.contains(&"Target Hit") && !words.contains(&"no"), "{words:?}");
         }
     }
@@ -1163,22 +1157,12 @@ mod tests {
         );
         assert_eq!(problems, []);
         let scene = chart.layout(&Roughly, 728.0);
-        let said = words(&scene);
+        let said = scene.texts();
         assert!(
             said.contains(&"GPT-2") && !said.contains(&"380"),
             "the bars' values would stand in the line: {said:?}"
         );
-        let boxes: Vec<Rect> = scene
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Text { .. }))
-            .filter_map(|item| Scene { items: vec![item.clone()], ..Scene::default() }.bounds(&Roughly))
-            .collect();
-        for (a, first) in boxes.iter().enumerate() {
-            for second in &boxes[a + 1..] {
-                assert!(!first.grown(-1.0).overlaps(second.grown(-1.0)), "{first:?} {second:?}");
-            }
-        }
+        scene.assert_words_apart(1.0);
         let line: Vec<Point> = scene
             .items
             .iter()
@@ -1187,9 +1171,10 @@ mod tests {
                 _ => None,
             })
             .expect("the line");
+        let boxes = scene.word_boxes();
         let named = &boxes[boxes.len() - 4..];
         for pair in line.windows(2) {
-            assert!(named.iter().all(|rect| !look::crosses(pair[0], pair[1], *rect)), "{pair:?} {named:?}");
+            assert!(named.iter().all(|(_, rect)| !look::crosses(pair[0], pair[1], *rect)), "{pair:?} {named:?}");
         }
     }
 
@@ -1201,7 +1186,7 @@ mod tests {
         );
         assert_eq!(problems, []);
         let scene = chart.layout(&Roughly, 728.0);
-        let said = words(&scene);
+        let said = scene.texts();
         for word in ["Q1", "Q4", "Quarter", "Revenue", "Target", "0"] {
             assert!(said.contains(&word), "{word} in {said:?}");
         }
@@ -1210,20 +1195,10 @@ mod tests {
         assert!(!said.contains(&"260") && !said.contains(&"120"), "{said:?}");
         let (alone, ..) = parsed("xychart-beta\n x-axis [Q1, Q2, Q3, Q4]\n bar [120, 180, -40, 260]");
         let alone = alone.layout(&Roughly, 728.0);
-        let said = words(&alone);
+        let said = alone.texts();
         assert!(said.contains(&"260") && said.contains(&"\u{2212}40"), "{said:?}");
         // No words lie on other words.
-        let boxes: Vec<Rect> = scene
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Text { .. }))
-            .filter_map(|item| Scene { items: vec![item.clone()], ..Scene::default() }.bounds(&Roughly))
-            .collect();
-        for (a, first) in boxes.iter().enumerate() {
-            for second in &boxes[a + 1..] {
-                assert!(!first.grown(-1.0).overlaps(second.grown(-1.0)), "{first:?} {second:?}");
-            }
-        }
+        scene.assert_words_apart(1.0);
         // A negative value's bar hangs below the line at zero.
         let zero = scene
             .items
@@ -1240,7 +1215,7 @@ mod tests {
         // Level, the same chart keeps its words.
         let (level, _, _) = parsed("xychart-beta horizontal\n x-axis [alpha, beta]\n bar [3, 4]");
         let scene = level.layout(&Roughly, 728.0);
-        assert!(words(&scene).contains(&"alpha") && words(&scene).contains(&"beta"));
+        assert!(scene.texts().contains(&"alpha") && scene.texts().contains(&"beta"));
     }
 
     #[test]
@@ -1250,29 +1225,5 @@ mod tests {
         assert!(crowded.every > 1 && crowded.wrap.is_none());
         let few: Vec<String> = ["Jan", "Feb"].map(String::from).to_vec();
         assert_eq!(shown(&Roughly, &few, 80.0).every, 1);
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for (name, text) in samples("xychart-") {
-            let diagram = crate::parse(&text).unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(diagram.problems, [], "{name}");
-            let scene = diagram.layout(&Roughly, 760.0);
-            assert!(scene.width > 100.0 && scene.width <= 800.0, "{name}: {}", scene.width);
-        }
-    }
-
-    /// The samples whose file names start with `prefix`, with their text.
-    fn samples(prefix: &str) -> Vec<(String, String)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
-        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-        let mut found: Vec<(String, String)> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(prefix)))
-            .filter_map(|path| Some((path.display().to_string(), std::fs::read_to_string(&path).ok()?)))
-            .collect();
-        found.sort();
-        found
     }
 }

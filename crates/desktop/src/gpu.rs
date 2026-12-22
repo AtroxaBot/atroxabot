@@ -3,7 +3,9 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::Window;
 
 use crate::text::{ATLAS_SIZE, Upload};
@@ -91,6 +93,9 @@ impl std::error::Error for GpuError {
 pub enum Frame {
     /// It was drawn and presented.
     Drawn,
+    /// It would have looked as the last one, which the screen still shows: nothing was done, and the
+    /// screen did not hold the caller back either.
+    Same,
     /// The surface had to be set up again: draw again right away.
     Retry,
     /// Nothing can be shown now (hidden window, timeout); wait for the
@@ -101,6 +106,10 @@ pub enum Frame {
 /// Uncaptured GPU errors logged; later ones are dropped, as a broken
 /// frame would repeat the same error every frame.
 const MAX_LOGGED_ERRORS: u32 = 8;
+
+/// How long a presented frame is taken for what the screen shows. A frame like it is then presented again
+/// all the same, so that one the system lost does not stay lost.
+const STANDS: Duration = Duration::from_secs(1);
 
 /// Owns every GPU object needed to draw the UI into the window.
 pub struct Renderer {
@@ -122,6 +131,28 @@ pub struct Renderer {
     /// The last frame asked to be drawn again at once: the next one does
     /// not, so a surface that keeps refusing cannot spin the loop.
     retried: bool,
+    /// The frame the window shows, when that is known: one like it need not be drawn.
+    shown: Option<Shown>,
+    /// Whether the system keeps what was presented until something newer is. X11 without a compositor does
+    /// not, and asks for it again like any other frame.
+    keeps: bool,
+}
+
+/// A presented frame: all that made it look as it does, but for the atlases.
+struct Shown {
+    instances: Vec<Instance>,
+    scale: f32,
+    clear: [f32; 4],
+    at: Instant,
+}
+
+impl Shown {
+    /// Whether these would draw it again. As bytes: what is not a number is not equal to itself.
+    fn is(&self, instances: &[Instance], scale: f32, clear: [f32; 4]) -> bool {
+        self.at.elapsed() < STANDS
+            && (self.scale, self.clear) == (scale, clear)
+            && bytemuck::cast_slice::<_, u8>(&self.instances) == bytemuck::cast_slice::<_, u8>(instances)
+    }
 }
 
 /// The pipeline, its atlases and buffers: what draws a frame, whatever
@@ -144,18 +175,12 @@ impl Renderer {
     /// # Errors
     /// See [`GpuError`].
     pub async fn new(window: Arc<Window>, display: winit::event_loop::OwnedDisplayHandle) -> Result<Self, GpuError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display)));
         let size = window.inner_size();
-        let surface = instance.create_surface(window).map_err(GpuError::Surface)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(GpuError::Adapter)?;
+        let keeps = !matches!(
+            display.display_handle().map(|display| display.as_raw()),
+            Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_))
+        );
+        let (surface, adapter) = find(&window, &display).await?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("atroxabot"),
@@ -206,8 +231,33 @@ impl Renderer {
             return Err(GpuError::Configure(error.to_string()));
         }
         let draw = Draw::new(&device, format);
-        let aside = None;
-        Ok(Self { surface, device, queue, config, draw, lost, aside, resized: false, hidden: false, retried: false })
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            draw,
+            lost,
+            aside: None,
+            resized: false,
+            hidden: false,
+            retried: false,
+            shown: None,
+            keeps,
+        })
+    }
+
+    /// What it draws through, to say beside a measurement.
+    #[cfg(test)]
+    pub fn through(&self) -> String {
+        let info = self.device.adapter_info();
+        format!("{:?} on {}", info.backend, info.name)
+    }
+
+    /// Waits until the GPU has done all it was given: the last frame then has its place on the screen.
+    #[cfg(test)]
+    pub fn finish(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     /// The device was lost: drawing does nothing until the renderer is
@@ -228,16 +278,23 @@ impl Renderer {
     /// step of a resize. A zero-sized (minimised) window draws nothing.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.hidden = width == 0 || height == 0;
+        self.forget();
         if !self.hidden && (width, height) != (self.config.width, self.config.height) {
             (self.config.width, self.config.height) = (width, height);
             self.resized = true;
         }
     }
 
-    /// Uploads pending glyphs and thumbnails and draws `instances` over `clear`.
+    /// The window was hidden, covered or another size: the next frame is drawn whatever it looks like.
+    pub fn forget(&mut self) {
+        self.shown = None;
+    }
+
+    /// Uploads pending glyphs and thumbnails and draws `instances` over `clear`, unless that is what the
+    /// window shows. What `instances` holds afterwards is only room for the next frame's.
     pub fn render(
         &mut self,
-        instances: &[Instance],
+        instances: &mut Vec<Instance>,
         glyphs: &mut Vec<Upload>,
         images: &mut Vec<Upload>,
         scale: f32,
@@ -254,12 +311,18 @@ impl Renderer {
             self.resized = true;
             return Frame::Skipped;
         }
+        if glyphs.is_empty()
+            && images.is_empty()
+            && self.shown.as_ref().is_some_and(|it| it.is(instances, scale, clear))
+        {
+            return Frame::Same;
+        }
         self.draw.upload(&self.queue, glyphs, images);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                // Draw this one, reconfigure for the next.
-                self.surface.configure(&self.device, &self.config);
+                // Draw this one, and set the surface up again for the next: not while it is out.
+                self.resized = true;
                 frame
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -279,6 +342,11 @@ impl Renderer {
         self.queue.submit([commands]);
         self.queue.present(frame);
         self.retried = false;
+        if self.keeps && !self.resized {
+            let room = self.shown.take().map_or_else(Vec::new, |last| last.instances);
+            let instances = std::mem::replace(instances, room);
+            self.shown = Some(Shown { instances, scale, clear, at: Instant::now() });
+        }
         Frame::Drawn
     }
 
@@ -385,6 +453,40 @@ impl Aside {
         self.buffer.unmap();
         Some(pixels)
     }
+}
+
+/// The surface of `window` and the GPU to draw on it with. Every backend that is asked loads a driver of its
+/// own, which is most of what starting the app takes: Vulkan, which is drawn through wherever it is there, is
+/// asked alone, and the others only where it has no GPU for the window. `WGPU_BACKEND` names others.
+async fn find(
+    window: &Arc<Window>,
+    display: &winit::event_loop::OwnedDisplayHandle,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter), GpuError> {
+    let ask = async |backends| {
+        let mut wanted = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display.clone()));
+        wanted.backends = backends;
+        let instance = wgpu::Instance::new(wanted);
+        let surface = instance.create_surface(Arc::clone(window)).map_err(GpuError::Surface)?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(GpuError::Adapter)?;
+        Ok((surface, adapter))
+    };
+    let wanted = wgpu::Backends::from_env().unwrap_or_default();
+    let first = wanted & wgpu::Backends::VULKAN & wgpu::Instance::enabled_backend_features();
+    if !first.is_empty()
+        && let Ok(found) = ask(first).await
+        // Drawn by the processor is the last resort: another backend may know the GPU.
+        && found.1.get_info().device_type != wgpu::DeviceType::Cpu
+    {
+        return Ok(found);
+    }
+    ask(wanted).await
 }
 
 /// Sets `surface` up for `device` with `config`, and gives the driver's
@@ -711,11 +813,15 @@ fn srgb_to_linear(c: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use wgpu::naga;
 
+    use super::{Instance, STANDS, Shown};
+
     /// The renderer on a real window, as the app starts it: the surface is made and set up, a frame is
-    /// drawn and presented, the window takes another size and is drawn again, and the GPU objected to
-    /// none of it. The snapshots draw offscreen and never touch a surface, so this is what says the app
+    /// drawn and presented, one like it is not until it is asked for, the window takes another size and is
+    /// drawn again, and the GPU objected to none of it. The snapshots draw offscreen and never touch a surface, so this is what says the app
     /// still opens after wgpu or winit changed. The window is never shown. (Windows only: a test runs
     /// off the main thread, where macOS makes no window.)
     #[cfg(windows)]
@@ -751,12 +857,16 @@ mod tests {
                 let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let mut frames = Vec::new();
                 let mut draw = |renderer: &mut Renderer| loop {
-                    let frame = renderer.render(&[], &mut Vec::new(), &mut Vec::new(), 1.0, [0.1, 0.1, 0.1, 1.0]);
+                    let frame =
+                        renderer.render(&mut Vec::new(), &mut Vec::new(), &mut Vec::new(), 1.0, [0.1, 0.1, 0.1, 1.0]);
                     frames.push(frame);
                     if frame != Frame::Retry {
                         break;
                     }
                 };
+                draw(&mut renderer);
+                draw(&mut renderer);
+                renderer.forget();
                 draw(&mut renderer);
                 let size =
                     window.request_inner_size(PhysicalSize::new(900, 560)).unwrap_or_else(|| window.inner_size());
@@ -780,8 +890,24 @@ mod tests {
             }
         }
         let frames = probe.0.expect("the window was made");
-        assert_eq!(frames.first(), Some(&Frame::Drawn), "the first frame: {frames:?}");
-        assert_eq!(frames.last(), Some(&Frame::Drawn), "the frame after the resize: {frames:?}");
+        assert_eq!(
+            frames,
+            [Frame::Drawn, Frame::Same, Frame::Drawn, Frame::Drawn],
+            "the first, one like it, one asked for all the same, and one of another size"
+        );
+    }
+
+    #[test]
+    fn only_a_frame_that_would_look_the_same_is_left_out() {
+        let quad = |x: f32| Instance { rect: [x, 0.0, 9.0, 9.0], ..Instance::default() };
+        let mut shown = Shown { instances: vec![quad(1.0)], scale: 1.0, clear: [0.0; 4], at: Instant::now() };
+        assert!(shown.is(&[quad(1.0)], 1.0, [0.0; 4]));
+        assert!(!shown.is(&[quad(1.5)], 1.0, [0.0; 4]), "half a pixel on");
+        assert!(!shown.is(&[quad(1.0), quad(1.0)], 1.0, [0.0; 4]), "one more");
+        assert!(!shown.is(&[quad(1.0)], 1.25, [0.0; 4]), "zoomed");
+        assert!(!shown.is(&[quad(1.0)], 1.0, [0.1, 0.0, 0.0, 0.0]), "another theme's ground");
+        shown.at = Instant::now().checked_sub(STANDS).expect("a second since the computer started");
+        assert!(!shown.is(&[quad(1.0)], 1.0, [0.0; 4]), "not for good");
     }
 
     #[test]

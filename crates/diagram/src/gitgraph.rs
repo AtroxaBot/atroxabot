@@ -122,6 +122,17 @@ struct Commit {
     mark: Mark,
 }
 
+impl Commit {
+    /// What its id is written in.
+    fn ink(&self) -> Role {
+        match (self.mark, self.named) {
+            (Mark::Highlight, _) => Role::Ink,
+            (_, Named::Written) => Role::Muted,
+            (_, Named::Copied | Named::Nowhere) => Role::Faint,
+        }
+    }
+}
+
 /// A branch, read.
 #[derive(Debug, Clone, PartialEq)]
 struct Branch {
@@ -154,8 +165,7 @@ fn read(source: &mut Source) -> GitGraph {
         commits: Vec::new(),
     };
     if way(source.header).is_none() {
-        let line = lines.first().map_or(1, |line| line.number.saturating_sub(1).max(1));
-        source.problem(line, format!("{} is no direction", source.header.trim()));
+        source.problem(source.number, format!("{} is no direction", source.header.trim()));
     }
     let mut reader = Reader::default();
     for line in &lines {
@@ -252,6 +262,10 @@ fn attributes(tokens: &[Token], allowed: &[Key]) -> (Vec<(Key, String)>, Option<
                     Some(key) => out.push((key, value.clone())),
                     None => _ = problem.get_or_insert_with(|| format!("{name}: is not read here")),
                 }
+            }
+            // `commit "words"`: its message, as with `msg:`.
+            Token::Word(word) if allowed.contains(&Key::Msg) && out.iter().all(|(key, _)| *key != Key::Msg) => {
+                out.push((Key::Msg, word.clone()));
             }
             Token::Word(word) => _ = problem.get_or_insert_with(|| format!("{word} is not read here")),
         }
@@ -854,11 +868,7 @@ impl GitGraph {
         self.draw_graph(&mut scene, &frame, &room, &middles);
         for (index, (commit, words)) in self.commits.iter().zip(&words).enumerate() {
             let Some(at) = frame.at(index, commit.branch) else { continue };
-            let ink = match (commit.mark, commit.named) {
-                (Mark::Highlight, _) => Role::Ink,
-                (_, Named::Written) => Role::Muted,
-                (_, Named::Copied | Named::Nowhere) => Role::Faint,
-            };
+            let ink = commit.ink();
             scene.text_at(Point::new(at.x, at.y + DOT + NEAR), (Align::Middle, Align::Start), &words.id, ID, ink, None);
             let mut bottom = at.y - DOT - NEAR;
             for (text, width) in &words.tags {
@@ -961,11 +971,7 @@ impl GitGraph {
         let ids = words.iter().map(|words| words.id_w).fold(0.0, f32::max).ceil();
         for (index, (commit, words)) in self.commits.iter().zip(&words).enumerate() {
             let y = frame.point(frame.u(index), 0.0).y;
-            let ink = match (commit.mark, commit.named) {
-                (Mark::Highlight, _) => Role::Ink,
-                (_, Named::Written) => Role::Muted,
-                (_, Named::Copied | Named::Nowhere) => Role::Faint,
-            };
+            let ink = commit.ink();
             scene.text_at(Point::new(side, y), (Align::Start, Align::Middle), &words.id, ID, ink, None);
             let mut x = if ids > 0.0 { side + ids + 14.0 } else { side };
             for (text, width) in &words.tags {
@@ -1019,20 +1025,12 @@ mod tests {
         chart.commits.iter().map(|commit| commit.id.as_str()).collect()
     }
 
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
+    #[test]
+    fn a_commits_message_may_stand_by_itself() {
+        let (chart, problems) = parsed("gitGraph\n commit \"fix it\" tag: \"v1\"");
+        assert_eq!((problems, chart.commits[0].message.as_str()), (Vec::new(), "fix it"));
+        let (_, problems) = parsed("\n\ngitGraph sideways\n commit");
+        assert_eq!(problems[0].line, 3);
     }
 
     #[test]
@@ -1136,7 +1134,7 @@ mod tests {
         }
         let long = format!("gitGraph\n commit id: \"{}\" tag: \"{}\"\n commit", "x".repeat(3000), "y".repeat(3000));
         let scene = parsed(&long).0.layout(&Roughly, 800.0);
-        let widest = words(&scene).into_iter().map(|(_, rect)| rect.w).fold(0.0, f32::max);
+        let widest = scene.word_boxes().into_iter().map(|(_, rect)| rect.w).fold(0.0, f32::max);
         assert!(widest <= WIDEST + 1.0, "{widest}");
     }
 
@@ -1157,7 +1155,7 @@ mod tests {
             let all = scene.bounds(&Roughly).unwrap();
             assert!(all.w.is_finite() && all.h.is_finite());
             // No words touch other words.
-            let placed = words(&scene);
+            let placed = scene.word_boxes();
             for (index, (one, a)) in placed.iter().enumerate() {
                 for (other, b) in &placed[index + 1..] {
                     assert!(!a.grown(-0.5).overlaps(b.grown(-0.5)), "{one:?} {a:?} and {other:?} {b:?}");
@@ -1196,7 +1194,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for (text, rect) in words(&scene) {
+        for (text, rect) in scene.word_boxes() {
             for line in &lines {
                 for pair in line.windows(2) {
                     let upright = (pair[0].x - pair[1].x).abs() < 0.01;

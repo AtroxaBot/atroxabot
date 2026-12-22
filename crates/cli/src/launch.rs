@@ -83,20 +83,21 @@ pub fn command(path: &Path) -> Result<Command, Error> {
         return Err(Error::BatchScript(path.to_owned()));
     }
     let mut command = Command::new(path);
-    hide_console(&mut command);
+    no_window(&mut command);
     Ok(command)
 }
 
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    /// `CREATE_NO_WINDOW`: a GUI parent must not flash a console.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
+/// Has `command` open no console window, which a console program started by a GUI app would flash (Windows
+/// only).
+pub fn no_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
 
 /// Whether any component of `path` names a `.bat`/`.cmd` script, as Windows would resolve it (trailing dots and
 /// spaces stripped, drive prefixes and stream names split off). Windows runs those through `cmd.exe`, which

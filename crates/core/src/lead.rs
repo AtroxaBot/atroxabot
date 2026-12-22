@@ -19,7 +19,7 @@
 //!   ([`only_the_users`]): what an MCP server asks, and anything that opens a page.
 //! * It **never polls**. The app wakes it when a session finishes, fails or asks ([`News`]), and what
 //!   comes while it works waits for its turn's end.
-//! * What it writes is **never passed off as the user's**: a message says who sent it ([`Sender`]), to
+//! * What it writes is **never passed off as the user's**: a message says who sent it ([`Sender`](crate::Sender)), to
 //!   the session that reads it and to the engine that carries it.
 //! * It is never run on, and never sends to, a provider whose terms want a person behind every message
 //!   ([`ConnectionKind::is_hands_on`](crate::ConnectionKind::is_hands_on)).
@@ -37,6 +37,7 @@ use crate::config::Config;
 use crate::engine::{Ask, QUESTION_TOOL};
 use crate::session::{Block, Entry, Led, Session, SessionStore, SessionSummary, Todo, TodoState, ToolUse};
 use crate::tools;
+use crate::words::counted;
 
 /// What the app's own tools are filed under where an engine knows tools by their server's name.
 pub const SERVER: &str = "atroxabot";
@@ -457,11 +458,6 @@ pub fn answered(ask: &Ask, answers: &[String]) -> Result<String, String> {
     Ok(input.to_string())
 }
 
-/// `n` of `what`: `1 question`, `3 questions`.
-fn counted(n: usize, what: &str) -> String {
-    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
-}
-
 /// `text` up to `most` characters, saying so where it was cut.
 fn cut(text: &str, most: usize) -> String {
     let text = text.trim();
@@ -522,7 +518,7 @@ fn ago(now: u64, then: u64) -> String {
         0..60 => "just now".to_owned(),
         s @ 60..3_600 => format!("{} min ago", s / 60),
         s @ 3_600..86_400 => format!("{} h ago", s / 3_600),
-        s => format!("{} ago", counted(usize::try_from(s / 86_400).unwrap_or(usize::MAX), "day")),
+        s => format!("{} ago", counted(s / 86_400, "day")),
     }
 }
 

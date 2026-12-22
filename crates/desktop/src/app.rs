@@ -495,8 +495,10 @@ pub struct App {
     covered: bool,
     /// When to look again whether a covered window still is.
     look_at: Option<Instant>,
-    /// A frame was put off until then, the window being watched at most: nothing on screen is due sooner.
+    /// A frame was put off until then: nothing on screen is due sooner.
     hold: Option<Instant>,
+    /// The last frame looked as the one before it, so the window was left as it was.
+    same: bool,
     /// The refresh rate of the window's screen in millihertz, when the platform says.
     refresh: Option<u32>,
     fonts: Fonts,
@@ -633,18 +635,20 @@ impl App {
         set_icon(&window);
         // Chinese, Japanese and Korean input methods deliver text through IME events.
         window.set_ime_allowed(true);
-        let display = event_loop.owned_display_handle();
-        let renderer = block_on(Renderer::new(Arc::clone(&window), display.clone())).map_err(StartupError::Gpu)?;
-
         let sessions_dir = SessionStore::open()
             .inspect_err(|e| log::error(format!("sessions will not be saved: {e}")))
             .ok()
             .map(|store| store.dir().to_owned());
-        let agents = Records::agents().inspect_err(|e| log::error(format!("agents will not be saved: {e}"))).ok();
         let reporter = proxy.clone();
         let mut writer = Writer::start(sessions_dir.clone(), move |text: String| {
             let _ = reporter.send_event(WorkerEvent::Problem(text));
         });
+        // Most of the start is the GPU's driver: the sessions are read meanwhile.
+        let listed = writer.list_sessions();
+        let display = event_loop.owned_display_handle();
+        let renderer = block_on(Renderer::new(Arc::clone(&window), display.clone())).map_err(StartupError::Gpu)?;
+
+        let agents = Records::agents().inspect_err(|e| log::error(format!("agents will not be saved: {e}"))).ok();
         // Agents are a handful of small files: read here, before the first frame.
         let (saved, unreadable) = match agents.as_ref().map(Records::list::<Agent>) {
             Some(Ok((agents, errors))) => (agents, errors.len()),
@@ -654,7 +658,7 @@ impl App {
             }
             None => (Vec::new(), 0),
         };
-        let (sessions, lost) = writer.list_sessions();
+        let (sessions, lost) = listed.recv().unwrap_or_default();
         let mut shell = Shell::new(config, saved.into_iter().filter(|agent| !agent.is_newer()).collect(), sessions);
         shell.unlisted = lost > 0;
         if unreadable + lost > 0 {
@@ -687,6 +691,7 @@ impl App {
             covered: false,
             look_at: None,
             hold: None,
+            same: false,
             refresh,
             fonts: Fonts::load(),
             atlas: GlyphAtlas::default(),
@@ -790,8 +795,8 @@ impl App {
     /// Has Esc and the pill follow what is dictated: Esc is the app's for as long as a dictation into
     /// another program goes on, and the pill shows there. Looked at before every wait of the event loop,
     /// whatever changed it (a key, a click in the window, the engine): one that is over never keeps Esc
-    /// from the other programs, and none is left without its way out. It costs two comparisons while
-    /// nobody speaks.
+    /// from the other programs, and none is left without its way out. It costs next to nothing
+    /// while nobody speaks.
     fn follow_speech(&mut self) {
         let taken = self.shell.dictating_elsewhere();
         if std::mem::replace(&mut self.escape_taken, taken) != taken {
@@ -881,7 +886,10 @@ impl App {
                 self.window.request_redraw();
             }
             // Uncovered, it is drawn again at once (below).
-            WindowEvent::Occluded(occluded) => self.occluded = occluded,
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.forget_frame();
+            }
             // Onto another screen, which may refresh at another rate.
             WindowEvent::Moved(_) => {
                 self.refresh = refresh_rate(&self.window);
@@ -1034,6 +1042,7 @@ impl App {
         if std::mem::take(&mut self.hidden) {
             self.window.set_visible(true);
         }
+        self.forget_frame();
         self.end_notice();
         if self.window.is_minimized() == Some(true) {
             self.window.set_minimized(false);
@@ -1968,7 +1977,14 @@ impl App {
         }
     }
 
-    /// Builds and presents one frame.
+    /// What the window shows is not to be relied on: the next frame is drawn, even one like the last.
+    fn forget_frame(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.forget();
+        }
+    }
+
+    /// Builds one frame, and presents it unless the window shows just that.
     fn frame(&mut self) {
         if self.renderer.as_ref().is_none_or(Renderer::is_lost) {
             self.recover_gpu();
@@ -2041,7 +2057,7 @@ impl App {
         }
         let drawn = self.renderer.as_mut().map_or(Frame::Skipped, |renderer| {
             renderer.render(
-                &self.instances,
+                &mut self.instances,
                 &mut self.atlas.uploads,
                 &mut self.images.uploads,
                 scale,
@@ -2049,6 +2065,7 @@ impl App {
             )
         });
         self.ui.end();
+        self.same = drawn == Frame::Same;
         if drawn == Frame::Retry {
             // The surface was set up again: draw this frame onto it.
             self.window.request_redraw();
@@ -2062,6 +2079,7 @@ impl App {
             self.window.set_visible(true);
             // Some platforms refuse to present to a hidden surface; draw
             // again now that the window is visible.
+            self.forget_frame();
             self.window.request_redraw();
         }
         if self.cursor != self.ui.cursor {
@@ -2109,13 +2127,24 @@ impl App {
         }
     }
 
-    /// Whether the frame asked for now waits, the window not having the keyboard: under other windows it is
+    /// Whether the frame asked for now waits. After one that looked as the one before it does, for the
+    /// screen's next refresh: presenting is what holds a frame back otherwise, and a mouse moves many times
+    /// between two. And it does when the window does not have the keyboard: under other windows it is
     /// drawn once in a long while, and looked at again soon; seen with the mouse elsewhere, at a watcher's
     /// pace. With the mouse over it nothing waits. A working agent otherwise has the whole window drawn many
     /// times a second for nobody.
     fn put_off(&mut self, now: Instant) -> bool {
         self.covered = false;
-        if !self.shown || self.ui.focused {
+        if !self.shown {
+            return false;
+        }
+        if self.same
+            && let Some(next) = due(self.last_frame, now, refresh_time(self.refresh))
+        {
+            (self.redraw_at, self.hold) = (Some(next), Some(next));
+            return true;
+        }
+        if self.ui.focused {
             return false;
         }
         let sight = match self.sight {
@@ -2167,7 +2196,8 @@ impl App {
     /// When the window or the shell next has something due, if ever.
     fn window_due(&self) -> Option<Instant> {
         // Unseen, nothing on screen is due: the caret, a tooltip and the next frame wait until it is seen.
-        let seen = !self.unseen() && !self.covered;
+        let away = self.unseen() || self.put_away();
+        let seen = !away && !self.covered;
         let blink = (seen && self.ui.focused)
             .then(|| self.last_frame + Duration::from_secs_f32(self.ui.next_blink().max(0.01)));
         // A tooltip shows once the mouse has rested a moment, with nothing else moving.
@@ -2183,7 +2213,9 @@ impl App {
         // While a frame is put off, waking for the screen any sooner would only spin.
         let screen = blink.into_iter().chain(tip).chain(next_frame).min();
         let screen = screen.map(|at| self.hold.map_or(at, |hold| at.max(hold)));
-        screen.into_iter().chain(self.gpu_retry).chain(self.look_at).chain(due).min()
+        // These are done as a frame is, and one put away gets none: past due, they would only spin.
+        let looks = self.gpu_retry.into_iter().chain(self.look_at).filter(|_| !away);
+        screen.into_iter().chain(looks).chain(due).min()
     }
 
     /// A timer fired: does what the shell has due, and redraws for the caret.
@@ -2343,7 +2375,7 @@ fn attachable(picked: Vec<PathBuf>) -> Vec<String> {
     picked.into_iter().map(|path| sent(path).display().to_string()).collect()
 }
 
-/// The files the latest prompt of `session` sends along.
+/// The files the latest prompt of `session` sends along, and who wrote it.
 fn sent_along(session: &Session) -> (Vec<String>, Sender) {
     match session.entries.last() {
         Some(atroxabot_core::Entry::User { files, by, .. }) => (files.clone(), *by),
@@ -2409,6 +2441,11 @@ fn is_key(key: &Key, letter: &str) -> bool {
 /// The refresh rate of `window`'s screen in millihertz, when the platform says.
 fn refresh_rate(window: &Window) -> Option<u32> {
     window.current_monitor().and_then(|screen| screen.refresh_rate_millihertz())
+}
+
+/// From one refresh of the screen to the next: one of sixty a second when its rate is unknown.
+fn refresh_time(refresh_millihertz: Option<u32>) -> Duration {
+    Duration::from_secs(1000) / refresh_millihertz.filter(|rate| *rate >= 1000).unwrap_or(60_000)
 }
 
 /// How long the next frame waits to show something at `fps` frames a second or a little more: until
@@ -2643,12 +2680,11 @@ impl Writer {
         job.run(self.inline.as_mut(), &*self.report);
     }
 
-    /// The saved sessions, newest first, and how many files could not be
-    /// read. Waits for the writes queued before it, which only happens at startup.
-    fn list_sessions(&mut self) -> (Vec<SessionSummary>, usize) {
+    /// Has the saved sessions listed, newest first, with how many files could not be read.
+    fn list_sessions(&mut self) -> mpsc::Receiver<(Vec<SessionSummary>, usize)> {
         let (reply, sessions) = mpsc::channel();
         self.send(Job::ListSessions(reply));
-        sessions.recv().unwrap_or_default()
+        sessions
     }
 }
 
@@ -2747,6 +2783,9 @@ mod tests {
         assert_eq!(refreshes(24_000, BUSY_FPS), 1.0, "never more often than the screen refreshes");
         assert_eq!(frame_interval(None, BUSY_FPS), Duration::from_secs_f64(1.0 / 30.0), "unknown: by the clock");
         assert_eq!(frame_interval(Some(0), STREAM_FPS), Duration::from_secs_f64(1.0 / 60.0));
+        // After a frame like the last one: a whole refresh, of a screen that says none (or nonsense) a sixtieth.
+        assert_eq!(refresh_time(Some(100_000)), Duration::from_millis(10));
+        assert_eq!((refresh_time(None), refresh_time(Some(0))), (refresh_time(Some(60_000)), refresh_time(None)));
         // A face at work asks for its next frame at every frame.
         assert_eq!(frames_drawn(165, 1, frame_interval(Some(165_000), BUSY_FPS)), 33);
         assert_eq!(frames_drawn(60, 1, frame_interval(Some(60_000), BUSY_FPS)), 30);

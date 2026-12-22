@@ -132,8 +132,8 @@ fn read(source: &mut Source) -> StateChart {
     let last = lines.last().map_or(1, |line| line.number);
     if let Some(note) = reader.note.take() {
         source.problem(note.line, "a note that is never ended with end note");
-        // Its words are kept as far as there is room for them: that it never ends is what is said.
-        let _ = text::add_line(note_of(&mut chart, note.state, note.side), &note.lines.join("\n"));
+        // That it never ends is what is said, not that there was no room for all of it.
+        let _ = note.keep(&mut chart);
     }
     if reader.open.iter().any(Option::is_some) {
         source.problem(last, "a composite state that is never closed with }");
@@ -151,6 +151,14 @@ struct OpenNote {
     side: Side,
     lines: Vec<String>,
     line: usize,
+}
+
+impl OpenNote {
+    /// Gives its state its words, as far as there is room for them.
+    fn keep(self, chart: &mut StateChart) -> Result<(), String> {
+        let words = note_of(chart, self.state, self.side);
+        self.lines.iter().try_for_each(|line| text::add_line(words, line))
+    }
 }
 
 /// What is known while a state diagram is read.
@@ -176,7 +184,7 @@ impl Reader {
         if let Some(note) = &mut self.note {
             if statement == "end note" {
                 if let Some(note) = self.note.take() {
-                    return text::add_line(note_of(chart, note.state, note.side), &note.lines.join("\n"));
+                    return note.keep(chart);
                 }
             } else {
                 note.lines.push(text::label(statement));
@@ -221,7 +229,7 @@ impl Reader {
                 }
             }
             // What changes nothing here: a browser's link, and how Mermaid sizes its own drawing.
-            "click" | "hide" | "scale" => {}
+            "click" | "hide" | "scale" if !rest.is_empty() && !rest.starts_with(['-', ':']) => {}
             _ => self.transition(statement, chart)?,
         }
         Ok(())
@@ -544,23 +552,12 @@ fn described(measure: &dyn Measure, state: &StateDef) -> ((f32, f32), (f32, f32)
     )
 }
 
-/// The corners of a diamond in `rect`.
-fn diamond(rect: Rect) -> Vec<Point> {
-    let center = rect.center();
-    vec![
-        Point::new(center.x, rect.y),
-        Point::new(rect.right(), center.y),
-        Point::new(center.x, rect.bottom()),
-        Point::new(rect.x, center.y),
-    ]
-}
-
 impl StateDef {
     /// The outline of the state drawn in `rect`: what a line is led on to.
     fn outline(&self, rect: Rect) -> Vec<Point> {
         match self.kind {
             Kind::Start | Kind::End => look::rounded(rect, rect.h * 0.5),
-            Kind::Choice => diamond(rect),
+            Kind::Choice => look::diamond(rect),
             Kind::Fork | Kind::Join => look::rounded(rect, 0.0),
             Kind::Plain => look::rounded(rect, look::RADIUS),
         }
@@ -575,7 +572,7 @@ impl StateDef {
                 let dot = rect.grown(-4.5);
                 scene.rect(dot, dot.h * 0.5, Role::Solid, Stroke::NONE);
             }
-            Kind::Choice => scene.polygon(diamond(rect), Role::Node, look::outline()),
+            Kind::Choice => scene.polygon(look::diamond(rect), Role::Node, look::outline()),
             Kind::Fork | Kind::Join => scene.rect(rect, rect.w.min(rect.h) * 0.5, Role::Solid, Stroke::NONE),
             Kind::Plain => self.draw_plain(scene, measure, rect),
         }
@@ -660,14 +657,17 @@ impl StateChart {
     }
 
     /// What stands in a composite state stands on: the colour its text asks for, or its own
-    /// among the composites, counted in the order they are told.
+    /// among the composites.
     fn ground_of(&self, state: usize) -> Paint {
         match self.states[state].styling.fill {
             Some(fill @ Paint::Rgb(..)) => fill,
-            _ => look::group_ground(
-                self.groups.iter().filter_map(|group| group.state).take_while(|s| *s != state).count(),
-            ),
+            _ => look::group_ground(self.nth(state)),
         }
+    }
+
+    /// Which of the composite states `state` is, counted in the order they are told.
+    fn nth(&self, state: usize) -> usize {
+        self.groups.iter().filter_map(|group| group.state).take_while(|other| *other != state).count()
     }
 }
 
@@ -755,8 +755,7 @@ impl Chart for StateChart {
         let mut scene = Scene::default();
         for (group, rect) in self.groups.iter().zip(group_rects) {
             let Some(state) = group.state else { continue };
-            let nth = self.groups.iter().filter_map(|group| group.state).take_while(|s| *s != state).count();
-            look::group(&mut scene, *rect, nth);
+            look::group(&mut scene, *rect, self.nth(state));
             let styling = self.states[state].styling;
             if styling.fill.is_some() || styling.stroke.is_some() {
                 let stroke = Stroke { paint: styling.stroke.unwrap_or(Paint::Role(Role::Grid)), ..look::guide() };
@@ -800,7 +799,7 @@ impl Chart for StateChart {
         }
         for ((transition, route), plate) in self.transitions.iter().zip(&placed.edges).zip(&plates) {
             if route.points.len() >= 2 {
-                look::on_line_over(&mut scene, route.label, *plate, &transition.text, self.ground(transition));
+                look::on_line(&mut scene, route.label, *plate, &transition.text, self.ground(transition));
             }
         }
         scene
@@ -849,17 +848,6 @@ mod tests {
         chart.states.iter().find(|state| state.id == id).unwrap_or_else(|| panic!("no state {id}"))
     }
 
-    fn texts(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn a_states_first_description_is_what_it_shows_as_mermaid_does() {
         // One description stands in the box in place of the name; a second goes under the first.
@@ -906,6 +894,9 @@ mod tests {
         let kinds: Vec<Kind> = chart.states.iter().filter(|s| s.id == "[*]").map(|s| s.kind).collect();
         assert_eq!(kinds, [Kind::Start, Kind::End]);
         assert!(chart.states.iter().any(|s| s.id == "Lonely"));
+        // A state may be called what only changes how Mermaid draws.
+        let (chart, problems) = read_text("stateDiagram-v2\n scale 350 width\n show --> hide\n hide --> show : toggle");
+        assert_eq!((problems, chart.states.len(), chart.transitions.len()), (Vec::new(), 2, 2));
     }
 
     #[test]
@@ -939,7 +930,7 @@ mod tests {
             .filter(|item| matches!(item, Item::Line { stroke, .. } if stroke.dash == Dash::Dashed))
             .count();
         assert_eq!(dashed, 1);
-        assert!(texts(&scene).contains(&"Active") && texts(&scene).contains(&"Deep"));
+        assert!(scene.texts().contains(&"Active") && scene.texts().contains(&"Deep"));
     }
 
     #[test]
@@ -960,7 +951,7 @@ mod tests {
         assert_eq!(state(&chart, "A").styling.fill, Some(Paint::Rgb(255, 0, 0)));
         assert_eq!(state(&chart, "B").styling.ink, Some(Paint::Rgb(255, 255, 255)));
         let scene = chart.layout(&Roughly, 800.0);
-        assert!(texts(&scene).contains(&"one line") && texts(&scene).contains(&"first line\nsecond line"));
+        assert!(scene.texts().contains(&"one line") && scene.texts().contains(&"first line\nsecond line"));
         assert!(scene.items.iter().any(|item| matches!(item, Item::Rect { fill: Paint::Rgb(255, 0, 0), .. })));
     }
 
@@ -978,6 +969,11 @@ mod tests {
         let (chart, problems) = read_text("stateDiagram-v2\n A --> B\n note left of A\n words");
         assert_eq!(problems.len(), 1);
         assert_eq!(state(&chart, "A").notes[0], "words");
+        // Of one longer than there is room for, what there is room for is kept.
+        let long = format!("stateDiagram-v2\n note left of A\n{} end note", " some words\n".repeat(400));
+        let (chart, problems) = read_text(&long);
+        assert_eq!(problems.len(), 1);
+        assert!(state(&chart, "A").notes[0].lines().count() > 200);
     }
 
     #[test]
@@ -1046,7 +1042,7 @@ mod tests {
             }
         }
         for words in ["Idle", "Loading", "fetch", "retry", "shows a spinner", "the data is shown"] {
-            assert!(texts(&scene).contains(&words), "{words}");
+            assert!(scene.texts().contains(&words), "{words}");
         }
     }
 

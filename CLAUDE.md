@@ -91,9 +91,10 @@ cargo fmt --all --check
   changes (`Thread::todos`, `Thread::total`). A copy of a session copies pointers (`Entry::Reply` is an
   `Arc`: change a reply through `Arc::make_mut`, and only the one that changes), and a save adds the turn to
   the session's files (`core/src/session.rs`, whose module comment is the rule book). A shadow under
-  something opaque is `Painter::shadow_under`. Measure, don't guess: `cargo test --release -p atroxabot costs
-  -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`) says what a frame costs; run it before and
-  after touching what is drawn every frame.
+  something opaque is `Painter::shadow_under`. A frame that came out like the last is not presented
+  (`Frame::Same`), so whatever makes the window lose what it shows calls `Renderer::forget`. Measure, don't
+  guess: `cargo test --release -p atroxabot costs -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`)
+  says what a frame costs; run it before and after touching what is drawn every frame.
 - **Cross-platform:** Windows, macOS and Linux.
 - **Dependencies are costly.** Add one only if it is truly required and can't reasonably be written by
   hand, with a `# why:` comment. No `thiserror` (write error types by hand: `Display` +

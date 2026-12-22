@@ -270,6 +270,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   - Stop (Esc) stops the turn and puts what waits back in the message box. On a Claude account a
     subagent or a command sent to the background goes on: each is stopped on its own, from its row in
     the side panel.
+  - Subagents that go on after the turn ended still show as work: a line under the reply says who, the
+    message box keeps its square, and a click on it stops them (Esc does not).
   - Stop always ends a turn: one that has not stopped a few seconds later is ended by Stop pressed
     again. The app then lets go of whatever runs it and no longer hears it; an account's process is
     closed, with all it ran in the background, and the next message starts another that takes the
@@ -286,7 +288,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   second *Allow*. On a Codex account the button says what it covers where that is more than the very same
   command: *Always allow git add* stands for every `git add` until Codex is started again (Codex itself
   would ask again for the next file). That is for one plain command of a program whose first words say what
-  it does (`git`, `cargo`, `npm`, `gh` and the like); anything strung together or redirected is asked about. To say why not, write it in the message box first: *Deny with reason* (or Esc) then gives
+  it does (`git`, `cargo`, `npm`, `gh` and the like); anything strung together or redirected is asked about.
+  With an API provider it covers every call of the tool, which it names: *Always allow shell*. To say why not, write it in the message box first: *Deny with reason* (or Esc) then gives
   the agent your words with the no, so it knows what to do instead, and the box is empty again. Codex takes
   no words with a no; there they follow it as a message. A call you denied says *Not run* in the
   conversation, not that it failed; so does one Claude Code turned down itself (a rule, *Read only*, or
@@ -677,7 +680,7 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   - What Claude Code runs in the background (a command, a monitor), while it runs; its row shows a stop
     under the mouse. The session's Claude Code process stays up for it (and for a subagent still at
     work, whichever turn started it) when you open another session (the sidebar shows a still dot by the
-    session), so it can finish and the agent can answer it. Should the process end anyway (it
+    session, or the moving one while a subagent works), so it can finish and the agent can answer it. Should the process end anyway (it
     stopped, or the session's next message goes with another account), a line in the conversation says
     which task or subagent was stopped with it, and that subagent's card says it was. What a subagent runs in the background is the subagent's: it shows in
     the subagent, not as lines in your conversation. Nothing of it outlives the app.
@@ -781,11 +784,11 @@ into any program.
 - **What is written.** "Uh" and words said twice are left out. With *Break the line when I say so* on,
   "new line" starts a new line and "new paragraph" leaves an empty one between, in English and in the
   language you speak (Dutch, German, French, Spanish, Italian, Portuguese); "add a new line" stays words.
-  In a terminal a line break would run what stands there, so it is written as a space. Your own names and words (*What is
-  written*, *Your names and words*) are told to the models that take them, and what a model keeps hearing
+  In a terminal a line break would run what stands there, so it is written as a space. Your own names and words (*Your names
+  and words*) are told to the models that take them, and what a model keeps hearing
   instead is replaced. A sign is written for what you say stands for it ("at sign" for @), against the word
   it belongs to ("@Jerry", "20%"). With nothing to write, what you name is left out ("you know"), and the
-  sentence around it stays one. A provider of yours can tidy what was said (*Tidied by*): what was misheard is put
+  sentence around it stays one. A provider of yours can tidy what was said (*Have it tidied by*): what was misheard is put
   right and what you took back is left out. It is off by default, sends the words and never the sound, is
   offered for API providers and Claude accounts only, and is never in the way: after six seconds, or when
   what comes back cannot be a cleaned copy of what you said, your words stay as they were heard.

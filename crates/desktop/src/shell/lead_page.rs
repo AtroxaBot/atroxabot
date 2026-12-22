@@ -2,7 +2,7 @@
 //! the list of its sessions in the side panel, and, in a session it steers, who does. What it does is in
 //! `lead.rs`.
 //!
-//! A session looks the same wherever the lead's page shows one ([`session_row`]): the mark of what it runs
+//! A session looks the same wherever the lead's page shows one ([`session_row`] in a list): the mark of what it runs
 //! on, its title and what it is doing, its model and where it works, and how it stands. In the conversation
 //! the sessions the lead starts are rows of one board, once each; whatever else it does with one is a line
 //! ([`Line`]) that names the session and says what was done, and what it only looked at is one line for all
@@ -12,14 +12,14 @@
 use std::sync::Arc;
 
 use atroxabot_core::lead::{self, Work};
-use atroxabot_core::{Agent, Block, Connection, Entry, Session, ToolUse, tools};
+use atroxabot_core::{Agent, Block, Connection, Entry, Session, ToolUse, capitalised, counted, tools};
 use serde_json::Value;
 use winit::window::CursorIcon;
 
 use super::Shell;
 use super::lead::{Card, Stand, Worker};
 use super::thread::{Around, Thread, card_ground, is_agent, spinner};
-use super::widgets::{asking, come_up, veiled};
+use super::widgets::{self, asking, come_up, tray_button, veiled};
 use crate::app::Action;
 use crate::orb::{self, Mood};
 use crate::paint::{Color, Painter, Rect, fade, mix};
@@ -174,11 +174,6 @@ fn words_ink(t: &Palette, stand: Stand) -> Color {
     }
 }
 
-/// `n` of `what`: `1 session`, `3 sessions`.
-fn counted(n: usize, what: &str) -> String {
-    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
-}
-
 impl Shell {
     /// The row of the lead of `agent` in the sidebar: over its sessions, always in the same place. At its
     /// right, that it needs the user, or how many of its sessions are at work. Returns what was clicked,
@@ -308,28 +303,19 @@ impl Shell {
         };
         let t = p.theme;
         let tray = Rect::new(x + 12.0, bottom - 42.0, width - 24.0, 42.0);
-        let shadow = Rect::new(tray.x + 6.0, tray.y + 6.0, tray.w - 12.0, tray.h);
-        p.shadow(shadow, fade(t.shadow, 0.45), theme::RADIUS, 16.0);
-        p.bordered(tray, t.surface, theme::RADIUS, 1.0, t.border);
+        widgets::tray(p, tray);
         let mid = tray.y + tray.h * 0.5;
         icon::draw(p, glyph, (tray.x + 18.0, mid), 13.0, t.text_faint);
-        let label = p.layout(label, theme::TINY, None);
-        let at = Rect::new(tray.right() - label.width() - 20.0, mid - 12.0, label.width() + 12.0, 24.0);
-        let hovered = ui.hovered(at);
-        let hover = ui.anim(id(("lead-tray", &session)), f32::from(u8::from(hovered)));
-        p.rect(at, fade(t.hover, hover), theme::RADIUS_SM);
-        p.text(&label, at.x + 6.0, mid - label.height() * 0.5, mix(t.text_muted, t.text, hover));
+        let key = id(("lead-tray", &session));
+        let (from, clicked) = tray_button(p, ui, label, (tray.right() - 8.0, mid), t.text_muted, key);
         let mut words = p.layout(&words, theme::SMALL, None);
-        words.truncate(p.fonts, at.x - tray.x - 44.0);
+        words.truncate(p.fonts, from - tray.x - 44.0);
         p.text(&words, tray.x + 34.0, mid - words.height() * 0.5, t.text_muted);
-        if hovered {
-            ui.cursor = CursorIcon::Pointer;
-            if ui.clicked(at) {
-                match glyph {
-                    icon::LEAD => self.take_back(&session, actions),
-                    icon::HOURGLASS => self.start_now(&session, actions),
-                    _ => self.go_on_with_news(&session, actions),
-                }
+        if clicked {
+            match glyph {
+                icon::LEAD => self.take_back(&session, actions),
+                icon::HOURGLASS => self.start_now(&session, actions),
+                _ => self.go_on_with_news(&session, actions),
             }
         }
         tray.y - 8.0
@@ -1008,8 +994,7 @@ impl Thread {
         if failed > 0 {
             and_then(&mut said, &format!("{failed} failed"));
         }
-        let mut letters = said.chars();
-        letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+        capitalised(&said)
     }
 
     /// News of its sessions that the app gave the lead: a line for each, which opens the session.

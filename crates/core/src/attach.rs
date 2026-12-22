@@ -42,7 +42,7 @@ pub fn split(files: &[String]) -> (Vec<Image>, Vec<&str>) {
         let small = std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_IMAGE);
         let image = media_type(file).filter(|_| small).and_then(|media_type| {
             let bytes = std::fs::read(file).ok()?;
-            Some(Image { media_type, data: atroxabot_mcp::base64(&bytes) })
+            Some(Image { media_type, data: atroxabot_cli::base64(&bytes) })
         });
         match image {
             Some(image) => images.push(image),

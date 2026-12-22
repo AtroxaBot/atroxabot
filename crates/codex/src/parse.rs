@@ -3,6 +3,7 @@
 //! Nothing here trusts the input: missing or mistyped fields fall back to empty values, unknown messages and
 //! items pass through or are dropped, and `serde_json` bounds the nesting depth.
 
+use atroxabot_cli::json::{field, flag, items, number, opt_text, request_key, strings, take, text};
 use serde_json::Value;
 
 use crate::{
@@ -79,43 +80,6 @@ pub(crate) enum Asked {
     Unsupported,
 }
 
-static NULL: Value = Value::Null;
-
-pub(crate) fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&NULL)
-}
-
-pub(crate) fn opt_text(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-pub(crate) fn text(value: &Value, key: &str) -> String {
-    opt_text(value, key).unwrap_or_default()
-}
-
-fn number(value: &Value, key: &str) -> u64 {
-    field(value, key).as_u64().unwrap_or(0)
-}
-
-fn flag(value: &Value, key: &str) -> bool {
-    field(value, key).as_bool().unwrap_or(false)
-}
-
-/// Moves `key` out of `value`, leaving `null`.
-fn take(value: &mut Value, key: &str) -> Value {
-    value.get_mut(key).map(Value::take).unwrap_or_default()
-}
-
-/// The strings of an array; anything else is skipped.
-fn strings(value: &Value) -> Vec<String> {
-    list(value).iter().filter_map(Value::as_str).map(str::to_owned).collect()
-}
-
-/// The elements of an array; none for anything else.
-fn list(value: &Value) -> &[Value] {
-    value.as_array().map(Vec::as_slice).unwrap_or_default()
-}
-
 /// Parses one line of the binary's standard output.
 pub(crate) fn parse_line(line: &str) -> Incoming {
     let line = line.trim();
@@ -151,11 +115,6 @@ fn refusal(error: &Value) -> Refusal {
     let not_steerable = field(field(error, "data"), "codexErrorInfo").get("activeTurnNotSteerable").is_some()
         || message.to_ascii_lowercase().contains("notsteerable");
     Refusal { message, not_steerable }
-}
-
-/// A request's id as the key callers name it by.
-pub(crate) fn request_key(id: &Value) -> String {
-    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
 }
 
 /// The version in the `userAgent` of the answer to `initialize`, e.g. `atroxabot/0.167.1 (Windows …)`: what
@@ -194,7 +153,7 @@ pub(crate) fn notification(method: &str, mut params: Value) -> Option<(Option<St
             Event::OutputDelta { text: delta(), item_id }
         }
         "turn/plan/updated" => Event::Plan {
-            steps: list(field(&params, "plan"))
+            steps: items(&params, "plan")
                 .iter()
                 .map(|step| PlanStep {
                     step: text(step, "step"),
@@ -288,7 +247,6 @@ pub(crate) fn token_usage(usage: &Value) -> TokenUsage {
         cached_input: number(usage, "cachedInputTokens"),
         cache_write_input: number(usage, "cacheWriteInputTokens"),
         output: number(usage, "outputTokens"),
-        reasoning_output: number(usage, "reasoningOutputTokens"),
         total: number(usage, "totalTokens"),
     }
 }
@@ -324,14 +282,14 @@ pub(crate) fn account(answer: &Value) -> (Option<Account>, bool) {
 
 /// One page of the answer to `model/list`: its models, and the cursor of the next page if there is one.
 pub(crate) fn models(answer: &Value) -> (Vec<Model>, Option<String>) {
-    let models = list(field(answer, "data"))
+    let models = items(answer, "data")
         .iter()
         .map(|model| Model {
             // `model` is what a turn takes. `id` names the entry, and is the same in every build seen so far.
             id: opt_text(model, "model").filter(|id| !id.is_empty()).unwrap_or_else(|| text(model, "id")),
             name: text(model, "displayName"),
             description: text(model, "description"),
-            efforts: list(field(model, "supportedReasoningEfforts"))
+            efforts: items(model, "supportedReasoningEfforts")
                 .iter()
                 .filter_map(|effort| opt_text(effort, "reasoningEffort"))
                 .collect(),
@@ -357,7 +315,8 @@ fn status(item: &Value) -> ItemStatus {
 /// The text parts (objects of this `kind` with a `text`) of a content list, joined by newlines; `None` when
 /// there are none.
 fn text_parts(content: &Value, kind: &str) -> Option<String> {
-    let parts: Vec<&str> = list(content)
+    let parts: Vec<&str> = content
+        .as_array()?
         .iter()
         .filter(|part| field(part, "type").as_str() == Some(kind))
         .filter_map(|part| field(part, "text").as_str())
@@ -371,11 +330,7 @@ pub(crate) fn item(mut value: Value) -> Item {
     let kind = text(&value, "type");
     match kind.as_str() {
         "agentMessage" => Item::AgentMessage { id, text: text(&value, "text") },
-        "reasoning" => Item::Reasoning {
-            id,
-            summary: strings(field(&value, "summary")),
-            content: strings(field(&value, "content")),
-        },
+        "reasoning" => Item::Reasoning { id, summary: strings(&value, "summary"), content: strings(&value, "content") },
         "commandExecution" => Item::Command {
             id,
             command: text(&value, "command"),
@@ -387,7 +342,7 @@ pub(crate) fn item(mut value: Value) -> Item {
         "fileChange" => Item::FileChange {
             id,
             status: status(&value),
-            changes: list(field(&value, "changes"))
+            changes: items(&value, "changes")
                 .iter()
                 .map(|change| {
                     let kind = field(change, "kind");
@@ -433,7 +388,7 @@ pub(crate) fn item(mut value: Value) -> Item {
             tool: text(&value, "tool"),
             status: status(&value),
             prompt: opt_text(&value, "prompt"),
-            receivers: strings(field(&value, "receiverThreadIds")),
+            receivers: strings(&value, "receiverThreadIds"),
             states: field(&value, "agentsStates")
                 .as_object()
                 .into_iter()
@@ -458,7 +413,7 @@ pub(crate) fn item(mut value: Value) -> Item {
 fn approval(request_id: String, kind: ApprovalKind, reply: Reply, params: Value) -> Asked {
     let legacy = reply == Reply::Review;
     let command = field(&params, "command");
-    let words = || command.is_array().then(|| strings(command).join(" "));
+    let words = || command.is_array().then(|| strings(&params, "command").join(" "));
     let request = ApprovalRequest {
         request_id,
         kind,
@@ -489,15 +444,14 @@ pub(crate) fn request(request_id: String, method: &str, params: Value) -> Asked 
             request_id,
             item_id: text(&params, "itemId"),
             thread_id: text(&params, "threadId"),
-            questions: list(field(&params, "questions"))
+            questions: items(&params, "questions")
                 .iter()
                 .map(|question| Question {
                     id: text(question, "id"),
                     header: text(question, "header"),
                     question: text(question, "question"),
-                    is_other: flag(question, "isOther"),
                     is_secret: flag(question, "isSecret"),
-                    options: list(field(question, "options"))
+                    options: items(question, "options")
                         .iter()
                         .map(|option| (text(option, "label"), text(option, "description")))
                         .collect(),
@@ -947,22 +901,8 @@ mod tests {
             "last":{"totalTokens":300,"inputTokens":250,"cachedInputTokens":200,"cacheWriteInputTokens":0,
             "outputTokens":50,"reasoningOutputTokens":30},"modelContextWindow":272000}}}"#;
         let expected = Event::TokenUsage {
-            last: TokenUsage {
-                input: 250,
-                cached_input: 200,
-                cache_write_input: 0,
-                output: 50,
-                reasoning_output: 30,
-                total: 300,
-            },
-            total: TokenUsage {
-                input: 1000,
-                cached_input: 800,
-                cache_write_input: 50,
-                output: 200,
-                reasoning_output: 120,
-                total: 1200,
-            },
+            last: TokenUsage { input: 250, cached_input: 200, cache_write_input: 0, output: 50, total: 300 },
+            total: TokenUsage { input: 1000, cached_input: 800, cache_write_input: 50, output: 200, total: 1200 },
             context_window: Some(272_000),
         };
         assert_eq!(event(usage), expected);
@@ -1180,7 +1120,6 @@ mod tests {
             id: "db".into(),
             header: "Database".into(),
             question: "Which one?".into(),
-            is_other: true,
             is_secret: false,
             options: vec![("SQLite".into(), "a file".into()), ("Postgres".into(), "a server".into())],
         };
@@ -1188,7 +1127,6 @@ mod tests {
             id: "key".into(),
             header: "Key".into(),
             question: "The key?".into(),
-            is_other: false,
             is_secret: true,
             options: Vec::new(),
         };

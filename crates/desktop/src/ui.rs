@@ -164,6 +164,12 @@ impl Ui {
         self.ease(id, target, target)
     }
 
+    /// Whether the button was let go this frame, and close to where it was pressed: a click, not the end of a
+    /// drag.
+    pub fn clicked_in_place(&self) -> bool {
+        self.released && (self.press_pos.0 - self.mouse.0).hypot(self.press_pos.1 - self.mouse.1) < 4.0
+    }
+
     /// The time that drives what moves by itself (a working agent's face, a spinner), or `None` when
     /// the system asks for less motion and it is drawn still.
     #[must_use]
@@ -206,7 +212,7 @@ impl Ui {
         self.springs.insert(id, (Spring { at, speed: 0.0 }, self.frame));
     }
 
-    /// The colour stored under `id`, blending to `target` as the other one's is asked for.
+    /// The colour stored under `id`, blending to `target` whenever that changes.
     pub fn blend(&mut self, id: u64, target: Color) -> Color {
         std::array::from_fn(|at| self.pull(id.wrapping_add(at as u64), (target[at], target[at]), 0.002).clamp(0.0, 1.0))
     }
@@ -561,7 +567,7 @@ pub fn move_line(editor: &mut Editor, layout: &TextLayout, up: bool, select: boo
     } else if target > layout.height() {
         editor.text().len()
     } else {
-        layout.hit(x, target)
+        layout.caret_at(x, target)
     };
     editor.set_cursor(byte, select);
 }
@@ -756,72 +762,13 @@ mod tests {
     #[test]
     fn icons_are_square_glyphs_of_the_icon_font() {
         let fonts = Fonts::load();
-        let all = [
-            icon::ARROW_UP,
-            icon::ARROW_OUT,
-            icon::ENLARGE,
-            icon::ZOOM_IN,
-            icon::ZOOM_OUT,
-            icon::FIT,
-            icon::BRAIN,
-            icon::CHECK,
-            icon::CHEVRON_DOWN,
-            icon::CHEVRON_LEFT,
-            icon::CHEVRON_UP,
-            icon::CHEVRON_RIGHT,
-            icon::PEN,
-            icon::TRASH,
-            icon::COPY,
-            icon::GLOBE,
-            icon::PLUS,
-            icon::SEARCH,
-            icon::SETTINGS,
-            icon::X,
-            icon::IMAGE,
-            icon::EYE,
-            icon::EYE_OFF,
-            icon::SERVER,
-            icon::KEY,
-            icon::REFRESH,
-            icon::LINK,
-            icon::HISTORY,
-            icon::PHONE,
-            icon::PHONE_OFF,
-            icon::MIC,
-            icon::MIC_OFF,
-            icon::TERMINAL,
-            icon::FILE,
-            icon::FOLDER,
-            icon::BOT,
-            icon::USER,
-            icon::SPARKLES,
-            icon::SHIELD,
-            icon::ZAP,
-            icon::PLUG,
-            icon::LIST,
-            icon::WRENCH,
-            icon::ALERT,
-            icon::SLASH,
-            icon::PAPERCLIP,
-            icon::PANEL,
-            icon::CHART,
-            icon::BRANCH,
-            icon::COMMIT,
-            icon::FORK,
-            icon::BELL,
-            icon::QUESTION,
-            icon::HOURGLASS,
-            icon::PULL,
-            icon::PULL_DRAFT,
-            icon::PULL_CLOSED,
-            icon::MERGE,
-            icon::ROUTE,
-            icon::HEXAGON,
-            icon::MESSAGE,
-            icon::PAUSE,
-            icon::LEAD,
-            icon::SEND,
-        ];
+        // Read from this very file, so that none is forgotten.
+        let codepoint = |line: &'static str| {
+            let (_, value) = line.trim().strip_prefix("pub const ")?.split_once(": char = '\\u{")?;
+            char::from_u32(u32::from_str_radix(value.strip_suffix("}';")?, 16).ok()?)
+        };
+        let all: Vec<char> = include_str!("ui.rs").lines().filter_map(codepoint).collect();
+        assert!(all.contains(&icon::ARROW_UP) && all.contains(&icon::SEND), "{all:?}");
         for glyph in all {
             assert_eq!(fonts.resolve(FontId::ICON, glyph, None).0, FontId::ICON, "{:x}", u32::from(glyph));
             // `icon::draw` centres on the advance: it must be the em.

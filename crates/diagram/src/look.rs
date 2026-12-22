@@ -61,15 +61,10 @@ pub fn plate(measure: &dyn Measure, text: &str) -> (f32, f32) {
     ((w + 2.0 * PLATE.0).ceil(), (h + 2.0 * PLATE.1).ceil())
 }
 
-/// The words on a line, centred on `at`, on a plate of the canvas's colour so that the line
-/// does not run through them. `room` is what [`plate`] said they take.
-pub fn on_line(scene: &mut Scene, at: Point, room: (f32, f32), text: &str) {
-    on_line_over(scene, at, room, text, Role::Canvas);
-}
-
-/// [`on_line`] where the words lie on something else than the canvas: the plate is of `ground`,
-/// what is under them, so that it does not show as a patch.
-pub fn on_line_over(scene: &mut Scene, at: Point, room: (f32, f32), text: &str, ground: impl Into<Paint>) {
+/// The words on a line, centred on `at`, on a plate so that the line does not run through them. The plate
+/// is of `ground`, what is under them, so that it does not show as a patch. `room` is what [`plate`] said
+/// they take.
+pub fn on_line(scene: &mut Scene, at: Point, room: (f32, f32), text: &str, ground: impl Into<Paint>) {
     if room.0 <= 0.0 {
         return;
     }
@@ -133,7 +128,7 @@ pub fn part(nth: usize) -> Role {
 }
 
 /// What the nth group of a diagram stands on: a breath of the nth colour, so that the groups
-/// are told apart at a glance. Past the theme's colours it is the grey every group had.
+/// are told apart at a glance. Past the theme's colours it is a grey.
 #[must_use]
 pub fn group_ground(nth: usize) -> Paint {
     Paint::Role(Role::Tint(u8::try_from(nth).unwrap_or(u8::MAX)))
@@ -173,6 +168,18 @@ pub fn group_caption(
         corners[0]
     });
     scene.text_at(Point::new(place.x, place.y), (Align::Start, Align::Start), text, Font::CAPTION, Role::Faint, None);
+}
+
+/// The corners of a diamond in `rect`.
+#[must_use]
+pub fn diamond(rect: Rect) -> Vec<Point> {
+    let center = rect.center();
+    vec![
+        Point::new(center.x, rect.y),
+        Point::new(rect.right(), center.y),
+        Point::new(center.x, rect.bottom()),
+        Point::new(rect.x, center.y),
+    ]
 }
 
 /// Whether the stretch from `a` to `b` runs through `rect`.

@@ -2,7 +2,7 @@
 //! they type ([`paste`]), and the small picture over every window that shows they are heard.
 //!
 //! What a platform cannot do it says ([`Elsewhere::trouble`], [`Pasted::Copied`]) rather than doing nothing.
-//! Nothing here runs before the user chose keys, and nothing of what they press is kept, told or looked at
+//! Nothing here runs before the user chose a speech model, and nothing of what they press is kept, told or looked at
 //! beyond whether it is those keys. Of what a program presses, only this is told, once for a dictation:
 //! that it pasted or typed while the user dictated ([`Pressed::Written`]), since then it listens to the
 //! same keys and both write what was said. Windows says which keys a program pressed; the others do not.

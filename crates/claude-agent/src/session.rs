@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use atroxabot_cli::{Line, exit_error, keep_said, lock, read_line, reap, send, stop};
 use serde_json::{Map, Value, json};
 
-use crate::cli::{build_args, command};
-use crate::host::{HostTools, Said, called, response};
+use crate::cli::build_args;
+use crate::host::{HostTools, Said, called, response, success};
 use crate::parse::{Parsed, answer, is_refusal, parse_line};
 use crate::{ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PlanUsage, find_cli, initialize_request};
 
@@ -119,10 +119,10 @@ fn leave_host_session(command: &mut std::process::Command, nested: bool) {
 impl Session {
     /// Starts the Claude Code binary and sends the `initialize` control request.
     ///
-    /// `on_event` receives everything that arrives, on the reader threads (standard output and standard error;
-    /// never two calls at once), possibly before this function returns. The last event is [`Event::Closed`],
-    /// after which the callback is dropped. It should return quickly and not panic, since nothing else is read
-    /// meanwhile; sending from it is fine, [`Session::close`] would stall it for the grace period.
+    /// `on_event` receives everything that arrives, on the thread that reads the output, possibly before this
+    /// function returns. The last event is [`Event::Closed`], after which the callback is dropped. It should
+    /// return quickly and not panic, since nothing else is read meanwhile; sending from it is fine,
+    /// [`Session::close`] would stall it for the grace period.
     ///
     /// # Errors
     /// [`Error::NotFound`] when no binary is found, [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows,
@@ -130,7 +130,7 @@ impl Session {
     /// [`Error::Io`] when the first write or a reader thread fails.
     pub fn connect(options: &Options, on_event: impl FnMut(Event) + Send + 'static) -> Result<Self, Error> {
         let path = find_cli().ok_or(Error::NotFound)?;
-        let mut command = command(&path)?;
+        let mut command = atroxabot_cli::command(&path).map_err(Error::from_cli)?;
         command.args(build_args(options)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // The environment is inherited, but for what a Claude Code session the app was started from would hand on.
         leave_host_session(&mut command, std::env::var_os("CLAUDECODE").is_some());
@@ -634,10 +634,7 @@ fn decision_response(request_id: &str, decision: Decision, original_input: Value
             }
         }
     }
-    json!({
-        "type": "control_response",
-        "response": {"subtype": "success", "request_id": request_id, "response": response},
-    })
+    success(request_id, &Value::Object(response))
 }
 
 /// The line that gives the binary a user message.
@@ -665,10 +662,7 @@ fn elicitation_response(request_id: &str, answer: ElicitationAnswer) -> Value {
         ElicitationAnswer::Decline => json!({"action": "decline"}),
         ElicitationAnswer::Cancel => json!({"action": "cancel"}),
     };
-    json!({
-        "type": "control_response",
-        "response": {"subtype": "success", "request_id": request_id, "response": response},
-    })
+    success(request_id, &response)
 }
 
 #[cfg(test)]
@@ -703,12 +697,6 @@ mod tests {
         let mut command = std::process::Command::new("claude");
         leave_host_session(&mut command, true);
         assert!(command.get_envs().any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.is_none()));
-    }
-
-    #[test]
-    fn session_is_send_and_sync() {
-        fn check<T: Send + Sync>() {}
-        check::<Session>();
     }
 
     #[test]
@@ -781,7 +769,7 @@ mod tests {
     fn live_plan_usage() {
         let options = Options { cwd: Some(std::env::temp_dir()), ..Options::default() };
         let path = find_cli().expect("no Claude Code binary installed");
-        println!("cli: {} version {}", path.display(), crate::cli_version(&path).unwrap());
+        println!("cli: {}", path.display());
         let usage = plan_usage(&options, Duration::from_secs(60)).expect("get_usage was not answered");
         println!("subscription {:?}, plan limits apply: {}", usage.subscription, usage.available);
         let limits = usage.limits.expect("no limits: an API key, or Anthropic's usage page did not answer");
@@ -1036,7 +1024,7 @@ mod tests {
             ..Options::default()
         };
         let path = find_cli().expect("no Claude Code binary installed");
-        println!("cli: {} version {}", path.display(), crate::cli_version(&path).unwrap());
+        println!("cli: {}", path.display());
         println!("args: {:?}", build_args(&options).unwrap());
         let session = Session::connect(&options, move |event| drop(sender.send(event))).unwrap();
         session.send("ping").unwrap();
@@ -1047,11 +1035,9 @@ mod tests {
                 Event::Init(seen) => {
                     println!("init keys: {:?}", seen.raw.as_object().unwrap().keys().collect::<Vec<_>>());
                     println!(
-                        "init: model={} permissionMode={} apiKeySource={} version={} tools={} mcp={:?}",
+                        "init: model={} permissionMode={} tools={} mcp={:?}",
                         seen.model,
                         seen.permission_mode,
-                        seen.api_key_source,
-                        seen.claude_code_version,
                         seen.tools.len(),
                         seen.mcp_servers
                     );

@@ -188,8 +188,18 @@ const RELAYOUT_BUDGET: Duration = Duration::from_millis(2);
 
 /// Layout keys of what a subagent said and did start here, far from any entry's index.
 const SUB_KEYS: usize = 1 << 62;
-/// The layout key, within a subagent, of what it was asked.
-const BRIEF_KEY: usize = usize::MAX / 2;
+/// The layout key, within a subagent, of what it was asked: no block's, and neither of the two a block's row has.
+const BRIEF_KEY: usize = usize::MAX / 4;
+
+/// The layout key of what went in and out of the tool call that is block `block`.
+fn detail_key(block: usize) -> usize {
+    usize::MAX - block
+}
+
+/// The layout key of the lines that call changed.
+fn diff_key(block: usize) -> usize {
+    usize::MAX / 2 - block
+}
 
 /// Whether `call` started a subagent. Not every call with news of a task
 /// did: a command or a monitor sent to the background has some too (saved
@@ -243,6 +253,24 @@ fn turn_agents<'a>(entries: &'a [Entry], open: Option<&str>) -> Vec<&'a ToolUse>
 fn at_work(call: &ToolUse) -> bool {
     let ended = ["Done", "Failed", "Stopped"].iter().any(|end| call.activity.starts_with(end));
     !ended && (call.output.is_none() || !call.activity.is_empty())
+}
+
+/// Three dots that move one after the other, and what they stand for. Returns where they end.
+fn draw_alive(p: &mut Painter, ui: &Ui, (x, y, width): (f32, f32, f32), color: Color, label: &str) -> f32 {
+    let t = p.theme;
+    for dot in 0..3u8 {
+        // Still for less motion: three dots in a row, half lit.
+        let lift = ui.motion().map_or(0.0, |time| {
+            let phase = (time * 1.6 - f32::from(dot) * 0.18).rem_euclid(1.0);
+            (phase * std::f32::consts::PI).sin().max(0.0)
+        });
+        let at = Rect::new(x + f32::from(dot) * 11.0, y + 7.0 - 3.0 * lift, 6.0, 6.0);
+        p.rect(at, mix(t.text_faint, color, if ui.still { 0.5 } else { lift }), 3.0);
+    }
+    let mut label = p.layout(label, theme::SMALL, None);
+    label.truncate(p.fonts, width - 42.0);
+    p.text(&label, x + 42.0, y + 1.0, t.text_faint);
+    y + 30.0
 }
 
 /// A subagent its Claude Code says is at work outside a turn's wait (sent to
@@ -442,6 +470,9 @@ struct Cached {
     len: usize,
 }
 
+/// A message that waits for its session: its words, whether it was spoken, and the files that go with it.
+pub(super) type Queued = (String, bool, Vec<String>);
+
 /// An open session.
 pub(super) struct Thread {
     /// The session, kept current by the engine's events.
@@ -454,10 +485,9 @@ pub(super) struct Thread {
     pub status: String,
     /// Tool calls waiting for the user's approval, oldest first.
     pub asks: Vec<Ask>,
-    /// A message to send once the running turn has stopped, or once the
-    /// session's messages are read: its words, whether it was spoken, and the
-    /// files that go with it.
-    pub queued: Option<(String, bool, Vec<String>)>,
+    /// What goes once the running turn has stopped, or once the session's messages are read, in the
+    /// order it was sent.
+    pub queued: Vec<Queued>,
     /// Messages the user sent while the agent worked, oldest first, until
     /// it takes them in (`queue.rs`).
     pub follow_ups: Vec<Waiting>,
@@ -485,7 +515,7 @@ pub(super) struct Thread {
     fresh: bool,
     /// Whether the view stays at the newest message as it grows.
     pub follow: bool,
-    /// Layouts by (entry, block); block `usize::MAX` is a tool's detail.
+    /// Layouts by (entry, block), and by [`detail_key`], [`diff_key`] and [`BRIEF_KEY`] in the block's place.
     cache: HashMap<(usize, usize), Cached>,
     /// What each tool call's row shows, by (entry, block).
     rows: HashMap<(usize, usize), Row>,
@@ -618,7 +648,7 @@ impl Thread {
             busy: false,
             status: String::new(),
             asks: Vec::new(),
-            queued: None,
+            queued: Vec::new(),
             follow_ups: Vec::new(),
             more: 0,
             hurry: false,
@@ -754,12 +784,23 @@ impl Thread {
     /// ends or is stopped), which Claude Code answers in a turn of its own
     /// once it ends. Its process is not closed by itself meanwhile.
     pub fn at_work(&self) -> bool {
-        self.busy
-            || !self.background.is_empty()
-            || match &self.working {
-                Some(working) => !working.is_empty(),
-                None => self.live && turn_agents(&self.session.entries, None).into_iter().any(at_work),
-            }
+        !self.background.is_empty()
+            || self.works()
+            || (self.working.is_none()
+                && self.live
+                && turn_agents(&self.session.entries, None).into_iter().any(at_work))
+    }
+
+    /// The subagents its process says are at work outside a turn's wait: after the turn that sent them ended,
+    /// they are all of it that still works.
+    pub fn helpers(&self) -> &[Working] {
+        self.working.as_deref().unwrap_or_default()
+    }
+
+    /// Whether it shows as working: in a turn, or with subagents that go on after one. A command left
+    /// running, which may take all day, only shows as there ([`Thread::at_work`]).
+    pub fn works(&self) -> bool {
+        self.busy || !self.helpers().is_empty()
     }
 
     /// Whether the subagent `call` started is at work. Where its process
@@ -1369,8 +1410,7 @@ impl Thread {
     }
 
     /// Draws the conversation in `area` and handles scrolling and clicks:
-    /// the whole of it, or the subagent that is open in its place. `agent`
-    /// is the agent's name and colour.
+    /// the whole of it, or the subagent that is open in its place.
     pub fn draw(&mut self, p: &mut Painter, ui: &mut Ui, area: Rect, agent: Around, actions: &mut Vec<Action>) {
         let t = p.theme;
         if !self.loaded {
@@ -1610,7 +1650,7 @@ impl Thread {
         let live = self.running(call, self.busy);
         y = self.draw_blocks(p, ui, ((base, None), &call.sub, live), (x, y, width), agent, actions);
         if live && call.sub.is_empty() {
-            y = self.draw_working(p, ui, (x, y), agent.color);
+            y = self.draw_working(p, ui, (x, y, width), agent.color);
         }
         if !call.activity.is_empty() {
             let ink = if call.is_error { t.danger } else { t.text_faint };
@@ -1782,11 +1822,21 @@ impl Thread {
         if self.busy && !matches!(entries.last(), Some(Entry::Reply(reply)) if !reply.blocks.is_empty()) {
             // Between two steps of a run that is folded, it is what stands under its line.
             if self.steps.goes_on() {
-                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0), agent.color);
+                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0, width - steps::INDENT), agent.color);
                 y += steps::LINE + steps::AFTER;
             } else {
-                y = self.draw_working(p, ui, (x, y), agent.color);
+                y = self.draw_working(p, ui, (x, y, width), agent.color);
             }
+        } else if !self.busy
+            && let [first, more @ ..] = self.helpers()
+        {
+            // Its last words are not the end of it: who goes on is said under them.
+            let label = match (more.len(), first.label.as_str()) {
+                (0, "") => "A subagent is working".to_owned(),
+                (0, what) => format!("A subagent is working: {what}"),
+                (more, _) => format!("{} subagents are working", more + 1),
+            };
+            y = draw_alive(p, ui, (x, y, width), agent.color, &label);
         }
 
         if let Some(clip) = hidden {
@@ -1826,6 +1876,14 @@ impl Thread {
     /// `line` of the run of steps that begins there.
     fn turn(&mut self, key: (usize, usize), line: bool, y: f32) {
         self.turned = Some(Turned { key, line, top: y, bottom: y, frames: 0 });
+    }
+
+    /// Opens the block at `key`, drawn with its top at `y`, or folds it.
+    fn toggle(&mut self, key: (usize, usize), y: f32) {
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+        self.turn(key, false, y);
     }
 
     /// What is at `key` was drawn from `top` to `bottom`: known of what was just opened.
@@ -1949,7 +2007,7 @@ impl Thread {
         let origin = (bubble.x + pad.0, bubble.y + pad.1);
         let clip = folded.then(|| p.push_clip(Rect::new(bubble.x, origin.1 - 2.0, bubble.w, height + 2.0)));
         self.select(p, ui, key, origin, (text_w, height));
-        self.draw_doc(p, ui, key, origin, actions);
+        self.draw_doc(p, ui, key, (origin, p.theme.text), actions);
         if let Some(clip) = clip {
             p.set_clip(clip);
         }
@@ -1982,18 +2040,17 @@ impl Thread {
         bubble.bottom() + 22.0
     }
 
-    /// Draws the words `key`, laid out already, at `origin`, and does what is clicked in them.
+    /// Draws the words `key`, laid out already, at `origin` in `ink`, and does what is clicked in them.
     fn draw_doc(
         &mut self,
         p: &mut Painter,
         ui: &mut Ui,
         key: (usize, usize),
-        origin: (f32, f32),
+        (origin, ink): ((f32, f32), Color),
         actions: &mut Vec<Action>,
     ) {
         let copied = self.copied.filter(|(k, _, at)| *k == key && ui.time - at < 1.5).map(|(_, code, _)| code);
         let Some(cached) = self.cache.get_mut(&key) else { return };
-        let ink = p.theme.text;
         let event = cached.doc.draw(p, ui, origin, ink, true, copied);
         if let Some(code) = event.copy_code
             && let Some(source) = cached.doc.code(code)
@@ -2013,17 +2070,7 @@ impl Thread {
     }
 
     /// The pulse shown while the agent has not written anything yet.
-    fn draw_working(&mut self, p: &mut Painter, ui: &mut Ui, (x, y): (f32, f32), color: Color) -> f32 {
-        let t = p.theme;
-        for dot in 0..3u8 {
-            // Still for less motion: three dots in a row, half lit.
-            let lift = ui.motion().map_or(0.0, |time| {
-                let phase = (time * 1.6 - f32::from(dot) * 0.18).rem_euclid(1.0);
-                (phase * std::f32::consts::PI).sin().max(0.0)
-            });
-            let at = Rect::new(x + f32::from(dot) * 11.0, y + 7.0 - 3.0 * lift, 6.0, 6.0);
-            p.rect(at, mix(t.text_faint, color, if ui.still { 0.5 } else { lift }), 3.0);
-        }
+    fn draw_working(&self, p: &mut Painter, ui: &Ui, at: (f32, f32, f32), color: Color) -> f32 {
         let seconds = self.started.map_or(0, |started| started.elapsed().as_secs());
         // What the engine says it is doing, else the task in hand, else how long it has been.
         let label = match (self.status.as_str(), self.doing.as_str()) {
@@ -2031,8 +2078,7 @@ impl Thread {
             ("", doing) => doing.to_owned(),
             (status, _) => status.to_owned(),
         };
-        p.label(&label, theme::SMALL, x + 42.0, y + 1.0, t.text_faint);
-        y + 30.0
+        draw_alive(p, ui, at, color, &label)
     }
 
     /// One response of the agent. Returns where it ends.
@@ -2213,7 +2259,7 @@ impl Thread {
                     let (since, top) = (p.here(), y);
                     let place = (x + fold.indent, y, width - fold.indent);
                     y = match block {
-                        Block::Thinking { text } => self.draw_thinking(p, ui, (key, text, writing), place),
+                        Block::Thinking { text } => self.draw_thinking(p, ui, (key, text, writing), place, actions),
                         Block::Tool(call) => self.draw_tool(p, ui, (key, call, live), place, agent),
                         Block::Text { .. } => y,
                     };
@@ -2242,10 +2288,12 @@ impl Thread {
                 Block::Text { text } => {
                     let height = self.markdown(p, key, text, width, INK_TEXT).height;
                     self.select(p, ui, key, (x, y), (width, height));
-                    self.draw_doc(p, ui, key, (x, y), actions);
+                    self.draw_doc(p, ui, key, ((x, y), p.theme.text), actions);
                     y += height + 14.0;
                 }
-                Block::Thinking { text } => y = self.draw_thinking(p, ui, (key, text, writing), (x, y, width)),
+                Block::Thinking { text } => {
+                    y = self.draw_thinking(p, ui, (key, text, writing), (x, y, width), actions);
+                }
                 Block::Tool(call) if is_agent(call) => {
                     y = self.draw_agent(p, ui, (key, call, live), (x, y, width), agent.color);
                 }
@@ -2262,10 +2310,10 @@ impl Thread {
             // Between a tool's result and the agent's next words; in a run that is folded, under its line,
             // in the place of the step it was on.
             if before.is_some() && self.steps.goes_on() {
-                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0), agent.color);
+                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0, width - steps::INDENT), agent.color);
                 y += steps::LINE;
             } else {
-                y = self.draw_working(p, ui, (x, y + 2.0), agent.color);
+                y = self.draw_working(p, ui, (x, y + 2.0, width), agent.color);
             }
         }
         y
@@ -2548,6 +2596,7 @@ impl Thread {
         ui: &mut Ui,
         (key, text, writing): ((usize, usize), &str, bool),
         (x, mut y, width): (f32, f32, f32),
+        actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
         let open = self.open.contains(&key);
@@ -2572,10 +2621,7 @@ impl Thread {
             if hovered {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
-                    if !self.open.remove(&key) {
-                        self.open.insert(key);
-                    }
-                    self.turn(key, false, y);
+                    self.toggle(key, y);
                 }
             }
         }
@@ -2585,14 +2631,7 @@ impl Thread {
             let height = self.markdown(p, key, text, width - 22.0, INK_MUTED).height;
             p.rect(Rect::new(x + 6.0, y, 2.0, height), t.border_strong, 1.0);
             self.mark_found(p, key, (x + 22.0, y));
-            let doc = self.markdown(p, key, text, width - 22.0, INK_MUTED);
-            let event = doc.draw(p, ui, (x + 22.0, y), t.text_muted, true, None);
-            if event.open_picture.is_some() {
-                self.clicked_picture = event.open_picture;
-            }
-            if event.open_diagram.is_some() {
-                self.clicked_diagram = event.open_diagram;
-            }
+            self.draw_doc(p, ui, key, ((x + 22.0, y), t.text_muted), actions);
             y += height + 12.0;
         }
         self.drew(key, false, Some(top), y);
@@ -2667,16 +2706,13 @@ impl Thread {
         if hovered {
             ui.cursor = CursorIcon::Pointer;
             if ui.clicked(row) {
-                if !self.open.remove(&key) {
-                    self.open.insert(key);
-                }
-                self.turn(key, false, y);
+                self.toggle(key, y);
             }
         }
         let top = y;
         y += 28.0;
         if open && changed.is_some() {
-            let lines = (key.0, usize::MAX / 2 - key.1);
+            let lines = (key.0, diff_key(key.1));
             let height = self.diff(p, lines, call, width - 46.0).height;
             let frame = Rect::new(x + 22.0, y + 2.0, width - 22.0, height + 20.0);
             p.bordered(frame, t.code_bg, theme::RADIUS_SM, 1.0, t.border);
@@ -2690,7 +2726,7 @@ impl Thread {
             // An edit that said nothing has nothing to show here.
             let nothing = changed.is_some() && call.output.as_deref().is_none_or(str::is_empty);
             if !nothing {
-                let said = (key.0, usize::MAX - key.1);
+                let said = (key.0, detail_key(key.1));
                 let height = self.detail(p, said, call, changed.is_some(), width - 46.0).height;
                 let frame = Rect::new(x + 22.0, y + 2.0, width - 22.0, height + 20.0);
                 p.bordered(frame, t.code_bg, theme::RADIUS_SM, 1.0, t.border);
@@ -2752,7 +2788,7 @@ fn tool_icon(name: &str) -> char {
 }
 
 /// Whether `link` is an address of a scheme the app does not open
-/// (`tel:`, `vscode://`): not a path, a drive (`C:\x`) or a line in a
+/// (`vscode://`, `sms:`): not a path, a drive (`C:\x`) or a line in a
 /// file (`main.rs:12`).
 fn other_scheme(link: &str) -> bool {
     let Some((scheme, rest)) = link.split_once(':') else { return false };
@@ -2840,6 +2876,40 @@ mod tests {
         let (note, cut) = note_line(&p, short, 760.0);
         assert!(!cut && (note.width() - p.layout(short, theme::TINY, None).width()).abs() < f32::EPSILON);
         assert!(divider(&mut p, short, (200.0, 100.0, 760.0)).1.is_none());
+    }
+
+    #[test]
+    fn a_link_and_a_copy_button_in_a_thought_do_what_they_say() {
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut thread = Thread::new(Session::new("scout"));
+        let mut ui = Ui::default();
+        // The words of an open thought start 22 to the right and 28 down.
+        let mut click = |index: usize, text: &str, mouse: (f32, f32)| {
+            let key = (index, 0);
+            thread.open.insert(key);
+            let (mut instances, mut actions) = (Vec::new(), Vec::new());
+            let palette = theme::Scheme::Black.palette();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            ui.begin(0.016, 1.0);
+            (ui.mouse, ui.press_pos, ui.released) = (mouse, mouse, true);
+            thread.draw_thinking(&mut p, &mut ui, (key, text, false), (0.0, 0.0, 622.0), &mut actions);
+            ui.end();
+            actions
+        };
+        let opened = click(0, "[the docs](https://example.com)", (40.0, 38.0));
+        assert!(matches!(&opened[..], [Action::OpenLink(link)] if link == "https://example.com"));
+        let copied = click(1, "```\nls\n```", (580.0, 42.0));
+        assert!(matches!(&copied[..], [Action::Copy(code)] if code.trim() == "ls"));
+    }
+
+    #[test]
+    fn a_subagents_brief_never_shares_a_layout_with_what_it_did() {
+        // An edit as the first thing it did had the brief's key: each threw the other's layout away.
+        for block in 0..10_000 {
+            assert!(![block, detail_key(block), diff_key(block)].contains(&BRIEF_KEY), "{block}");
+        }
     }
 
     #[test]

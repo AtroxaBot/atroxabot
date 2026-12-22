@@ -1,7 +1,8 @@
 //! Operating-system integration through the tools each platform ships with:
 //! opening URLs and folders and the native file pickers.
-//! No shell is involved: every argument is passed to the program directly,
-//! and text that is not ours never becomes part of a script.
+//! Every argument is passed to the program directly, and text that is not
+//! ours never becomes part of a script. Only a terminal the user sees runs a
+//! line through a shell ([`run_in_terminal`]), each part of it quoted.
 //!
 //! The pickers block until the user answers, so call them on a worker thread.
 //!
@@ -13,16 +14,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Configures `command` to open no console window (Windows only; a GUI app
-/// spawning console programs would otherwise flash one).
-pub fn no_window(command: &mut Command) -> &mut Command {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
+#[cfg(windows)]
+use crate::win32::{GetCurrentProcess, wide};
+
+pub use atroxabot_core::process::no_window;
 
 /// The Windows creation flag that opens no console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -279,7 +274,6 @@ pub fn tie_children() -> io::Result<()> {
         fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
         fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, length: u32) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
-        fn GetCurrentProcess() -> *mut c_void;
     }
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const BREAKAWAY_OK: u32 = 0x0800;
@@ -498,12 +492,6 @@ fn hold_awake() -> io::Result<std::process::Child> {
     command.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
 }
 
-/// `s` as NUL-terminated UTF-16 for Win32, without inner NULs.
-#[cfg(target_os = "windows")]
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().filter(|&c| c != 0).chain([0]).collect()
-}
-
 /// Whether the system asks apps for less motion: Windows' "Animation effects" off, macOS' "Reduce
 /// motion" on, or GNOME's "Enable animations" off. `false` when it cannot be told. Runs a helper
 /// outside Windows, so call it on a worker thread.
@@ -718,22 +706,13 @@ fn dib_rgb(dib: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 /// every Windows GUI process loads.
 #[cfg(target_os = "windows")]
 mod win_clipboard {
-    use std::ffi::c_void;
     use std::time::Duration;
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn OpenClipboard(owner: *mut c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn GetClipboardData(format: u32) -> *mut c_void;
-        fn RegisterClipboardFormatW(name: *const u16) -> u32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(memory: *mut c_void) -> i32;
-        fn GlobalSize(memory: *const c_void) -> usize;
-    }
+    use crate::win32::{
+        CloseClipboard, GetClipboardData, GlobalLock, GlobalSize, GlobalUnlock, OpenClipboard,
+        RegisterClipboardFormatW, wide,
+    };
+
     /// A device-independent bitmap: what Windows makes of any copied picture.
     const CF_DIB: u32 = 8;
 
@@ -758,7 +737,7 @@ mod win_clipboard {
         if !opened {
             return None;
         }
-        let name = super::wide("PNG");
+        let name = wide("PNG");
         // SAFETY: the name is NUL-terminated UTF-16 that outlives the call, and the clipboard is
         // open on this thread from here until it is closed, as `data` needs.
         unsafe {
@@ -872,6 +851,10 @@ fn uti(extension: &str) -> &'static str {
     }
 }
 
+/// Makes the folder picker `$d` in PowerShell. Windows PowerShell 5's cannot have the title at its top.
+const FOLDER_DIALOG: &str = "$d = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{Description = $env:ATROXABOT_TITLE}; \
+    if ($d.PSObject.Properties['UseDescriptionForTitle']) { $d.UseDescriptionForTitle = $true };";
+
 /// Asks the user for a folder. `None` when cancelled.
 ///
 /// # Errors
@@ -879,7 +862,7 @@ fn uti(extension: &str) -> &'static str {
 pub fn pick_folder(title: &str) -> io::Result<Option<PathBuf>> {
     let lines = if cfg!(target_os = "windows") {
         powershell(
-            "$d = New-Object System.Windows.Forms.FolderBrowserDialog -Property @{Description = $env:ATROXABOT_TITLE; UseDescriptionForTitle = $true}; if ($d.ShowDialog($owner) -eq 'OK') { $d.SelectedPath }",
+            &format!("{FOLDER_DIALOG} if ($d.ShowDialog($owner) -eq 'OK') {{ $d.SelectedPath }}"),
             &[("ATROXABOT_TITLE", title)],
         )?
     } else if cfg!(target_os = "macos") {
@@ -1156,6 +1139,17 @@ mod terminal {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Windows PowerShell 5 is all a Windows has that nobody added PowerShell 7 to.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_folder_picker_is_made_in_windows_powershell_too() {
+        let script = format!("Add-Type -AssemblyName System.Windows.Forms; {FOLDER_DIALOG} $d.Description");
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]);
+        command.env("ATROXABOT_TITLE", "Choose a folder");
+        assert_eq!(run_picker(command).expect("PowerShell is there"), ["Choose a folder"]);
+    }
 
     /// Whether a process with `pid` runs.
     #[cfg(target_os = "windows")]

@@ -27,14 +27,16 @@
 //! `default`, where it asks first.
 //!
 //! The binary unpacks itself each time it starts, which takes a while. So
-//! what an account offers is asked once and kept (`antigravity.json`), and
-//! read anew only when the user asks for that.
+//! what an account offers is asked once and kept (`antigravity.json`): a
+//! session says it anew as it starts, and it is asked again only when the
+//! user wants that or updated it.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use atroxabot_antigravity as sdk;
+use atroxabot_cli::lock;
 use serde_json::{Map, Value};
 
 use crate::acp::{self, AUTO_MODE, AcpAgent, Opening, Product};
@@ -61,8 +63,6 @@ const ASKING_MODE: &str = "default";
 pub(crate) const SIGN_IN: &str = "Antigravity is not signed in. Sign in under Settings, Providers.";
 /// Antigravity's name for signing in with a Google account, which it is asked to use where a session needs one.
 const SIGN_IN_METHOD: &str = "oauth-personal";
-/// Most that is told of a conversation Antigravity no longer has to the one started in its place, in bytes.
-const CATCH_UP: usize = 24_000;
 /// The user's own instructions for every Antigravity, which it reads from the folder of the account.
 const RULES: [&str; 2] = ["AGENTS.md", "GEMINI.md"];
 /// Where an account's folder says which of them the app put there, so that one the user wrote stays theirs.
@@ -195,7 +195,7 @@ pub fn antigravity_info(connection: &Connection, fresh: bool) -> Result<sdk::Inf
         return Err(sdk::Error::NotFound);
     }
     let known = Config::dir().ok().map(|dir| dir.join(PRODUCT.known));
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = lock(&ONE_AT_A_TIME);
     if !fresh && let Some(info) = known.as_deref().and_then(|file| acp::known_info(file, &connection.id)) {
         return Ok(info);
     }
@@ -209,60 +209,15 @@ pub fn antigravity_info(connection: &Connection, fresh: bool) -> Result<sdk::Inf
         // sign-in of its own for that. The user's own is not asked here: with no sign-in to use it would open
         // Google's page in the browser, which only something the user sent may bring about (a session does).
         authenticate: profile.as_ref().map(|_| SIGN_IN_METHOD.to_owned()),
-        profile,
-        client_version: env!("CARGO_PKG_VERSION").to_owned(),
         temp: temp_root(),
         ..sdk::Options::default()
     };
-    let info = sdk::info(&options, INFO_TIMEOUT)?;
+    let info = sdk::info(profile.as_deref(), options, INFO_TIMEOUT)?;
     if let Some(file) = &known {
         // An account that is signed out is asked again the next time.
         acp::keep_info(file, &connection.id, Some(&info).filter(|info| info.signed_in));
     }
     Ok(info)
-}
-
-/// How Antigravity is started for `agent` on `connection` in `session`, with `prompt` for the agent's own
-/// instructions ([`Session::account_prompt`]).
-fn options(
-    agent: &Agent,
-    connection: &Connection,
-    session: &Session,
-    mcp: &[McpServer],
-    prompt: String,
-) -> sdk::Options {
-    let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-    let profile = profile(connection);
-    if let Some(profile) = &profile {
-        let _ = std::fs::create_dir_all(profile);
-        // An account of its own follows the user's own instructions for every Antigravity too.
-        if let Some(own) = own_gemini() {
-            share_rules(&own, profile);
-        }
-    }
-    let folder = session.folder();
-    let resume = some(&session.remote).filter(|_| session.account == connection.id);
-    sdk::Options {
-        cli_path: None,
-        env: Vec::new(),
-        cwd: Some(folder).filter(|folder| !folder.as_os_str().is_empty()),
-        profile,
-        model: some(&agent.model),
-        effort: some(&agent.effort),
-        // Antigravity's own review for an agent on auto; every other level has it ask, and the level answers.
-        mode: Some(if agent.autonomy == Autonomy::Auto { AUTO_MODE } else { ASKING_MODE }.to_owned()),
-        // The agent's own instructions, on top of Antigravity's: who it is and how it works here.
-        instructions: Some(prompt),
-        // Another account keeps its own conversations: only the one that has this one can resume it.
-        resume: resume.clone(),
-        // Should Antigravity no longer have it, the one started in its place is told what was said.
-        catch_up: resume.and_then(|_| some(&session.digest_before_last(CATCH_UP))),
-        mcp_servers: acp::mcp_servers(mcp),
-        // Asked to use the sign-in it has, as Google's page on `agy acp` has a client do; the sign-in stays its own.
-        authenticate: Some(SIGN_IN_METHOD.to_owned()),
-        client_version: env!("CARGO_PKG_VERSION").to_owned(),
-        temp: temp_root(),
-    }
 }
 
 /// Starts Antigravity for `agent` on the account `connection`, in the folder of `session`, resuming the
@@ -278,11 +233,27 @@ pub fn connect_antigravity(
     mcp: &[McpServer],
     emit: impl FnMut(AgentEvent) + Send + 'static,
 ) -> Result<AcpAgent, sdk::Error> {
+    let profile = profile(connection);
+    if let Some(profile) = &profile {
+        let _ = std::fs::create_dir_all(profile);
+        // An account of its own follows the user's own instructions for every Antigravity too.
+        if let Some(own) = own_gemini() {
+            share_rules(&own, profile);
+        }
+    }
     let (prompt, memory) = session.account_prompt(agent);
-    let options = options(agent, connection, session, mcp, prompt);
+    let options = sdk::Options {
+        // Antigravity's own review for an agent on auto; every other level has it ask, and the level answers.
+        mode: Some(if agent.autonomy == Autonomy::Auto { AUTO_MODE } else { ASKING_MODE }.to_owned()),
+        // Asked to use the sign-in it has, as Google's page on `agy acp` has a client do; the sign-in stays its own.
+        authenticate: Some(SIGN_IN_METHOD.to_owned()),
+        temp: temp_root(),
+        ..acp::options(agent, connection, session, mcp, prompt)
+    };
     // Its review is in force once it says it works in `auto`.
     let opening = Opening { memory, resume: options.resume.is_some(), reviewed: false };
-    acp::start(PRODUCT, agent, connection, session, opening, |handler| sdk::connect(&options, handler), emit)
+    let launch = |handler| sdk::connect(profile.as_deref(), options, handler);
+    acp::start(PRODUCT, agent, connection, session, opening, launch, emit)
 }
 
 #[cfg(test)]
@@ -298,7 +269,7 @@ mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let options = sdk::Options { cwd: Some(scratch), ..sdk::Options::default() };
         let started = std::time::Instant::now();
-        let info = sdk::info(&options, INFO_TIMEOUT).expect("Antigravity answers");
+        let info = sdk::info(None, options.clone(), INFO_TIMEOUT).expect("Antigravity answers");
         eprintln!("answered in {:.1?}: version {}, signed in: {}", started.elapsed(), info.version, info.signed_in);
         eprintln!("model in use: {} at {}", info.catalog.model, info.catalog.effort);
         for model in &info.catalog.models {
@@ -327,7 +298,7 @@ mod tests {
             return;
         }
         let asked = sdk::Options { authenticate: Some("oauth-personal".into()), ..options };
-        let info = sdk::info(&asked, INFO_TIMEOUT).expect("Antigravity answers");
+        let info = sdk::info(None, asked, INFO_TIMEOUT).expect("Antigravity answers");
         eprintln!("with `authenticate`: signed in: {}, {} models", info.signed_in, info.catalog.models.len());
         if info.signed_in {
             eprintln!("VERDICT: agy needs `authenticate` to use the sign-in it has: the check must send it too.");

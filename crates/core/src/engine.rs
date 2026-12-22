@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::lock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -223,7 +224,8 @@ pub enum AgentEvent {
         /// where the engine counts them only when the turn ends.
         turn: Vec<Spent>,
     },
-    /// Everything before the latest prompt was summarised to this.
+    /// What came before was summarised to this: up to the latest prompt, or with the turn's own work once
+    /// that is under way.
     Summarized(String),
     /// The agent's lead calls one of the app's own tools ([`crate::lead`]): the app does it, and
     /// answers under the call's `id` with [`Verdict::Answer`], or [`Verdict::Refuse`] for a call that failed.
@@ -270,7 +272,7 @@ pub enum AgentEvent {
         /// Claude Code's version.
         version: String,
     },
-    /// The Claude Agent's own session id, to resume it later.
+    /// The account engine's own id of the conversation, to resume it later.
     Remote(String),
     /// The engine's own id of the message it just wrote, in its record of the conversation
     /// ([`crate::session::Reply::mark`]): where a fork made after the reply cuts that record.
@@ -326,7 +328,7 @@ pub enum AgentEvent {
         /// What went wrong, if anything.
         problem: Option<String>,
     },
-    /// The Claude Agent's process ended; the next message starts it again.
+    /// The account engine's process ended, and why when nobody asked it to; the next message starts it again.
     Disconnected(Option<String>),
     /// The system prompt the session's API engine was started with, kept
     /// with the session from its first turn ([`Session::system`]).
@@ -720,7 +722,7 @@ impl Control {
     /// after the tool calls in progress, as an [`AgentEvent::FollowUp`]; one
     /// it never reached is not reported, and the app sends it again.
     pub fn follow_up(&self, message: FollowUp) {
-        self.follow_ups.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(message);
+        lock(&self.follow_ups).push(message);
     }
 
     /// Stops the turn: the request is dropped and a running command killed.
@@ -753,7 +755,7 @@ impl Inbox {
 
     /// The follow-ups handed over so far, oldest first; they are the turn's from here on.
     fn take_follow_ups(&self) -> Vec<FollowUp> {
-        std::mem::take(&mut *self.follow_ups.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+        std::mem::take(&mut *lock(&self.follow_ups))
     }
 
     /// Waits for the answer to approval `id`; `None` if the turn was stopped.
@@ -763,8 +765,8 @@ impl Inbox {
                 return None;
             }
             {
-                let verdicts = self.verdicts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut answered = self.answered.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let verdicts = lock(&self.verdicts);
+                let mut answered = lock(&self.answered);
                 let mut gone = false;
                 loop {
                     match verdicts.try_recv() {
@@ -972,7 +974,6 @@ impl ApiEngine {
     /// The tools the session's requests offer, the same in every one of
     /// them: the list is part of what a provider caches.
     fn offered(&self, session: &mut Session, emit: &mut dyn FnMut(&mut Session, AgentEvent)) -> Offered {
-        // The app's own tools, then those of the user's MCP servers: always in that order.
         let mut remote = Vec::new();
         if let Some(hub) = &self.mcp {
             // Only the first turn waits for the servers to start.
@@ -1702,6 +1703,8 @@ impl ApiEngine {
             summary: tools::summary(input),
             call: call.call_id.clone(),
             always: true,
+            // Every call of the tool from here on, not this one alone.
+            scope: call.name.clone(),
             ..Ask::default()
         };
         emit(session, AgentEvent::Permission(ask));
@@ -1757,6 +1760,7 @@ impl ApiEngine {
             let mut input = history(earlier, cached.then_some((wire, self.model.as_str())), self.blind(session));
             if !cached {
                 // The words are what is summarised; pictures would only cost.
+                input.retain(|item| !matches!(item, InputItem::Image { .. }));
                 for item in &mut input {
                     if let InputItem::ToolOutput { picture, .. } = item {
                         *picture = None;
@@ -3012,6 +3016,29 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_that_outgrew_the_context_is_summarised_without_its_pictures() {
+        let shot = std::env::temp_dir().join(format!("atroxabot-summed-{}.png", crate::session::new_id()));
+        std::fs::write(&shot, [1, 2, 3]).expect("write");
+        let (address, requests) = recording_provider(|_| says("They showed a screen."));
+        let engine = engine_in(&std::env::temp_dir(), Client::new(&address, None), Autonomy::Full);
+        let mut session = Session::new("a");
+        session.prompt("What is this?", "");
+        if let Some(Entry::User { files, .. }) = session.entries.last_mut() {
+            files.push(shot.display().to_string());
+        }
+        session.entries.push(Entry::Reply(Arc::default()));
+        session.prompt("And now?", "");
+        let (_control, inbox) = Control::new();
+        for (fits, pictures) in [(true, 1), (false, 0)] {
+            let mut asked = session.clone();
+            engine.compact(&mut asked, &[], &inbox, &mut |_, _| {}, fits).expect("a summary");
+            let sent = requests.lock().unwrap().pop().expect("asked");
+            assert_eq!(sent.to_string().matches("image_url\":{").count(), pictures, "{sent}");
+        }
+        let _ = std::fs::remove_file(&shot);
+    }
+
+    #[test]
     fn deepseek_is_asked_its_own_way() {
         let deepseek = |address: &str| {
             let mut client = Client::new(address, None);
@@ -3578,7 +3605,10 @@ mod tests {
                 &inbox,
                 &mut session,
                 &mut |_, event| {
-                    asked += usize::from(matches!(event, AgentEvent::Permission(_)));
+                    if let AgentEvent::Permission(ask) = event {
+                        asked += 1;
+                        assert_eq!(ask.scope, ask.tool, "what \"always\" covers is said");
+                    }
                 },
                 (false, &mut 0.0),
             )

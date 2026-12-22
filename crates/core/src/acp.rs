@@ -19,9 +19,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use atroxabot_acp as sdk;
+use atroxabot_cli::lock;
 use serde_json::{Map, Value, json};
 
 use crate::agent::{Agent, Autonomy};
@@ -29,6 +30,7 @@ use crate::config::{Config, Connection, ConnectionKind, McpServer, write_private
 use crate::engine::{AgentEvent, Ask, FollowUp, Verdict};
 use crate::responses::Usage;
 use crate::session::{Session, ToolUse};
+use crate::words::capitalised;
 
 /// What is particular to one agent in what the engine says and keeps.
 #[derive(Debug, Clone, Copy, Default)]
@@ -86,7 +88,7 @@ pub(crate) fn known_info(file: &Path, id: &str) -> Option<sdk::Info> {
 pub(crate) fn keep_info(file: &Path, id: &str, info: Option<&sdk::Info>) {
     /// Held while the file is read and written again.
     static WRITING: Mutex<()> = Mutex::new(());
-    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _writing = lock(&WRITING);
     let read = || serde_json::from_slice::<Map<String, Value>>(&std::fs::read(file).ok()?).ok();
     let mut kept = read().unwrap_or_default();
     match info {
@@ -273,10 +275,6 @@ struct Shared {
     awaiting: bool,
 }
 
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// A running session of an agent that speaks the Agent Client Protocol (Antigravity, Grok Build).
 pub struct AcpAgent {
     session: Arc<sdk::Session>,
@@ -447,8 +445,39 @@ fn input(text: &str, files: &[String]) -> Vec<sdk::Input> {
     crate::codex::message(text, files, sdk::Input::Text, sdk::Input::LocalImage)
 }
 
+/// Most that is told of a conversation the agent no longer has to the one started in its place, in bytes.
+const CATCH_UP: usize = 24_000;
+
+/// How an agent of the protocol is started for `agent` on `connection` in `session`, with `prompt` for the
+/// agent's own instructions ([`Session::account_prompt`]) and the app's own MCP servers `mcp`. What only one
+/// maker's agent takes is added to it.
+pub(crate) fn options(
+    agent: &Agent,
+    connection: &Connection,
+    session: &Session,
+    mcp: &[McpServer],
+    prompt: String,
+) -> sdk::Options {
+    let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    let folder = session.folder();
+    // Another account keeps its own conversations: only the one that has this one can resume it.
+    let resume = some(&session.remote).filter(|_| session.account == connection.id);
+    sdk::Options {
+        cwd: Some(folder).filter(|folder| !folder.as_os_str().is_empty()),
+        model: some(&agent.model),
+        effort: some(&agent.effort),
+        // On top of the maker's own: who it is and how it works here.
+        instructions: Some(prompt),
+        // Should it no longer have the conversation, the one started in its place is told what was said.
+        catch_up: resume.as_ref().and_then(|_| some(&session.digest_before_last(CATCH_UP))),
+        resume,
+        mcp_servers: mcp_servers(mcp),
+        ..sdk::Options::default()
+    }
+}
+
 /// The app's MCP servers as the agent takes them, for this run only.
-pub(crate) fn mcp_servers(servers: &[McpServer]) -> Vec<sdk::McpServer> {
+fn mcp_servers(servers: &[McpServer]) -> Vec<sdk::McpServer> {
     let server = |server: &McpServer| {
         let name = server.name.trim();
         let transport = if server.url.trim().is_empty() {
@@ -682,7 +711,7 @@ impl Mapper {
         };
         let (held, size) = self.context;
         // What the context holds is what the next request reads: the turn's own count where it says none.
-        let usage = Usage { input_tokens: if held > 0 { held } else { spent.input }, ..turn };
+        let usage = if held > 0 { Usage { input_tokens: held, output_tokens: 0, ..turn } } else { turn };
         crate::codex::turn_ended(&self.model, turn, usage, size, problem, out);
         // What was handed over and not taken in goes again from the app.
         let mut shared = lock(&self.shared);
@@ -888,11 +917,8 @@ impl Mapper {
 
 /// `text` as a sentence of the app's: it begins with a capital and ends with a full stop.
 pub(crate) fn sentence(text: &str) -> String {
-    let text = text.trim();
-    let mut letters = text.chars();
-    let Some(first) = letters.next() else { return String::new() };
-    let mut said: String = first.to_uppercase().chain(letters).collect();
-    if !said.ends_with(['.', '!', '?']) {
+    let mut said = capitalised(text.trim());
+    if !said.is_empty() && !said.ends_with(['.', '!', '?']) {
         said.push('.');
     }
     said
@@ -974,7 +1000,7 @@ mod tests {
         let turn = vec![crate::session::Spent { model: "gemini-3-pro".into(), usage: used, cost: 0.0 }];
         assert_eq!(ended[0], AgentEvent::Spent { turn, total: Vec::new() });
         let AgentEvent::ReplyEnded { usage, model, problem, .. } = &ended[1] else { panic!("the reply ends") };
-        assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (12_000, 700, 40));
+        assert_eq!((usage.input_tokens, usage.cached_tokens, usage.output_tokens), (12_000, 700, 0));
         assert!(model == "gemini-3-pro" && problem.is_empty());
         assert_eq!(ended[2], AgentEvent::Window(1_000_000));
         assert_eq!(ended.last(), Some(&AgentEvent::TurnEnded { problem: None }));

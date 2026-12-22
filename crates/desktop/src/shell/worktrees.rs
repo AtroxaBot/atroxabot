@@ -7,8 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use atroxabot_core::Worktree;
 use atroxabot_core::worktree::{Job, Known, Report, State};
+use atroxabot_core::{Worktree, counted};
 
 use super::group::{Group, PAD, TALL, UNDER, caption, icon_at, note};
 use super::menu::{Menu, folder_name};
@@ -50,11 +50,6 @@ pub(super) fn bytes(size: u64) -> String {
     } else {
         format!("{:.0} KB", (size / KB).ceil())
     }
-}
-
-/// `count` of something, with its noun in the right number: "1 change", "3 changes".
-fn counted(count: u32, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 /// One line on how a worktree stands.
@@ -375,7 +370,7 @@ pub(super) fn section(
             let at = (row.right() - PAD - 32.0 - size.width(), row.y + (row.h - size.height()) * 0.5);
             p.text(&size, at.0, at.1, t.text_muted);
         }
-        let (bin, clicked) = icon_at(p, ui, row, 0, icon::TRASH);
+        let (bin, clicked) = icon_at(p, ui, row, icon::TRASH);
         if clicked {
             remove = Some(orphan.path.clone());
         } else if confirming && ui.released && !bin.contains(ui.mouse) {

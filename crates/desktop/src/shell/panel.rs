@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use atroxabot_core::git::{Change, Commit, GitFile, GitStatus, Job, PullRequest, PullState, Report};
 use atroxabot_core::skills::Loaded;
 use atroxabot_core::stats::{Calls, Tally};
-use atroxabot_core::{Connection, ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState};
+use atroxabot_core::{Connection, ConnectionKind, ContextPart, LimitWindow, Limits, Todo, TodoState, compact};
 use winit::window::CursorIcon;
 
 use super::change::Touched;
@@ -22,7 +22,7 @@ use super::plan;
 use super::stats::token_parts;
 use super::thread::{Thread, agent_mark};
 use super::widgets::{Scroll, field_label, modal};
-use super::{Modal, Shell, ago, compact, money, ran_on, until};
+use super::{Modal, Shell, ago, money, ran_on, until};
 use crate::app::Action;
 use crate::paint::{Color, Painter, Rect, fade, mix};
 use crate::text::{Style, TextLayout};
@@ -128,17 +128,16 @@ pub(super) fn link(p: &mut Painter, ui: &mut Ui, words: &str, (right, y): (f32, 
 }
 
 /// A line of what the session used: its name, and what it comes to at the right, in `ink`. It is washed
-/// under the mouse, as what opens into more is. Returns where it is, `height` tall, for its tooltip.
+/// under the mouse, as what opens into more is. Returns where it is, for its tooltip.
 pub(super) fn usage_row(
     p: &mut Painter,
     ui: &mut Ui,
     (x, y, w): (f32, f32, f32),
     (name, value): (&str, &str),
-    height: f32,
     ink: Color,
 ) -> Rect {
     let t = p.theme;
-    let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, height);
+    let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, 24.0);
     let hover = ui.anim(id(("usage", name)), f32::from(u8::from(ui.hovered(row))));
     p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
     p.label(name, theme::SMALL, x, y, mix(t.text_muted, t.text, hover));
@@ -760,7 +759,7 @@ impl Shell {
             y += 80.0;
             row
         } else {
-            let row = usage_row(p, ui, (x, y, w), ("Context", &filled), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), ("Context", &filled), t.text);
             y += 24.0;
             row
         };
@@ -776,11 +775,11 @@ impl Shell {
 
         let tokens = format!("{} in · {} out", compact(total.input), compact(total.output));
         for said in [("Tokens", tokens), ("From cache", format!("{:.0}%", total.cache_rate() * 100.0))] {
-            let row = usage_row(p, ui, (x, y, w), (said.0, &said.1), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), (said.0, &said.1), t.text);
             ui.tip(id(said.0), row, || tokens_tip(&total));
             y += 24.0;
         }
-        let row = usage_row(p, ui, (x, y, w), ("Tool calls", &total.tools.to_string()), 24.0, t.text);
+        let row = usage_row(p, ui, (x, y, w), ("Tool calls", &total.tools.to_string()), t.text);
         ui.tip(id("tool-calls"), row, || tools_tip(&thread.spread().calls));
         y += 24.0;
 
@@ -793,7 +792,7 @@ impl Shell {
             let fresh = (count - ui.drift(id(("skills-loaded", &thread.session.id)), count)).clamp(0.0, 1.0);
             let row = Rect::new(x - 8.0, y - 3.0, w + 16.0, 24.0);
             p.rect(row, fade(t.active, fresh), theme::RADIUS_SM);
-            let row = usage_row(p, ui, (x, y, w), ("Skills", ""), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), ("Skills", ""), t.text);
             match skills.first() {
                 None => {
                     let empty = p.layout("None loaded", theme::SMALL, None);
@@ -813,7 +812,7 @@ impl Shell {
             y += 24.0;
         }
         if total.cost > 0.0 {
-            let row = usage_row(p, ui, (x, y, w), ("Cost", &money(total.cost)), 24.0, t.text);
+            let row = usage_row(p, ui, (x, y, w), ("Cost", &money(total.cost)), t.text);
             ui.tip(id("cost"), row, || cost_tip(&thread.spread().models, total.cost));
             y += 24.0;
         }
@@ -1021,7 +1020,7 @@ impl Shell {
     }
 
     /// Stops the task the call `call` of the open session started.
-    fn stop_task(&self, call: &str, actions: &mut Vec<Action>) {
+    pub(super) fn stop_task(&self, call: &str, actions: &mut Vec<Action>) {
         if let Some(thread) = self.thread() {
             actions.push(Action::StopTask { session: thread.session.id.clone(), call: call.to_owned() });
         }
@@ -1060,10 +1059,9 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        let Some(account) = provider.filter(|provider| provider.kind.is_account()).map(|provider| provider.id.as_str())
-        else {
-            return y;
-        };
+        // Antigravity and Grok tell a client nothing of an account's limits: there is nothing to wait for.
+        let tells = |provider: &&Connection| provider.kind.is_account() && !provider.kind.is_acp();
+        let Some(account) = provider.filter(tells).map(|provider| provider.id.as_str()) else { return y };
         if ui.focused {
             self.check_limits(account, plan::RECHECK, false, actions);
         }
@@ -1688,6 +1686,26 @@ mod tests {
         let todo = Todo { subject: "Fix it".into(), detail: " In the parser ".into(), ..Todo::default() };
         assert_eq!(todo_tip(&todo).text, "Fix it\n\nIn the parser");
         assert_eq!(todo_tip(&Todo { subject: "Fix it".into(), ..Todo::default() }).text, "Fix it");
+    }
+
+    #[test]
+    fn only_an_account_that_tells_its_limits_has_a_place_for_them() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let fonts = crate::text::Fonts::load();
+        let (mut atlas, mut images) = (crate::text::GlyphAtlas::default(), crate::image::ImageAtlas::default());
+        let view = Rect::new(0.0, 0.0, 400.0, 400.0);
+        let mut ui = Ui::default();
+        let mut tall = |kind: ConnectionKind| {
+            let account = Connection { id: "one".into(), kind, ..Connection::default() };
+            let mut instances = Vec::new();
+            let palette = theme::Scheme::Black.palette();
+            let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
+            shell.draw_limits(&mut p, &mut ui, (0.0, 0.0, 300.0), Some(&account), &mut Vec::new())
+        };
+        assert!(tall(ConnectionKind::ClaudeAgent) > 0.0 && tall(ConnectionKind::Codex) > 0.0);
+        for silent in [ConnectionKind::Antigravity, ConnectionKind::Grok, ConnectionKind::ClaudeApi] {
+            assert!(tall(silent).abs() < f32::EPSILON, "{silent:?} never tells any");
+        }
     }
 
     #[test]

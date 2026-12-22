@@ -54,10 +54,10 @@ pub trait Sound: Sized {
 }
 
 /// The sound of other programs where a program cannot change it: nothing plays that it knows of.
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 struct Nothing;
 
-#[cfg(any(not(windows), test))]
+#[cfg(not(windows))]
 impl Sound for Nothing {
     fn with(work: impl FnOnce()) {
         work();
@@ -396,12 +396,5 @@ mod tests {
         let mut quieter = Quieter::default();
         quieter.end();
         assert!(quieter.orders.is_none() && quieter.runs.is_none(), "no thread for nobody");
-        // Where nothing can be changed, nothing plays and nothing is.
-        let mut nothing = Nothing::playing();
-        Nothing::with(|| Nothing::mend(&[]));
-        nothing.lower(LOW);
-        nothing.pause();
-        nothing.play();
-        assert!(nothing.kept().is_empty());
     }
 }

@@ -1,6 +1,8 @@
 //! Reading what the binary writes: JSON-RPC messages, a line each, and the pieces of the Agent Client Protocol
 //! in them. Everything here takes whatever arrives: what is missing or of another shape reads as empty.
 
+use atroxabot_cli::INTERNAL_ERROR;
+use atroxabot_cli::json::{field, flag, items, number, text};
 use serde_json::Value;
 
 use crate::{
@@ -14,8 +16,6 @@ const SIGN_IN_LINK: &str = "Open the following link to authenticate the ACP serv
 const NO_BROWSER: &str = "No browser is available here";
 /// The protocol's code for "sign in first".
 pub(crate) const AUTH_REQUIRED: i64 = -32000;
-/// JSON-RPC's code for a failure inside the receiver.
-const INTERNAL_ERROR: i64 = -32603;
 /// The most of a tool's output that is kept, in bytes: its end.
 const OUTPUT_KEPT: usize = 256 * 1024;
 /// What stands where the beginning of a long output was.
@@ -87,11 +87,10 @@ pub(crate) enum Incoming {
 
 /// Reads one line of the binary's output.
 pub(crate) fn parse_line(line: &str) -> Incoming {
-    let line = line.trim();
-    if line.starts_with(SIGN_IN_LINK) {
+    if is_sign_in_link(line) {
         return Incoming::SignInLink;
     }
-    let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(line) else { return Incoming::Nothing };
+    let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(line.trim()) else { return Incoming::Nothing };
     let id = message.remove("id").filter(|id| !id.is_null());
     let method = match message.remove("method") {
         Some(Value::String(method)) => Some(method),
@@ -113,7 +112,7 @@ pub(crate) fn parse_line(line: &str) -> Incoming {
     }
 }
 
-/// Whether a line of the binary's standard error says that it waits for a sign-in in the browser.
+/// Whether a line of the binary's output, of either kind, says that it waits for a sign-in in the browser.
 pub(crate) fn is_sign_in_link(line: &str) -> bool {
     line.trim_start().starts_with(SIGN_IN_LINK)
 }
@@ -136,24 +135,9 @@ fn refusal(error: &Value) -> Refusal {
     Refusal { code, message }
 }
 
-/// The member `key` of `value`; `null` when there is none.
-pub(crate) fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
-    value.get(key).unwrap_or(&Value::Null)
-}
-
-/// The string `key` of `value`; empty when there is none.
-pub(crate) fn text(value: &Value, key: &str) -> String {
-    field(value, key).as_str().unwrap_or_default().to_owned()
-}
-
 /// The string `key` of `value`, when there is one and it says something.
 pub(crate) fn opt_text(value: &Value, key: &str) -> Option<String> {
     field(value, key).as_str().filter(|text| !text.trim().is_empty()).map(str::to_owned)
-}
-
-/// The items of the array `key` of `value`; none when it is no array.
-pub(crate) fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-    field(value, key).as_array().map_or(&[], Vec::as_slice)
 }
 
 /// The first of `keys` that `value` has as a string that says something.
@@ -183,7 +167,6 @@ pub(crate) struct Abilities {
 /// Reads the answer to `initialize`.
 pub(crate) fn abilities(answer: &Value) -> Abilities {
     let can = field(answer, "agentCapabilities");
-    let flag = |value: &Value, key: &str| field(value, key).as_bool() == Some(true);
     let prompt = field(field(field(can, "_meta"), "antigravity"), "systemPrompt");
     Abilities {
         version: atroxabot_cli::parse_version(&text(field(answer, "agentInfo"), "version")).unwrap_or_default(),
@@ -200,7 +183,8 @@ pub(crate) fn abilities(answer: &Value) -> Abilities {
     }
 }
 
-/// How the session's model and level of thinking are set: the protocol has had more than one way.
+/// The session's model, level of thinking and mode, what each may be, and how it is set: the protocol has
+/// had more than one way.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// The models and levels on offer and in use.
@@ -328,7 +312,7 @@ fn described(id: &str, meta: &Value) -> Option<Described> {
         if efforts.iter().any(|known| known.id == value) {
             continue;
         }
-        if field(level, "default").as_bool() == Some(true) {
+        if flag(level, "default") {
             default = Some(value.clone());
         }
         let name = first_text(level, &["label", "name"]).unwrap_or_else(|| value.clone());
@@ -339,7 +323,7 @@ fn described(id: &str, meta: &Value) -> Option<Described> {
         LEVELS.iter().position(|known| level.id.eq_ignore_ascii_case(known)).unwrap_or(LEVELS.len())
     });
     let effort = opt_text(meta, "reasoningEffort").or(default).unwrap_or_default();
-    let window = field(meta, "totalContextTokens").as_u64().unwrap_or_default();
+    let window = number(meta, "totalContextTokens");
     (!id.trim().is_empty() && (!efforts.is_empty() || window > 0 || !effort.is_empty())).then(|| Described {
         id: id.to_owned(),
         efforts,
@@ -363,7 +347,7 @@ pub(crate) fn questions(params: &Value) -> Vec<Question> {
         if options.is_empty() {
             options.push(("OK".to_owned(), "OK".to_owned()));
         }
-        Some(Question { question, options, multi: field(asked, "multiSelect").as_bool() == Some(true) })
+        Some(Question { question, options, multi: flag(asked, "multiSelect") })
     };
     items(params, "questions").iter().filter_map(question).collect()
 }
@@ -438,7 +422,7 @@ pub(crate) fn usage(usage: &Value) -> Option<TokenUsage> {
     if !usage.is_object() {
         return None;
     }
-    let count = |key: &str| field(usage, key).as_u64().unwrap_or_default();
+    let count = |key: &str| number(usage, key);
     let cached = count("cachedReadTokens");
     Some(TokenUsage {
         input: count("inputTokens").saturating_add(cached),
@@ -517,7 +501,7 @@ pub(crate) fn tool(known: Option<Tool>, update: &Value) -> Option<Tool> {
             _ => ToolStatus::Pending,
         };
     }
-    if field(field(update, "_meta"), "is_mcp_tool_call").as_bool() == Some(true) {
+    if flag(field(update, "_meta"), "is_mcp_tool_call") {
         tool.mcp = true;
     }
     let input = field(update, "rawInput");
@@ -525,7 +509,7 @@ pub(crate) fn tool(known: Option<Tool>, update: &Value) -> Option<Tool> {
         tool.input = input.clone();
         tool.command = first_text(input, &["CommandLine", "command_line", "commandLine", "command"]).or(tool.command);
         tool.cwd = first_text(input, &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]).or(tool.cwd);
-        tool.daemon |= field(input, "IsDaemon").as_bool() == Some(true);
+        tool.daemon |= flag(input, "IsDaemon");
         let pair = |server: &str, name: &str| opt_text(input, server).zip(opt_text(input, name));
         if let Some((server, name)) = pair("ServerName", "ToolName") {
             // A tool of an MCP server that the binary reaches through a tool of its own, as if it ran a

@@ -5,9 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use atroxabot_acp::{find_binary, under};
-
-use crate::{McpTransport, Options};
+use atroxabot_acp::{McpServer, McpTransport, find_binary, under};
 
 /// The folder under an account's own that the binary keeps its sessions and settings in. It is joined to the
 /// account's folder by the binary, also when given as an absolute path.
@@ -100,13 +98,13 @@ pub fn update_args() -> Vec<OsString> {
     vec![OsString::from("update")]
 }
 
-/// The binary's arguments for `options`: the `acp` subcommand, which talks over its standard streams, and the
-/// account's folder.
-pub(crate) fn build_args(options: &Options) -> Vec<OsString> {
+/// The binary's arguments for a session with `mcp_servers`: the `acp` subcommand, which talks over its standard
+/// streams, and the account's folder.
+pub(crate) fn build_args(profile: Option<&Path>, mcp_servers: &[McpServer]) -> Vec<OsString> {
     let mut args = vec![OsString::from("acp")];
-    args.extend(profile_args(options.profile.as_deref()));
+    args.extend(profile_args(profile));
     // The binary serves an MCP server over HTTP only from a worker of the session's own.
-    if options.mcp_servers.iter().any(|server| matches!(server.transport, McpTransport::Http { .. })) {
+    if mcp_servers.iter().any(|server| matches!(server.transport, McpTransport::Http { .. })) {
         args.push("--process-per-session".into());
     }
     args
@@ -117,7 +115,6 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
-    use crate::McpServer;
 
     /// A fresh folder under the system's temporary one, removed when dropped.
     struct Scratch(PathBuf);
@@ -155,9 +152,8 @@ mod tests {
     #[test]
     fn another_account_is_a_folder_of_its_own() {
         let profile = PathBuf::from("/accounts/two");
-        let options = Options { profile: Some(profile.clone()), ..Options::default() };
         assert_eq!(
-            strings(&build_args(&options)),
+            strings(&build_args(Some(&profile), &[])),
             ["acp", "--gemini-dir", "/accounts/two", "--app-data-dir", "antigravity-acp"]
         );
         assert_eq!(
@@ -176,12 +172,9 @@ mod tests {
     fn an_http_mcp_server_asks_for_a_worker_per_session() {
         let http = McpTransport::Http { url: "http://127.0.0.1:1/mcp".into(), headers: Vec::new() };
         let stdio = McpTransport::Stdio { command: "server".into(), args: Vec::new(), env: Vec::new() };
-        let with = |transport| Options {
-            mcp_servers: vec![McpServer { name: "tools".into(), transport }],
-            ..Options::default()
-        };
-        assert_eq!(strings(&build_args(&with(http))), ["acp", "--process-per-session"]);
-        assert_eq!(strings(&build_args(&with(stdio))), ["acp"]);
+        let with = |transport| build_args(None, &[McpServer { name: "tools".into(), transport }]);
+        assert_eq!(strings(&with(http)), ["acp", "--process-per-session"]);
+        assert_eq!(strings(&with(stdio)), ["acp"]);
     }
 
     #[test]

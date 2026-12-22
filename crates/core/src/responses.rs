@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::Client;
+use crate::config::is_default;
 use crate::error::{Error, Result};
 use crate::sse;
 
@@ -45,10 +46,10 @@ pub struct Usage {
     /// Generated tokens.
     pub output_tokens: u64,
     /// Prompt tokens read from the provider's prompt cache.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_default")]
     pub cached_tokens: u64,
     /// Prompt tokens written to the prompt cache.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_default")]
     pub cache_write_tokens: u64,
 }
 
@@ -75,11 +76,6 @@ impl Usage {
     pub fn is_empty(self) -> bool {
         self == Self::default()
     }
-}
-
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
-fn is_zero(n: &u64) -> bool {
-    *n == 0
 }
 
 /// How a provider is spoken to. A reply kept as it arrived goes back only
@@ -236,7 +232,7 @@ pub struct ResponseRequest<'a> {
     pub model: &'a str,
     /// System/developer instructions.
     pub instructions: &'a str,
-    /// Reasoning effort (`none`, `low`, `medium`, `high`); `None` leaves it
+    /// Reasoning effort, by the provider's own word for it (`low`, `high`); `None` leaves it
     /// to the model.
     pub reasoning: Option<&'a str>,
     /// Conversation so far, oldest first.

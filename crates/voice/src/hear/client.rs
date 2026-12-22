@@ -237,6 +237,8 @@ impl Keeper {
                         (&known.file, &known.detector, known.processor)
                             != (&model.file, &model.detector, model.processor)
                     }) {
+                        // Only words that were being said are lost: that a model makes way for another is no failure.
+                        self.model = None;
                         self.put_away();
                         self.no_card = false;
                         self.lost("the speech model was changed");
@@ -486,4 +488,24 @@ fn launch(program: &PathBuf, number: u64, orders: &Sender<Order>) -> std::io::Re
         return Err(e);
     }
     Ok(Engine { child, input, started: Instant::now(), ready: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choosing_another_model_fails_nothing_unless_somebody_speaks() {
+        let (told, heard) = mpsc::channel();
+        // No such program: whatever starts the engine fails, and says so.
+        let ears = |told: mpsc::Sender<Heard>| Ears::new("no-such-program".into(), move |heard| drop(told.send(heard)));
+        let model = |file: &str| Some(Model { file: file.into(), detector: None, processor: false, keep: None });
+        let quiet = ears(told.clone()).expect("a thread");
+        quiet.hear_with(model("one"));
+        quiet.hear_with(model("two"));
+        quiet.hear_with(None);
+        drop(quiet);
+        drop(told);
+        assert!(heard.iter().next().is_none(), "nobody spoke, and nothing went wrong");
+    }
 }

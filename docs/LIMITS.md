@@ -70,7 +70,7 @@ Deliberate, for now.
   create a branch (ask the agent). A diff's long lines scroll sideways (a sideways wheel, or Shift and the
   wheel) by columns of one width, so a long line of wide characters drifts. Of the commits that wait to
   be pushed the newest 50 are read; more are only counted. A commit opens as one diff of all its files
-  (a merge against its first parent), cut after the first megabyte. The commits to pull are counted, not
+  (a merge against its first parent), cut after the first 200 KB. The commits to pull are counted, not
   listed.
 - **Statistics** count by UTC day, and a reply saved before replies were dated counts on the day its
   session was last changed. What a session used before the usage log existed is only counted if the
@@ -114,8 +114,7 @@ Deliberate, for now.
   written. The values at a chart's bars are left out where a line would run through them. What is read is capped (256 KB, 4000 lines, 400
   characters a label, some hundreds of nodes and lines by kind), and in a diagram far larger than one
   reads, very long lines run straight and dashed lines are drawn whole, so that none of it can stall
-  the app. A session resumed after this version tells its agent about diagrams, which changes its
-  system prompt once.
+  the app.
 - **Notifications**: on macOS they are Script Editor's (they are sent through `osascript`), and neither
   there nor on Linux does a click on one open its session; both are written and unit-tested, and have
   not been run. Windows' are tested up to Windows taking them: how they look in the notification centre

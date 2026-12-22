@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::mem;
 
+use atroxabot_cli::json::{field, opt_text, request_key, text};
 use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Map, Value, json};
 
-use crate::parse::{self, Asked, Incoming, Refusal, Reply, field, opt_text, text};
+use crate::parse::{self, Asked, Incoming, Refusal, Reply};
 use crate::{Decision, Error, Event, Input, Options, Reviewer, Sandbox, TurnStatus};
 
 /// What the user sends: the `input` of a turn and the id the caller knows it by.
@@ -38,8 +39,6 @@ pub(crate) enum Command {
     Steer(Message),
     /// Stop the running turn.
     Interrupt,
-    /// Summarise the conversation.
-    Compact,
     /// Ask what the agent would answer this, on a copy of the conversation that is thrown away.
     Sample {
         /// What it is asked.
@@ -178,7 +177,7 @@ impl Machine {
 
     /// The `initialize` request that opens the conversation with the binary.
     pub(crate) fn hello(&mut self) -> Value {
-        let params = initialize_params(&self.options);
+        let params = initialize_params();
         self.request("initialize", params, Awaiting::Initialize)
     }
 
@@ -302,11 +301,6 @@ impl Machine {
                 Command::Steer(message) => self.steer(&message, lines),
                 Command::Interrupt => self.interrupt(lines),
                 Command::Sample { prompt } => self.sample(&prompt, lines),
-                Command::Compact => {
-                    self.forget_sample(lines);
-                    let params = json!({"threadId": self.thread});
-                    lines.push(self.request("thread/compact/start", params, Awaiting::Call("compacting".into())));
-                }
                 Command::Call { method, params } => {
                     let awaiting = Awaiting::Call(method.clone());
                     lines.push(self.request(&method, params, awaiting));
@@ -547,7 +541,7 @@ impl Machine {
                         && self.ended.as_deref() == field(&result, "sourceTurnId").as_str();
                     let words = opt_text(&result, "text").filter(|_| current);
                     let mut usage = parse::token_usage(&result);
-                    usage.total = usage.input + usage.output;
+                    usage.total = usage.input.saturating_add(usage.output);
                     out.events.push(Event::Sampled { text: words, usage });
                 }
             }
@@ -667,7 +661,7 @@ impl Machine {
 
     /// The binary asks something: the caller is asked in turn, or the answer is given at once.
     fn requested(&mut self, id: Value, method: &str, params: Value, out: &mut Output) {
-        let key = parse::request_key(&id);
+        let key = request_key(&id);
         match parse::request(key.clone(), method, params) {
             Asked::Approval(request, reply) => {
                 self.asked.insert(key, (id, reply));
@@ -721,10 +715,9 @@ fn filled(value: Option<&String>) -> Option<&str> {
 }
 
 /// The parameters of `initialize`.
-pub(crate) fn initialize_params(options: &Options) -> Value {
-    let version = if options.client_version.is_empty() { env!("CARGO_PKG_VERSION") } else { &options.client_version };
+pub(crate) fn initialize_params() -> Value {
     json!({
-        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": version},
+        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": env!("CARGO_PKG_VERSION")},
         // The experimental API carries questions to the user and what sub-agents do. No attestation: this is
         // not one of OpenAI's own clients.
         "capabilities": {"experimentalApi": true, "requestAttestation": false},
@@ -845,12 +838,11 @@ mod tests {
             approval: Approval::Untrusted,
             sandbox: Sandbox::ReadOnly,
             instructions: Some("You are Scout.".into()),
-            client_version: "0.1.0".into(),
             ..Options::default()
         };
         let mut machine = Machine::new(&options);
         let hello = json!({"method": "initialize", "id": 1, "params": {
-            "clientInfo": {"name": "atroxabot", "title": "AtroxaBot", "version": "0.1.0"},
+            "clientInfo": {"name": "atroxabot", "title": "AtroxaBot", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true, "requestAttestation": false},
         }});
         assert_eq!(machine.hello(), hello);
@@ -1013,7 +1005,6 @@ mod tests {
         machine.hello();
         assert!(machine.command(text_message("ping", Some("client-1"))).is_empty());
         assert!(machine.command(Command::Call { method: "skills/list".into(), params: json!({}) }).is_empty());
-        assert!(machine.command(Command::Compact).is_empty());
         assert!(machine.command(text_message("more", None)).is_empty());
         assert_eq!(ok(&mut machine, 1, &json!({"userAgent": USER_AGENT})).lines.len(), 2);
 
@@ -1023,12 +1014,11 @@ mod tests {
             "model": "gpt-6.1-sol", "effort": "low", "summary": "auto",
         }});
         let call = json!({"method": "skills/list", "id": 4, "params": {}});
-        let compact = json!({"method": "thread/compact/start", "id": 5, "params": {"threadId": THREAD}});
         // In order; the second message waits for the turn's id.
-        assert_eq!(out.lines, [start, call, compact]);
+        assert_eq!(out.lines, [start, call]);
 
         let out = ok(&mut machine, 3, &json!({"turn": {"id": TURN, "status": "inProgress"}}));
-        let steer = json!({"method": "turn/steer", "id": 6, "params": {
+        let steer = json!({"method": "turn/steer", "id": 5, "params": {
             "threadId": THREAD, "expectedTurnId": TURN, "input": input("more"),
         }});
         assert_eq!(out, Output { lines: vec![steer], ..Output::default() });
@@ -1351,14 +1341,11 @@ mod tests {
     #[test]
     fn messages_wait_for_a_turn_that_takes_no_input() {
         let mut machine = ready();
-        let lines = machine.command(Command::Compact);
-        assert_eq!(lines, [json!({"method": "thread/compact/start", "id": 3, "params": {"threadId": THREAD}})]);
         // Sent before the compaction's turn is announced, as a start that Codex refuses.
         assert_eq!(machine.command(text_message("first", None))[0]["method"], "turn/start");
-        ok(&mut machine, 3, &json!({}));
         let out = receive(
             &mut machine,
-            &json!({"id": 4, "error": {"code": -32603,
+            &json!({"id": 3, "error": {"code": -32603,
             "message": "failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }"}}),
         );
         assert_eq!(out, Output::default());
@@ -1373,7 +1360,7 @@ mod tests {
             (&out.lines[0]["method"], &out.lines[0]["params"]["input"]),
             (&json!("turn/start"), &input("first"))
         );
-        let out = ok(&mut machine, 5, &json!({"turn": {"id": TURN}}));
+        let out = ok(&mut machine, 4, &json!({"turn": {"id": TURN}}));
         assert_eq!(
             (&out.lines[0]["method"], &out.lines[0]["params"]["input"]),
             (&json!("turn/steer"), &input("second"))
@@ -1407,8 +1394,6 @@ mod tests {
 
         machine.command(Command::Call { method: "skills/list".into(), params: json!({"cwds": []}) });
         assert_eq!(ok(&mut machine, 4, &json!({"data": []})), Output::default());
-        machine.command(Command::Compact);
-        assert_eq!(refuse(&mut machine, 5, "busy").events, [Event::Warning("compacting failed: busy".into())]);
         // An answer to nothing, or a second one, is dropped.
         assert_eq!(ok(&mut machine, 4, &json!({})), Output::default());
         assert_eq!(refuse(&mut machine, 99, "x"), Output::default());

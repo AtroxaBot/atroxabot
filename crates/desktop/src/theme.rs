@@ -516,6 +516,15 @@ pub const fn icon(size: f32) -> Style {
     Style { font: FontId::ICON, size, line_height: 1.0 }
 }
 
+/// How much two opaque colours stand apart, as WCAG has it: 1 is not at all, 4.5 reads as text.
+#[cfg(test)]
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let linear = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let light = |c: Color| 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,14 +561,6 @@ mod tests {
         for name in ["OpenAI", "api.openai.com", "Anthropic", "Ollama", "codex", "Custom", ""] {
             assert_eq!(provider_color(name), None, "{name}");
         }
-    }
-
-    /// How much two opaque colours stand apart, as WCAG has it: 1 is not at all, 4.5 reads as text.
-    fn contrast(a: Color, b: Color) -> f32 {
-        let linear = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-        let light = |c: Color| 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
-        let (a, b) = (light(a), light(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]

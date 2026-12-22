@@ -10,11 +10,14 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line};
+use atroxabot_cli::json::{field, text};
+use atroxabot_cli::{
+    Line, base64, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line,
+};
 use serde_json::{Value, json};
 
 use crate::machine::{Command, Machine, Message, Output, Part, initialize_params, not_signed_in, request_line};
-use crate::parse::{self, AUTH_REQUIRED, Incoming, Refusal, Settings, field, opt_text};
+use crate::parse::{self, AUTH_REQUIRED, Incoming, Refusal, Settings, opt_text};
 use crate::process::{reclaim, run_dir, temp_env};
 use crate::{Decision, Dialect, Effort, Error, Event, Info, Input, Options, SlashCommand};
 
@@ -365,10 +368,12 @@ impl Shared {
                         // It waits for a sign-in in a browser: one it was asked for, or the session cannot
                         // open, as for the same line on its output. The link is not passed on: it is the
                         // start of a sign-in.
-                        let mut machine = lock(&self.machine);
-                        let mut output = Output::default();
-                        machine.sign_in_link(&mut output);
-                        let _ = self.carry(output);
+                        {
+                            let mut machine = lock(&self.machine);
+                            let mut output = Output::default();
+                            machine.sign_in_link(&mut output);
+                            let _ = self.carry(output);
+                        }
                         self.deliver();
                     } else {
                         keep_said(&mut lock(&self.said), &line);
@@ -439,22 +444,6 @@ fn picture(path: &Path) -> Option<(&'static str, String)> {
     (bytes.len() as u64 <= MAX_PICTURE).then(|| (mime, base64(&bytes)))
 }
 
-/// `bytes` in base64, padded.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let group = [chunk[0], chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let bits = (u32::from(group[0]) << 16) | (u32::from(group[1]) << 8) | u32::from(group[2]);
-        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            let letter = ALPHABET[(bits >> shift) as usize & 63];
-            // A group short of three bytes is filled up with padding.
-            encoded.push(if index <= chunk.len() { char::from(letter) } else { '=' });
-        }
-    }
-    encoded
-}
-
 /// What an agent offers for an account: its models, how hard each can think and the commands it takes, and the
 /// id of the session it opened to say so. Starts the binary, opens a session in [`Options::cwd`] without sending
 /// it a message, so nothing of the account's quota is used, and ends it. The binary may keep that empty session
@@ -467,9 +456,10 @@ fn base64(bytes: &[u8]) -> String {
 /// [`Error::Spawn`], [`Error::Io`]), or ended first, refused or did not answer in time ([`Error::NoInfo`]). An
 /// account that is not signed in is no error: [`Info::signed_in`] says so.
 pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String>), Error> {
-    let (mut child, cwd, temp) = launch(options, Stdio::null())?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let (mut child, cwd, temp) = launch(options, Stdio::piped())?;
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (sender, heard) = mpsc::channel();
+    let links = sender.clone();
     let deadline = Instant::now().checked_add(timeout);
     // Ends the process when dropped, however this function returns.
     let mut probe =
@@ -484,7 +474,7 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
                     Incoming::SignInLink => Heard::SignInLink,
                     Incoming::Notification { method, params } if method == "session/update" => {
                         let update = field(&params, "update");
-                        if parse::text(update, "sessionUpdate") != "available_commands_update" {
+                        if text(update, "sessionUpdate") != "available_commands_update" {
                             continue;
                         }
                         Heard::Commands(parse::commands(update))
@@ -493,22 +483,37 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
                     _ => continue,
                 },
                 Line::TooLong => continue,
-                Line::End => return,
+                Line::End => break,
             };
             if sender.send(heard).is_err() {
                 return;
             }
         }
+        let _ = sender.send(Heard::Ended);
     });
     spawned.map_err(Error::Io)?;
-    let mut opened = None;
-    let info = probe.ask_all(options, &cwd, &mut opened).map_err(Error::NoInfo)?;
+    let spawned = thread::Builder::new().name("acp-info-errors".into()).spawn(move || {
+        let Some(stderr) = stderr else { return };
+        listen_for_links(stderr, &links);
+    });
+    spawned.map_err(Error::Io)?;
+    let answers = probe.ask_all(options, &cwd).map_err(Error::NoInfo)?;
     // The process is ended before the caller hears of the session: what it kept of it is written by then.
     drop(probe);
-    Ok((info, opened))
+    Ok(answers)
 }
 
-/// What the reader thread of [`info`] passes on.
+/// Tells `heard` of every sign-in link in what the binary writes to its standard error, until that ends.
+fn listen_for_links(stderr: impl Read, heard: &mpsc::Sender<Heard>) {
+    let mut reader = BufReader::new(stderr);
+    while let Ok(line @ (Line::Text(_) | Line::TooLong)) = read_line(&mut reader, MAX_LINE) {
+        if matches!(line, Line::Text(line) if parse::is_sign_in_link(&strip_ansi(&line))) {
+            let _ = heard.send(Heard::SignInLink);
+        }
+    }
+}
+
+/// What the reader threads of [`info`] pass on.
 enum Heard {
     /// The answer to a request, by its id.
     Answer(u64, Result<Value, Refusal>),
@@ -516,13 +521,15 @@ enum Heard {
     Commands(Vec<SlashCommand>),
     /// The binary waits for a sign-in in a browser.
     SignInLink,
+    /// The binary's output ended.
+    Ended,
 }
 
 /// An agent process that is only asked questions.
 struct Probe {
     child: Child,
     stdin: Option<ChildStdin>,
-    /// What the reader thread passes on.
+    /// What the reader threads pass on.
     heard: mpsc::Receiver<Heard>,
     next_id: u64,
     /// When to give up; `None` never.
@@ -536,8 +543,8 @@ struct Probe {
 }
 
 impl Probe {
-    /// The questions of [`info`], in order.
-    fn ask_all(&mut self, options: &Options, cwd: &str, opened_as: &mut Option<String>) -> Result<Info, String> {
+    /// The questions of [`info`], in order, and the id of the session they were asked in.
+    fn ask_all(&mut self, options: &Options, cwd: &str) -> Result<(Info, Option<String>), String> {
         let said = |refusal: Refusal| refusal.message;
         let can = parse::abilities(&self.ask("initialize", initialize_params(options)).map_err(said)?);
         let open = json!({"cwd": cwd, "mcpServers": []});
@@ -552,13 +559,11 @@ impl Probe {
         let opened = match opened {
             Ok(opened) => opened,
             Err(refusal) if refusal.needs_sign_in() => {
-                return Ok(Info { version: can.version, ..Info::default() });
+                return Ok((Info { version: can.version, ..Info::default() }, None));
             }
             Err(refusal) => return Err(said(refusal)),
         };
         let session = opt_text(&opened, "sessionId").ok_or("it opened a session without naming it")?;
-        // Nothing is said in it: the caller may take it out of the account's history.
-        *opened_as = Some(session.clone());
         let mut settings = Settings::of(&opened);
         let catalog = settings.catalog.clone();
         let mut efforts: Vec<(String, Vec<Effort>)> = Vec::new();
@@ -586,13 +591,8 @@ impl Probe {
                 }
             }
         }
-        Ok(Info {
-            version: can.version,
-            signed_in: true,
-            catalog,
-            efforts,
-            commands: std::mem::take(&mut self.commands),
-        })
+        let commands = std::mem::take(&mut self.commands);
+        Ok((Info { version: can.version, signed_in: true, catalog, efforts, commands }, Some(session)))
     }
 
     fn write(&mut self, message: &Value) -> Result<(), String> {
@@ -623,7 +623,9 @@ impl Probe {
                     return Err(Refusal { code: AUTH_REQUIRED, message: not_signed_in(self.dialect) });
                 }
                 Err(RecvTimeoutError::Timeout) => return Err(silent("it did not answer in time")),
-                Err(RecvTimeoutError::Disconnected) => return Err(silent("it stopped before answering")),
+                Ok(Heard::Ended) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(silent("it stopped before answering"));
+                }
             }
         }
     }
@@ -644,28 +646,6 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-
-    #[test]
-    fn session_is_send_and_sync() {
-        fn check<T: Send + Sync>() {}
-        check::<Session>();
-    }
-
-    #[test]
-    fn base64_pads_what_is_short_of_three_bytes() {
-        for (bytes, encoded) in [
-            (&b""[..], ""),
-            (b"f", "Zg=="),
-            (b"fo", "Zm8="),
-            (b"foo", "Zm9v"),
-            (b"foob", "Zm9vYg=="),
-            (b"fooba", "Zm9vYmE="),
-            (b"foobar", "Zm9vYmFy"),
-            (&[0xff, 0xfe, 0xfd][..], "//79"),
-        ] {
-            assert_eq!(base64(bytes), encoded);
-        }
-    }
 
     #[test]
     fn only_pictures_the_binary_reads_are_sent_along() {
@@ -751,8 +731,14 @@ mod tests {
         // What a session hears of the link on standard error, asked to sign in (`true`) or not.
         let heard = |asked: bool| {
             let seen = Arc::new(Mutex::new(Vec::new()));
-            let log = Arc::clone(&seen);
-            let shared = shared(Box::new(move |event| lock(&log).push(event)))?;
+            let slot: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
+            let (log, inner) = (Arc::clone(&seen), Arc::clone(&slot));
+            let shared = shared(Box::new(move |event| {
+                let free = lock(&inner).as_ref().is_some_and(|shared| shared.machine.try_lock().is_ok());
+                assert!(free, "the callback may ask something of the session");
+                lock(&log).push(event);
+            }))?;
+            *lock(&slot) = Some(Arc::clone(&shared));
             let options = Options { authenticate: Some("oauth-personal".into()), ..Options::default() };
             let mut machine = Machine::new(&options, "/work".to_owned());
             machine.hello();
@@ -760,10 +746,11 @@ mod tests {
                 machine.receive(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#);
                 let refused = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#;
                 let out = machine.receive(refused);
-                assert_eq!(parse::text(&out.lines[0], "method"), "authenticate");
+                assert_eq!(text(&out.lines[0], "method"), "authenticate");
             }
             *lock(&shared.machine) = machine;
             shared.read_stderr(link.as_bytes());
+            *lock(&slot) = None;
             let events = std::mem::take(&mut *lock(&seen));
             Some((events, lock(&shared.failure).is_some()))
         };
@@ -772,6 +759,10 @@ mod tests {
         assert_eq!(asked, (vec![Event::SigningIn], false));
         // A link nobody asked for is a session that cannot open.
         assert_eq!(unasked, (vec![Event::SignInRequired], true));
+        // The question what an account offers hears of it too.
+        let (sender, heard) = mpsc::channel();
+        listen_for_links(format!("starting\n{link}").as_bytes(), &sender);
+        assert!(matches!(heard.try_recv(), Ok(Heard::SignInLink)) && heard.try_recv().is_err());
     }
 
     #[test]

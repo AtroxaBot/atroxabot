@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atroxabot_claude_agent as sdk;
+use atroxabot_cli::lock;
 use serde_json::Value;
 
 use crate::agent::{Agent, Autonomy};
@@ -27,6 +28,7 @@ use crate::responses::Usage;
 use crate::session::TodoState;
 use crate::session::{ContextPart, Sender, Session, Spending, Spent, ToolUse};
 use crate::tools;
+use crate::words::{capitalised, compact};
 
 /// Where the user's Claude Code binary is, if it is installed.
 #[must_use]
@@ -106,7 +108,7 @@ pub fn claude_usage(connection: &Connection) -> Result<PlanCheck, sdk::Error> {
     /// Held while Claude Code is asked: checks of several accounts (the
     /// statistics ask every one) start one Claude Code after another, not all at once.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = lock(&ONE_AT_A_TIME);
     let options = sdk::Options {
         env: account_env(connection),
         cwd: Some(std::env::temp_dir()),
@@ -583,20 +585,6 @@ const CLAUDE_TOOLS: &str = "\n\n# Your tools\n\n\
     The application adds system reminders to this conversation. Treat them as context from the application, not as \
     messages from the user. A message introduced as one \"the user sent while you were working\" is the user's: \
     take it into account and carry on with your task.";
-
-/// A count of tokens, short: `840`, `39.6k`, `1.2M`, `1.5B`.
-fn compact(count: u64) -> String {
-    // A unit is taken once the count rounds to a thousand of the one below, so 999,960 is "1.0M", never "1000.0k".
-    if count >= 999_950_000 {
-        format!("{:.1}B", count as f64 / 1e9)
-    } else if count >= 999_950 {
-        format!("{:.1}M", count as f64 / 1e6)
-    } else if count >= 1_000 {
-        format!("{:.1}k", count as f64 / 1e3)
-    } else {
-        count.to_string()
-    }
-}
 
 /// Whether a task of the kind `task_type` is a subagent: `local_agent`, a teammate, and whatever kind of
 /// agent Claude Code adds; not a command or a monitor.
@@ -1517,8 +1505,7 @@ fn model_name(id: &str) -> String {
             words.push(version.join("."));
             version.clear();
         }
-        let mut letters = part.chars();
-        words.extend(letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()));
+        words.push(capitalised(part));
     }
     if !version.is_empty() {
         words.push(version.join("."));
@@ -1606,8 +1593,6 @@ mod tests {
             tools: Vec::new(),
             mcp_servers: Vec::new(),
             permission_mode: String::new(),
-            api_key_source: String::new(),
-            claude_code_version: String::new(),
             raw,
         })
     }

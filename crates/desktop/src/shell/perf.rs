@@ -324,10 +324,13 @@ fn run(
     mut before: impl FnMut(&mut Rig, &mut Shell, usize) -> Duration,
 ) {
     let (mut times, mut events) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+    let (mut last, mut same) = (Vec::with_capacity(rig.instances.len() * 2), 0);
     let (allocs, bytes) = (ALLOCS.load(Relaxed), BYTES.load(Relaxed));
     for index in 0..frames {
         events.push(before(rig, shell, index));
+        std::mem::swap(&mut last, &mut rig.instances);
         times.push(rig.frame(shell, 1.0 / 82.5));
+        same += usize::from(bytemuck::cast_slice::<_, u8>(&last) == bytemuck::cast_slice::<_, u8>(&rig.instances));
     }
     let allocs = (ALLOCS.load(Relaxed) - allocs) / frames as u64;
     let kilobytes = (BYTES.load(Relaxed) - bytes) as f64 / 1e3 / frames as f64;
@@ -336,12 +339,13 @@ fn run(
     let at = |series: &[Duration], share: f64| ms(series[((series.len() - 1) as f64 * share) as usize]);
     let (quads, glyphs, cover) = rig.drawn();
     println!(
-        "  {name:<40} frame {:7.3} ms  p95 {:7.3}  max {:7.3} | event {:6.3} max {:7.3} | {allocs:6} allocs {kilobytes:9.1} KB/frame | {quads:5} quads ({glyphs} glyphs) cover {cover:.2}x",
+        "  {name:<40} frame {:7.3} ms  p95 {:7.3}  max {:7.3} | event {:6.3} max {:7.3} | {allocs:6} allocs {kilobytes:9.1} KB/frame | {quads:5} quads ({glyphs} glyphs) cover {cover:.2}x | {:3.0} % as the one before",
         at(&times, 0.5),
         at(&times, 0.95),
         at(&times, 1.0),
         at(&events, 0.5),
         at(&events, 1.0),
+        100.0 * same as f64 / frames as f64,
     );
 }
 
@@ -524,5 +528,134 @@ fn costs() {
     let mut gpu = Offscreen::new();
     for shape in [SHORT, DAY, HEAVY] {
         one(shape, &mut gpu);
+    }
+}
+
+/// What the process itself has used so far: seconds of processor time, and its own memory in megabytes.
+#[cfg(windows)]
+fn used() -> (f64, f64) {
+    use std::ffi::c_void;
+    /// `PROCESS_MEMORY_COUNTERS_EX`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Memory {
+        size: u32,
+        faults: u32,
+        most_shown: usize,
+        shown: usize,
+        pools: [usize; 4],
+        paged: [usize; 2],
+        private: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(process: *mut c_void, from: *mut u64, to: *mut u64, kernel: *mut u64, user: *mut u64)
+        -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, memory: *mut Memory, size: u32) -> i32;
+    }
+    let (mut from, mut to, mut kernel, mut user) = (0, 0, 0, 0);
+    let mut memory = Memory { size: size_of::<Memory>() as u32, ..Memory::default() };
+    // SAFETY: this process, and room of the right sizes for what is said of it.
+    unsafe {
+        let this = GetCurrentProcess();
+        GetProcessTimes(this, &raw mut from, &raw mut to, &raw mut kernel, &raw mut user);
+        K32GetProcessMemoryInfo(this, &raw mut memory, size_of::<Memory>() as u32);
+    }
+    ((kernel + user) as f64 / 1e7, memory.private as f64 / 1e6)
+}
+
+/// What the app costs in a real window: to start, and for each frame it presents, driver and all. The window
+/// stands far off the screen and never takes the keyboard. `WGPU_BACKEND` (`vulkan`, `dx12`) says through what.
+#[cfg(windows)]
+#[test]
+#[ignore = "measures in a window off the screen; run by hand, in release"]
+fn costs_in_a_window() {
+    use std::sync::Arc;
+
+    use winit::application::ApplicationHandler;
+    use winit::dpi::{PhysicalPosition, PhysicalSize};
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::platform::pump_events::EventLoopExtPumpEvents as _;
+    use winit::platform::windows::EventLoopBuilderExtWindows as _;
+    use winit::window::{Window, WindowId};
+
+    use crate::gpu::Renderer;
+
+    struct Off(Option<(Arc<Window>, Renderer)>);
+    impl ApplicationHandler for Off {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            let started = Instant::now();
+            let attributes = Window::default_attributes()
+                .with_visible(false)
+                .with_active(false)
+                .with_decorations(false)
+                .with_position(PhysicalPosition::new(-30_000, -30_000))
+                .with_inner_size(PhysicalSize::new(1920, 1040));
+            let window = Arc::new(event_loop.create_window(attributes).expect("a window"));
+            println!("  a window: {:.0} ms", ms(started.elapsed()));
+            let started = Instant::now();
+            let before = used();
+            let renderer = crate::app::block_on(Renderer::new(Arc::clone(&window), event_loop.owned_display_handle()))
+                .expect("a renderer");
+            let after = used();
+            println!(
+                "  the renderer: {:.0} ms ({:.0} ms of processor), {:.0} MB; through {}",
+                ms(started.elapsed()),
+                (after.0 - before.0) * 1000.0,
+                after.1 - before.1,
+                renderer.through()
+            );
+            self.0 = Some((window, renderer));
+        }
+
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+
+    let started = Instant::now();
+    let mut rig = Rig::new();
+    println!("  the fonts: {:.1} ms", ms(started.elapsed()));
+    let started = Instant::now();
+    let mut event_loop = EventLoop::builder().with_any_thread(true).build().expect("an event loop");
+    println!("  an event loop: {:.1} ms", ms(started.elapsed()));
+    let mut off = Off(None);
+    while off.0.is_none() {
+        let _ = event_loop.pump_app_events(Some(Duration::ZERO), &mut off);
+    }
+    let mut shell = shell();
+    for (name, pace, same) in
+        [("as fast as it goes", 0, false), ("30 a second", 33, false), ("30 like the last", 33, true)]
+    {
+        let (window, renderer) = off.0.as_mut().expect("made");
+        window.set_visible(true);
+        let frames = 600;
+        let (mut waited, mut warm) = ([Duration::ZERO; 2], 0.0);
+        for index in 0..frames + 20 {
+            // The first few warm up.
+            if index == 20 {
+                (waited, warm) = ([Duration::ZERO; 2], used().0);
+            }
+            if !same {
+                renderer.forget();
+            }
+            let started = Instant::now();
+            rig.frame(&mut shell, 1.0 / 30.0);
+            waited[0] += started.elapsed();
+            let started = Instant::now();
+            renderer.render(&mut rig.instances, &mut rig.atlas.uploads, &mut rig.images.uploads, 1.0, [0.0; 4]);
+            waited[1] += started.elapsed();
+            std::thread::sleep(Duration::from_millis(pace));
+        }
+        let started = Instant::now();
+        renderer.finish();
+        println!("  the last frame waited {:.1} ms for its place on the screen", ms(started.elapsed()));
+        let (processor, memory) = used();
+        println!(
+            "  {name:<20} built in {:.3} ms, handed over in {:.3} ms, all threads {:.3} ms of processor a frame; {memory:.0} MB in all",
+            ms(waited[0]) / f64::from(frames),
+            ms(waited[1]) / f64::from(frames),
+            (processor - warm) * 1000.0 / f64::from(frames),
+        );
     }
 }

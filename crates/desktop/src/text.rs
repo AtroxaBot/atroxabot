@@ -7,13 +7,14 @@
 //! `font.rs`. Emoji sequences collapse into single ligature glyphs, and lines
 //! may break between CJK characters, which have no spaces.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
 use crate::atlas::{NO_SHELF, Shelves};
 pub use crate::font::{FontId, Fonts};
-use crate::font::{Layer, is_cjk, is_emoji_joiner, is_invisible, is_regional_indicator};
+use crate::font::{GlyphMap, Layer, is_cjk, is_emoji_joiner, is_invisible, is_regional_indicator};
 use crate::raster::Bitmap;
 
 /// Side length of the square R8 glyph atlas texture. 2048 is the largest
@@ -112,9 +113,13 @@ struct Line {
     width: f32,
 }
 
-/// Text broken into lines and positioned, ready to draw or hit-test.
+/// Text broken into lines and positioned, ready to draw or hit-test. A copy is one more look at the same.
 #[derive(Clone, Debug)]
-pub struct TextLayout {
+pub struct TextLayout(Rc<Laid>);
+
+/// What a [`TextLayout`] holds.
+#[derive(Clone, Debug)]
+struct Laid {
     glyphs: Vec<Glyph>,
     lines: Vec<Line>,
     runs: Vec<Run>,
@@ -259,21 +264,18 @@ impl TextLayout {
             wrap_at: None,
             prev: None,
         };
-        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut chars = text.char_indices().peekable();
         // What streamer mode hides, as dots that all stand where it starts: a place in the text stays one.
         let hidden = fonts.hidden(text);
         let mut veil = 0;
         let mut span = 0;
-        let mut i = 0;
-        while i < chars.len() {
-            let (byte, ch) = chars[i];
+        while let Some((byte, ch)) = chars.next() {
             while span < spans.len() && spans[span].0.end <= byte {
                 span += 1;
             }
             let run_index = if spans.get(span).is_some_and(|(r, _)| r.start <= byte) { span + 1 } else { 0 };
             let run = runs[run_index];
             let run_index = run_index as u16;
-            i += 1;
             if ch == '\n' {
                 b.newline(byte);
                 continue;
@@ -294,7 +296,7 @@ impl TextLayout {
                 }
                 continue;
             }
-            let next = chars.get(i).map(|&(_, c)| c);
+            let next = chars.peek().map(|&(_, c)| c);
             let (font, index) = fonts.resolve(run.font, if ch == '\t' { ' ' } else { ch }, next);
             if font != FontId::EMOJI {
                 b.push(font, index, run_index, glyph_px, byte, ch);
@@ -305,14 +307,15 @@ impl TextLayout {
             // second half of a flag all belong to the first character.
             let face = fonts.face(font);
             let mut sequence = vec![index];
-            while let Some(&(_, c)) = chars.get(i) {
-                let prev = chars[i - 1].1;
+            let mut prev = ch;
+            while let Some(&(_, c)) = chars.peek() {
                 let flag_pair = is_regional_indicator(ch) && is_regional_indicator(c) && sequence.len() == 1;
                 if !(is_emoji_joiner(c) || prev == '\u{200D}' || flag_pair) {
                     break;
                 }
                 sequence.extend(face.glyph(c));
-                i += 1;
+                prev = c;
+                chars.next();
             }
             let mut k = 0;
             while k < sequence.len() {
@@ -324,31 +327,31 @@ impl TextLayout {
         let end = text.len();
         b.lines.push(finish_line(&b.glyphs, b.line_start, b.glyphs.len(), b.byte_start, end));
 
-        Self { glyphs: b.glyphs, lines: b.lines, runs, scale, baseline, line_height }
+        Self(Rc::new(Laid { glyphs: b.glyphs, lines: b.lines, runs, scale, baseline, line_height }))
     }
 
     /// Widest line in logical pixels.
     #[must_use]
     pub fn width(&self) -> f32 {
-        self.lines.iter().map(|l| l.width).fold(0.0, f32::max) / self.scale
+        self.0.lines.iter().map(|l| l.width).fold(0.0, f32::max) / self.0.scale
     }
 
     /// Total height in logical pixels (at least one line).
     #[must_use]
     pub fn height(&self) -> f32 {
-        self.lines.len() as f32 * self.line_height()
+        self.0.lines.len() as f32 * self.line_height()
     }
 
     /// Height of a single line in logical pixels.
     #[must_use]
     pub fn line_height(&self) -> f32 {
-        self.line_height / self.scale
+        self.0.line_height / self.0.scale
     }
 
     /// Distance from a line's top to its baseline, logical pixels.
     #[must_use]
     pub fn baseline(&self) -> f32 {
-        self.baseline / self.scale
+        self.0.baseline / self.0.scale
     }
 
     /// The top at which this layout stands on the baseline of `other`, drawn with its top at
@@ -361,29 +364,30 @@ impl TextLayout {
     /// Number of visual lines (at least one).
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.lines.len()
+        self.0.lines.len()
     }
 
     /// Shortens a single-line layout to `max_width` logical pixels, ending it
     /// with an ellipsis if anything was cut.
     pub fn truncate(&mut self, fonts: &Fonts, max_width: f32) {
-        let max = max_width * self.scale;
-        if self.lines.len() != 1 || self.lines[0].width <= max {
+        let max = max_width * self.0.scale;
+        if self.0.lines.len() != 1 || self.0.lines[0].width <= max {
             return;
         }
-        let Some(last) = self.glyphs.last().copied() else {
+        let Some(last) = self.0.glyphs.last().copied() else {
             return;
         };
-        let (font, index) = fonts.resolve(self.runs[usize::from(last.run)].font, '…', None);
+        let (font, index) = fonts.resolve(self.0.runs[usize::from(last.run)].font, '…', None);
         let face = fonts.face(font);
         let advance = face.advance(index) * last.px / face.units_per_em();
-        while self.glyphs.last().is_some_and(|g| g.x + g.advance + advance > max || g.space) {
-            self.glyphs.pop();
+        let Laid { glyphs, lines, .. } = Rc::make_mut(&mut self.0);
+        while glyphs.last().is_some_and(|g| g.x + g.advance + advance > max || g.space) {
+            glyphs.pop();
         }
-        let line = &mut self.lines[0];
-        let x = self.glyphs.last().map_or(0.0, |g| g.x + g.advance);
-        self.glyphs.push(Glyph { index, font, x, advance, byte: line.byte_end, space: false, ..last });
-        line.end = self.glyphs.len() as u32;
+        let line = &mut lines[0];
+        let x = glyphs.last().map_or(0.0, |g| g.x + g.advance);
+        glyphs.push(Glyph { index, font, x, advance, byte: line.byte_end, space: false, ..last });
+        line.end = glyphs.len() as u32;
         line.width = x + advance;
     }
 
@@ -391,7 +395,7 @@ impl TextLayout {
     /// in logical pixels relative to the layout origin.
     #[must_use]
     pub fn caret(&self, byte: usize) -> (f32, f32) {
-        let row = self.lines.partition_point(|l| l.byte_start as usize <= byte).saturating_sub(1);
+        let row = self.0.lines.partition_point(|l| l.byte_start as usize <= byte).saturating_sub(1);
         (self.x_on_line(row, byte), row as f32 * self.line_height())
     }
 
@@ -399,13 +403,13 @@ impl TextLayout {
     /// wrapped line ends and the next begins, the same byte is the end of
     /// one and the start of the other.
     fn x_on_line(&self, row: usize, byte: usize) -> f32 {
-        let line = self.lines[row];
-        let glyphs = &self.glyphs[line.start as usize..line.end as usize];
+        let line = self.0.lines[row];
+        let glyphs = &self.0.glyphs[line.start as usize..line.end as usize];
         let x = glyphs
             .iter()
             .find(|g| g.byte as usize >= byte)
             .map_or_else(|| glyphs.last().map_or(0.0, |g| g.x + g.advance), |g| g.x);
-        x / self.scale
+        x / self.0.scale
     }
 
     /// The highlight of the bytes `from..to` on each visual line, as
@@ -418,11 +422,12 @@ impl TextLayout {
         continues: bool,
     ) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
         let line_h = self.line_height();
-        self.lines.iter().enumerate().filter_map(move |(row, line)| {
+        self.0.lines.iter().enumerate().filter_map(move |(row, line)| {
             let (start, end) = (line.byte_start as usize, line.byte_end as usize);
             let (s, e) = (from.max(start), to.min(end));
             let past_line = to > end || continues;
-            if s > e || (s == e && !past_line) {
+            // What begins at a wrapped line's end is all on the next.
+            if s > e || (s == e && (!past_line || self.wraps(row))) {
                 return None;
             }
             let tail = if past_line && e == end { 6.0 } else { 0.0 };
@@ -430,13 +435,35 @@ impl TextLayout {
         })
     }
 
+    /// Whether line `row` goes on in the next for want of room, not for a line break.
+    fn wraps(&self, row: usize) -> bool {
+        self.0.lines.get(row + 1).is_some_and(|next| next.byte_start == self.0.lines[row].byte_end)
+    }
+
+    /// The line closest to the logical `y`.
+    fn row_at(&self, y: f32) -> usize {
+        ((y / self.line_height()).floor().max(0.0) as usize).min(self.0.lines.len() - 1)
+    }
+
+    /// Where a caret put at the logical point `(x, y)` goes. Past the end of a wrapped line that is before
+    /// the blank it wrapped at: after it, the caret would stand on the next line.
+    #[must_use]
+    pub fn caret_at(&self, x: f32, y: f32) -> usize {
+        let (at, row) = (self.hit(x, y), self.row_at(y));
+        let line = self.0.lines[row];
+        if at != line.byte_end as usize || !self.wraps(row) {
+            return at;
+        }
+        let last = self.0.glyphs[line.start as usize..line.end as usize].last();
+        last.filter(|glyph| glyph.space).map_or(at, |glyph| glyph.byte as usize)
+    }
+
     /// Byte offset closest to the logical point `(x, y)`.
     #[must_use]
     pub fn hit(&self, x: f32, y: f32) -> usize {
-        let row = ((y / self.line_height()).floor().max(0.0) as usize).min(self.lines.len() - 1);
-        let line = self.lines[row];
-        let x = x * self.scale;
-        self.glyphs[line.start as usize..line.end as usize]
+        let line = self.0.lines[self.row_at(y)];
+        let x = x * self.0.scale;
+        self.0.glyphs[line.start as usize..line.end as usize]
             .iter()
             .find(|g| g.x + g.advance * 0.5 > x)
             .map_or(line.byte_end, |g| g.byte) as usize
@@ -449,17 +476,17 @@ impl TextLayout {
         if y < 0.0 || x < 0.0 {
             return None;
         }
-        let line = self.lines.get((y / self.line_height()) as usize)?;
-        let x = x * self.scale;
+        let line = self.0.lines.get((y / self.line_height()) as usize)?;
+        let x = x * self.0.scale;
         let glyph =
-            self.glyphs[line.start as usize..line.end as usize].iter().find(|g| x >= g.x && x < g.x + g.advance)?;
-        self.runs[usize::from(glyph.run)].link.checked_sub(1)
+            self.0.glyphs[line.start as usize..line.end as usize].iter().find(|g| x >= g.x && x < g.x + g.advance)?;
+        self.0.runs[usize::from(glyph.run)].link.checked_sub(1)
     }
 
-    /// The source byte range of each visual line, with its top `y` in
-    /// logical pixels. Used to draw selections.
+    /// The source byte range of each visual line, with its top `y` in logical pixels.
     pub fn line_spans(&self) -> impl Iterator<Item = (usize, usize, f32)> + '_ {
-        self.lines
+        self.0
+            .lines
             .iter()
             .enumerate()
             .map(|(row, l)| (l.byte_start as usize, l.byte_end as usize, row as f32 * self.line_height()))
@@ -469,12 +496,12 @@ impl TextLayout {
     #[must_use]
     pub fn decorations(&self) -> Vec<Decoration> {
         let mut out = Vec::new();
-        let s = self.scale;
-        for (row, line) in self.lines.iter().enumerate() {
-            let glyphs = &self.glyphs[line.start as usize..line.end as usize];
+        let s = self.0.scale;
+        for (row, line) in self.0.lines.iter().enumerate() {
+            let glyphs = &self.0.glyphs[line.start as usize..line.end as usize];
             let mut i = 0;
             while i < glyphs.len() {
-                let run = self.runs[usize::from(glyphs[i].run)];
+                let run = self.0.runs[usize::from(glyphs[i].run)];
                 let mut j = i + 1;
                 while j < glyphs.len() && glyphs[j].run == glyphs[i].run {
                     j += 1;
@@ -538,17 +565,72 @@ pub struct Upload {
     pub data: Vec<u8>,
 }
 
+/// The interface's short texts as they were last laid out. Nearly all of them stay the same from one frame to
+/// the next, and laying them out was a third of what a frame took.
+#[derive(Default)]
+struct Labels {
+    /// By the hash of all they were laid out from, which is compared before one is used.
+    kept: GlyphMap<u64, Label>,
+    frame: u32,
+}
+
+struct Label {
+    text: Box<str>,
+    from: LabelKey,
+    layout: TextLayout,
+    /// The frame that last used it.
+    used: u32,
+}
+
+/// What a label's looks come from beside its text: the style (size and line height as bits), the width it
+/// wraps at, the scale, and whether what is private shows as dots.
+type LabelKey = (FontId, [u32; 4], bool);
+
+impl Labels {
+    /// The longest text that is kept, in bytes: more is no label, and typed or told as it is looked at.
+    const LONGEST: usize = 256;
+    /// What was not used for this many frames goes, looked at as often.
+    const KEPT: u32 = 128;
+
+    fn next_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+        if self.frame.is_multiple_of(Self::KEPT) {
+            let now = self.frame;
+            self.kept.retain(|_, label| now.wrapping_sub(label.used) < Self::KEPT);
+        }
+    }
+
+    fn get(&mut self, fonts: &Fonts, text: &str, style: Style, max_width: Option<f32>, scale: f32) -> TextLayout {
+        if text.len() > Self::LONGEST {
+            return TextLayout::new(fonts, text, style, max_width, scale);
+        }
+        let numbers = [style.size, style.line_height, max_width.unwrap_or(f32::INFINITY), scale].map(f32::to_bits);
+        let from = (style.font, numbers, fonts.is_veiled());
+        let mut hasher = DefaultHasher::new();
+        (text, from).hash(&mut hasher);
+        let hash = hasher.finish();
+        if let Some(label) = self.kept.get_mut(&hash).filter(|label| *label.text == *text && label.from == from) {
+            label.used = self.frame;
+            return label.layout.clone();
+        }
+        let layout = TextLayout::new(fonts, text, style, max_width, scale);
+        self.kept.insert(hash, Label { text: text.into(), from, layout: layout.clone(), used: self.frame });
+        layout
+    }
+}
+
 /// CPU side of the glyph atlas: a shelf packer plus lookup tables. When
 /// full, glyphs not drawn recently are evicted a shelf at a time; only if a
 /// single frame needs more than the whole atlas is it wiped and the frame
 /// redrawn.
 pub struct GlyphAtlas {
-    entries: HashMap<(FontId, u16, u32), AtlasEntry>,
+    entries: GlyphMap<(FontId, u16, u32), AtlasEntry>,
     /// Marks that are no font's glyphs (logos), by the caller's key and their size.
-    marks: HashMap<(u16, u32), AtlasEntry>,
+    marks: GlyphMap<(u16, u32), AtlasEntry>,
     /// Colour layers per glyph (`None`: not a colour glyph).
-    layers: HashMap<(FontId, u16), Option<Rc<[Layer]>>>,
+    layers: GlyphMap<(FontId, u16), Option<Rc<[Layer]>>>,
     shelves: Shelves,
+    labels: RefCell<Labels>,
     /// Rasterised glyphs not yet copied to the GPU texture.
     pub uploads: Vec<Upload>,
 }
@@ -556,10 +638,11 @@ pub struct GlyphAtlas {
 impl Default for GlyphAtlas {
     fn default() -> Self {
         Self {
-            entries: HashMap::new(),
-            marks: HashMap::new(),
-            layers: HashMap::new(),
+            entries: GlyphMap::default(),
+            marks: GlyphMap::default(),
+            layers: GlyphMap::default(),
             shelves: Shelves::new(ATLAS_SIZE),
+            labels: RefCell::default(),
             uploads: Vec::new(),
         }
     }
@@ -575,6 +658,12 @@ impl GlyphAtlas {
     /// Starts a frame, for least-recently-used eviction.
     pub fn next_frame(&mut self) {
         self.shelves.next_frame();
+        self.labels.get_mut().next_frame();
+    }
+
+    /// `text` laid out as [`TextLayout::new`] does, or as it was for a frame before.
+    pub fn label(&self, fonts: &Fonts, text: &str, style: Style, max_width: Option<f32>, scale: f32) -> TextLayout {
+        self.labels.borrow_mut().get(fonts, text, style, max_width, scale)
     }
 
     fn layers(&mut self, fonts: &Fonts, font: FontId, index: u16) -> Option<Rc<[Layer]>> {
@@ -661,7 +750,7 @@ pub struct PlacedGlyph {
 
 impl TextLayout {
     /// Resolves glyphs inside the `visible` rectangle `[x0, y0, x1, y1]` to
-    /// atlas quads at logical origin `(x, y)`, aligned within `box_width`.
+    /// atlas quads at the logical `origin`.
     ///
     /// Returns `false` if the atlas overflowed; the frame must be redrawn
     /// after [`GlyphAtlas::clear`].
@@ -674,13 +763,13 @@ impl TextLayout {
         visible: [f32; 4],
         mut emit: impl FnMut(PlacedGlyph),
     ) -> bool {
-        let s = self.scale;
+        let s = self.0.scale;
         let ox = (origin.0 * s).round();
         let oy = (origin.1 * s).round();
         let [x_min, y_min, x_max, y_max] = visible.map(|v| v * s);
-        for (row, line) in self.lines.iter().enumerate() {
-            let top = oy + row as f32 * self.line_height;
-            if top + self.line_height < y_min {
+        for (row, line) in self.0.lines.iter().enumerate() {
+            let top = oy + row as f32 * self.0.line_height;
+            if top + self.0.line_height < y_min {
                 continue;
             }
             if top > y_max {
@@ -690,12 +779,12 @@ impl TextLayout {
                 Align::Left => 0.0,
                 Align::Center => ((align.1 * s - line.width) * 0.5).round(),
             };
-            let baseline = top + self.baseline;
-            for glyph in &self.glyphs[line.start as usize..line.end as usize] {
+            let baseline = top + self.0.baseline;
+            for glyph in &self.0.glyphs[line.start as usize..line.end as usize] {
                 if glyph.space {
                     continue;
                 }
-                let ink = self.runs[usize::from(glyph.run)].ink;
+                let ink = self.0.runs[usize::from(glyph.run)].ink;
                 let pen = ox + dx + glyph.x.round();
                 // Ink may overhang the advance a little; an em of margin covers it.
                 if pen + glyph.advance + glyph.px < x_min || pen - glyph.px > x_max {
@@ -780,6 +869,45 @@ mod tests {
     }
 
     #[test]
+    fn a_label_is_laid_out_once_and_again_when_anything_of_it_changes() {
+        let fonts = Fonts::load();
+        let mut atlas = GlyphAtlas::default();
+        let style = Style::regular(16.0);
+        let same = |a: &TextLayout, b: &TextLayout| Rc::ptr_eq(&a.0, &b.0);
+        let first = atlas.label(&fonts, "mail me@example.com", style, None, 1.0);
+        let lay = |atlas: &GlyphAtlas| atlas.label(&fonts, "mail me@example.com", style, None, 1.0);
+        assert!(same(&first, &lay(&atlas)));
+        // One that is cut short stays whole for whoever asks next.
+        let mut cut = lay(&atlas);
+        cut.truncate(&fonts, 40.0);
+        assert!(cut.width() < lay(&atlas).width() && same(&first, &lay(&atlas)));
+        for (text, style, width, scale) in [
+            ("mail me@example.org", style, None, 1.0),
+            ("mail me@example.com", Style::semibold(16.0), None, 1.0),
+            ("mail me@example.com", Style { line_height: 2.0, ..style }, None, 1.0),
+            ("mail me@example.com", style, Some(40.0), 1.0),
+            ("mail me@example.com", style, None, 1.25),
+        ] {
+            let (kept, new) =
+                (atlas.label(&fonts, text, style, width, scale), TextLayout::new(&fonts, text, style, width, scale));
+            assert!(!same(&first, &kept));
+            assert_eq!(format!("{kept:?}"), format!("{new:?}"));
+        }
+        fonts.veil(true);
+        assert!((lay(&atlas).width() - first.width()).abs() > 1.0, "streamer mode shows at once");
+        fonts.veil(false);
+        // In use it stays; left alone it goes.
+        for _ in 0..2 * Labels::KEPT {
+            atlas.next_frame();
+            assert!(same(&first, &lay(&atlas)));
+        }
+        for _ in 0..2 * Labels::KEPT {
+            atlas.next_frame();
+        }
+        assert!(atlas.labels.borrow().kept.is_empty());
+    }
+
+    #[test]
     fn words_of_two_fonts_stand_on_one_line() {
         let fonts = Fonts::load();
         let mut atlas = GlyphAtlas::default();
@@ -824,6 +952,22 @@ mod tests {
         // start of the next line (which shares that byte).
         assert!(spans.iter().all(|(x0, x1, _)| x1 > x0), "{spans:?}");
         assert!(spans[0].1 > 50.0, "{spans:?}");
+        // One that begins with the second line leaves nothing at the end of the first.
+        let second = l.line_spans().nth(1).unwrap().0;
+        assert_eq!(l.selection_spans(second, text.len(), false).count(), l.line_count() - 1);
+    }
+
+    #[test]
+    fn a_caret_put_past_a_wrapped_lines_end_stays_on_it() {
+        let l = layout("hello world hello world\nand on", Some(100.0));
+        assert!(l.line_count() > 2);
+        for (_, _, y) in l.line_spans() {
+            let at = l.caret_at(500.0, y + 1.0);
+            assert!((l.caret(at).1 - y).abs() < 0.01, "byte {at} for the line at {y}");
+        }
+        // A click in the middle of a line is where it was, and the text's end is its end.
+        assert_eq!(l.caret_at(0.0, 1.0), 0);
+        assert_eq!(l.caret_at(500.0, 500.0), 30);
     }
 
     #[test]
@@ -847,9 +991,12 @@ mod tests {
     #[test]
     fn truncates_with_ellipsis() {
         let fonts = Fonts::load();
-        let mut l = TextLayout::new(&fonts, "a fairly long conversation title", Style::regular(14.0), None, 1.0);
+        let titled = |text: &str| TextLayout::new(&fonts, text, Style::regular(14.0), None, 1.0);
+        let mut l = titled("a fairly long conversation title");
         l.truncate(&fonts, 80.0);
         assert!(l.width() <= 80.0);
+        let last = |l: &TextLayout| l.0.glyphs.last().map(|glyph| (glyph.font, glyph.index));
+        assert_eq!(last(&l), last(&titled("…")), "what was cut is told");
     }
 
     #[test]
@@ -857,8 +1004,8 @@ mod tests {
         let text = "a👨\u{200D}👩\u{200D}👧b🇳🇱c";
         let l = layout(text, None);
         // a, family, b, flag, c.
-        assert_eq!(l.glyphs.len(), 5);
-        assert_eq!(l.glyphs.iter().filter(|g| g.font == FontId::EMOJI).count(), 2);
+        assert_eq!(l.0.glyphs.len(), 5);
+        assert_eq!(l.0.glyphs.iter().filter(|g| g.font == FontId::EMOJI).count(), 2);
         // The caret skips over a whole sequence.
         let b = text.find('b').unwrap();
         assert_eq!(l.hit(l.caret(b).0 + 0.1, 1.0), b);
@@ -884,8 +1031,8 @@ mod tests {
             None,
             1.0,
         );
-        assert!(l.glyphs[4..8].iter().all(|g| g.run == 1));
-        assert!(l.glyphs[13..17].iter().all(|g| g.font == FontId::MONO));
+        assert!(l.0.glyphs[4..8].iter().all(|g| g.run == 1));
+        assert!(l.0.glyphs[13..17].iter().all(|g| g.font == FontId::MONO));
         let decorations = l.decorations();
         assert_eq!(decorations.len(), 2);
         let (x, _) = l.caret(5);

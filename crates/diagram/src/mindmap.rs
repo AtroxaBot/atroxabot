@@ -16,7 +16,7 @@
 //! by hand, unless a shape was asked for.
 
 use crate::look;
-use crate::scene::{Align, Font, Item, Measure, Paint, Point, Rect, Role, Scene, Stroke};
+use crate::scene::{Align, Font, Measure, Paint, Point, Rect, Role, Scene, Stroke};
 use crate::text;
 use crate::{Chart, Source};
 
@@ -305,7 +305,7 @@ impl Mindmap {
         let mut right = 0.0;
         for split in 0..=children.len() {
             let differ = (right - (total - right)).abs();
-            // The right side takes the first child, and the one that would tip the balance.
+            // Of two splits as even, the one that gives the right side fewer; one child at least.
             if split > 0 && differ < best.1 - 0.5 {
                 best = (split, differ);
             }
@@ -500,13 +500,7 @@ impl Chart for Mindmap {
         let mut scene = Scene::default();
         self.draw_branches(&mut scene, &sizes, &placed, &side, &parent);
         self.draw_ideas(&mut scene, &sizes, &placed);
-        // An unseen box on whole pixels around it all, so that fitting the scene keeps on whole
-        // pixels what was placed on them here.
-        if let Some(bounds) = scene.bounds(measure) {
-            let (x, y) = (bounds.x.floor(), bounds.y.floor());
-            let around = Rect::new(x, y, (bounds.right() - x).ceil(), (bounds.bottom() - y).ceil());
-            scene.items.insert(0, Item::Rect { rect: around, radius: 0.0, fill: Paint::None, stroke: Stroke::NONE });
-        }
+        scene.frame(measure);
         scene
     }
 }
@@ -535,7 +529,7 @@ impl Mindmap {
             let stroke = Stroke::new(paint, BRANCH_WIDTH[(depth - 1).min(2)]);
             let sign = side[index].sign();
             let from_idea = parent[index];
-            let from = if from_idea == 0 {
+            let mut from = if from_idea == 0 {
                 // From under the root's edge, so that the branches leave it as one.
                 Point::new(sign * (sizes[0].w * 0.5 - 12.0).max(0.0), placed[0].anchor)
             } else {
@@ -545,7 +539,6 @@ impl Mindmap {
             let to = Point::new(placed[index].near, line_y);
             // A child a pixel or two off its parent's level would make a kink of a bend: the
             // branch leaves level with it, which an outline's side or the root hides.
-            let mut from = from;
             if sizes[from_idea].look != Look::Words && (to.y - from.y).abs() < 2.5 {
                 from.y = to.y;
             }
@@ -579,30 +572,15 @@ impl Mindmap {
                     let align = (Align::Middle, Align::End);
                     scene.text_at(at, align, idea.text.clone(), size.font, size.ink, Some(size.wrap));
                 }
-                Look::Root(shape) => {
-                    let shape = if matches!(shape, Shape::Square | Shape::Rounded) { Shape::Plain } else { shape };
-                    shape.draw(scene, rect, Role::Solid.into(), Stroke::NONE);
-                    let at = rect.center();
-                    scene.text_at(
-                        at,
-                        (Align::Middle, Align::Middle),
-                        idea.text.clone(),
-                        size.font,
-                        size.ink,
-                        Some(size.wrap),
-                    );
-                }
-                Look::Shaped(shape) => {
-                    shape.draw(scene, rect, Role::Node.into(), look::outline());
-                    let at = rect.center();
-                    scene.text_at(
-                        at,
-                        (Align::Middle, Align::Middle),
-                        idea.text.clone(),
-                        size.font,
-                        size.ink,
-                        Some(size.wrap),
-                    );
+                Look::Root(shape) | Look::Shaped(shape) => {
+                    if matches!(size.look, Look::Shaped(_)) {
+                        shape.draw(scene, rect, Role::Node.into(), look::outline());
+                    } else {
+                        let shape = if matches!(shape, Shape::Square | Shape::Rounded) { Shape::Plain } else { shape };
+                        shape.draw(scene, rect, Role::Solid.into(), Stroke::NONE);
+                    }
+                    let align = (Align::Middle, Align::Middle);
+                    scene.text_at(rect.center(), align, idea.text.clone(), size.font, size.ink, Some(size.wrap));
                 }
             }
         }
@@ -612,21 +590,10 @@ impl Mindmap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Roughly;
+    use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Mindmap, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line {
-                number: index + 1,
-                indent: line.chars().take_while(|c| c.is_whitespace()).count(),
-                text: line.trim(),
-            })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
+        let (_, _, mut source) = crate::read(text).expect("a diagram");
         let map = read(&mut source);
         (map, source.problems)
     }
@@ -744,17 +711,7 @@ mod tests {
         assert!(!right.is_empty() && !left.is_empty());
         // The words and boxes drawn do not lie on each other.
         let scene = map.layout(&Roughly, 720.0);
-        let boxes: Vec<Rect> = scene
-            .items
-            .iter()
-            .filter(|item| matches!(item, Item::Text { .. }))
-            .filter_map(|item| Scene { items: vec![item.clone()], ..Scene::default() }.bounds(&Roughly))
-            .collect();
-        for (a, first) in boxes.iter().enumerate() {
-            for second in &boxes[a + 1..] {
-                assert!(!first.grown(-0.5).overlaps(second.grown(-0.5)), "{first:?} {second:?}");
-            }
-        }
+        scene.assert_words_apart(0.5);
         // Each side's words stand on their side of the root.
         let root = scene.items.iter().find_map(|item| match item {
             Item::Text { text, at, .. } if text == "Release 2.0" => Some(at.x),
@@ -768,29 +725,5 @@ mod tests {
                 assert!((at.x - root).abs() > 60.0, "{text} at {at:?}");
             }
         }
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for (name, text) in samples() {
-            let diagram = crate::parse(&text).unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(diagram.problems, [], "{name}");
-            let scene = diagram.layout(&Roughly, 760.0);
-            assert!(scene.width > 100.0, "{name}: {}", scene.width);
-        }
-    }
-
-    /// The mind maps among the samples, with their text.
-    fn samples() -> Vec<(String, String)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
-        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-        let mut found: Vec<(String, String)> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("mindmap-")))
-            .filter_map(|path| Some((path.display().to_string(), std::fs::read_to_string(&path).ok()?)))
-            .collect();
-        found.sort();
-        found
     }
 }

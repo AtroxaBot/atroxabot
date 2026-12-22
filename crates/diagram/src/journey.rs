@@ -3,7 +3,7 @@
 //!
 //! What is read: `title`, `section Name`, and tasks `Task name: score: Actor, Actor`. A score is
 //! a number from 1 to 5: one outside that is kept at the nearer end, and said. A task's actors
-//! are dots in its column, each actor in a grey of its own, named in a legend.
+//! are dots in its column, each actor in a colour of its own, named in a legend.
 
 use std::collections::HashMap;
 
@@ -15,8 +15,8 @@ use crate::{Chart, Source};
 
 /// The most tasks read: more are left out, and said.
 const MOST: usize = 200;
-/// The most actors told apart: as many as there are greys for parts.
-const ACTORS: usize = 8;
+/// The most actors read.
+const ACTORS: usize = 50;
 /// How wide a task's column is: at least (fewer fit, and the journey goes on over another
 /// row), and at most.
 const COLUMN: (f32, f32) = (96.0, 200.0);
@@ -102,11 +102,15 @@ fn statement(
             if name.is_empty() {
                 return Err("a task needs a name".to_owned());
             }
-            let (score, problem) = scored(score)?;
+            let (score, mut problem) = scored(score)?;
             let mut named = Vec::new();
             for actor in parts.next().unwrap_or_default().split(',').map(text::label).filter(|actor| !actor.is_empty())
             {
                 let next = chart.actors.len();
+                if next >= ACTORS && !actors.contains_key(&actor) {
+                    problem.get_or_insert_with(|| format!("only the first {ACTORS} actors are drawn"));
+                    continue;
+                }
                 let index = *actors.entry(actor.clone()).or_insert(next);
                 if index == next {
                     chart.actors.push(actor);
@@ -225,7 +229,7 @@ impl Journey {
             for (nth, actor) in task.actors.iter().enumerate() {
                 let x = (middle - spread * 0.5 + nth as f32 * (ACTOR.0 + ACTOR.1)).round();
                 let swatch = Rect::new(x, actors_y, ACTOR.0, ACTOR.0);
-                scene.rect(swatch, ACTOR.0 * 0.5, Role::Part((actor % ACTORS) as u8), Stroke::NONE);
+                scene.rect(swatch, ACTOR.0 * 0.5, look::part(*actor), Stroke::NONE);
             }
             let wrap = column - 2.0 * NAME_PAD;
             let (_, tall) = measure.text(&task.name, Font::LABEL, Some(wrap));
@@ -271,7 +275,7 @@ fn legend(scene: &mut Scene, measure: &dyn Measure, actors: &[String], right: f3
         for (index, w) in row {
             let (name, _, _) = entries[*index];
             let swatch = Rect::new(x, (y + (tall - LEGEND.0) * 0.5).round(), LEGEND.0, LEGEND.0);
-            scene.rect(swatch, LEGEND.0 * 0.5, Role::Part((index % ACTORS) as u8), Stroke::NONE);
+            scene.rect(swatch, LEGEND.0 * 0.5, look::part(*index), Stroke::NONE);
             let at = Point::new(x + LEGEND.0 + LEGEND.1, y + tall * 0.5);
             scene.text_at(at, (Align::Start, Align::Middle), name, Font::SMALL, Role::Muted, None);
             x += w + LEGEND.2;
@@ -292,10 +296,9 @@ fn sections(
 ) -> f32 {
     let mut runs = Vec::new();
     let mut start = 0;
-    while start < tasks.len() {
-        let section = tasks[start].section;
-        let end = tasks[start..].iter().position(|task| task.section != section).map_or(tasks.len(), |n| start + n);
-        if let Some(name) = section.and_then(|section| chart.sections.get(section)) {
+    for run in tasks.chunk_by(|a, b| a.section == b.section) {
+        let end = start + run.len();
+        if let Some(name) = run[0].section.and_then(|section| chart.sections.get(section)) {
             let (from, to) = (left + column * start as f32, left + column * end as f32);
             runs.push((from.round() + 4.0, to.round() - 4.0, name.as_str()));
         }
@@ -310,15 +313,7 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Journey, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
     }
@@ -372,22 +367,14 @@ mod tests {
         assert!(!chart.problems.is_empty());
         assert!(chart.layout(&Roughly, 720.0).width.is_finite());
         assert_eq!(crate::parse("journey").unwrap().layout(&Roughly, 720.0).items.len(), 0);
-    }
-
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
+        let everyone = (0..5000).fold(String::from("journey\n T: 3: "), |text, n| text + &format!("A{n}, "));
+        let (chart, _, problems) = parsed(&everyone);
+        assert_eq!((chart.actors.len(), problems.len()), (ACTORS, 1));
+        // The ninth is a grey, and not the first one's colour again.
+        let scene = chart.layout(&Roughly, 720.0);
+        let first =
+            |item: &&Item| matches!(item, Item::Rect { fill, .. } if *fill == crate::Paint::Role(Role::Part(0)));
+        assert_eq!(scene.items.iter().filter(first).count(), 2, "in the legend, and under the task");
     }
 
     #[test]
@@ -399,18 +386,11 @@ mod tests {
             include_str!("../samples/journey-4-onboarding.mmd"),
         ] {
             let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
             for width in [360.0, 760.0, 1300.0] {
                 let scene = chart.layout(&Roughly, width);
-                let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-                assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-                let found = words(&scene);
-                for (index, (text, rect)) in found.iter().enumerate() {
-                    for (other, there) in &found[index + 1..] {
-                        assert!(!rect.overlaps(*there), "{text} overlaps {other} at {width}");
-                    }
-                }
-                // No words lie on an actor's grey.
+                let found = scene.word_boxes();
+                scene.assert_words_apart(0.0);
+                // No words lie on an actor's dot.
                 for item in &scene.items {
                     if let Item::Rect { rect, fill: crate::Paint::Role(Role::Part(_)), .. } = item {
                         assert!(found.iter().all(|(_, words)| !words.overlaps(*rect)));

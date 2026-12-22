@@ -160,7 +160,7 @@ impl Shell {
         let ink = if balance.available { t.text } else { t.danger };
         for amount in &balance.amounts {
             let name = if several { amount.currency.as_str() } else { "Left" };
-            let row = usage_row(p, ui, (x, y, w), (name, &shown(&amount.currency, &amount.total)), 24.0, ink);
+            let row = usage_row(p, ui, (x, y, w), (name, &shown(&amount.currency, &amount.total)), ink);
             if let Some(tip) = parts_tip(amount) {
                 ui.tip(id(("balance", account, &amount.currency)), row, || tip);
             }

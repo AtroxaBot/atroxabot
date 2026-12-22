@@ -18,6 +18,7 @@ use winit::window::CursorIcon;
 use super::lead::Facing;
 use super::menu::{Menu, effort_label, folder_name};
 use super::question::{self, QuestionForm};
+use super::thread::Thread;
 use super::widgets::{Scroll, asking, come_up};
 use super::{Account, AcpAccount, Shell};
 use crate::app::Action;
@@ -337,7 +338,7 @@ impl Shell {
         // What the user says stands at the caret as it is heard, like what an input method composes.
         let speaking = self.speaking_to_the_box();
         let live = self.live_words();
-        let (works, color) = (self.thread().is_some_and(|thread| thread.busy), Self::color_of(agent));
+        let (works, color) = (self.thread().is_some_and(Thread::works), Self::color_of(agent));
         let composer = &mut self.composer;
 
         // With an input method composing, show its text at the caret.
@@ -395,7 +396,7 @@ impl Shell {
         // Mouse: click to place the caret, drag to select. Past the top or the bottom of what shows, the
         // line at that edge is marked to, and the draft scrolls on under it.
         let (first, last) = (text_area.y, text_area.bottom() - 1.0);
-        let hit = |ui: &Ui| layout.hit(ui.mouse.0 - origin.0, ui.mouse.1.clamp(first, last) - origin.1);
+        let hit = |ui: &Ui| layout.caret_at(ui.mouse.0 - origin.0, ui.mouse.1.clamp(first, last) - origin.1);
         let beyond = past(ui.mouse.1, first, last);
         if composer.selecting && !ui.pressed && ui.down && ui.clicks < 2 && beyond != 0.0 {
             composer.scroll.nudge(beyond * ui.dt * DRAG_SCROLL);
@@ -461,12 +462,8 @@ impl Shell {
         }
         // The input method's text is underlined until committed.
         if let Some(range) = preedit.as_ref().filter(|_| live.is_none()) {
-            for (start, end, y) in layout.line_spans() {
-                let (from, to) = (range.start.max(start), range.end.min(end));
-                if from < to {
-                    let (x0, x1) = (layout.caret(from).0, layout.caret(to).0);
-                    p.rect(Rect::new(origin.0 + x0, origin.1 + y + line_h - 5.0, x1 - x0, 1.5), t.mark, 0.0);
-                }
+            for (x0, x1, y) in layout.selection_spans(range.start, range.end, false) {
+                p.rect(Rect::new(origin.0 + x0, origin.1 + y + line_h - 5.0, x1 - x0, 1.5), t.mark, 0.0);
             }
         }
         if ui.caret_visible() && (selection.is_empty() || preedit.is_some()) && typing {
@@ -571,9 +568,10 @@ impl Shell {
         }
         self.draw_attached(p, ui, (card.x + 44.0, item_y, room));
 
-        // Send, or stop while the agent works. What is written then waits for its next step.
+        // Send, or stop while the agent works, or the subagents it sent once its own turn is over. What is
+        // written while it works waits for its next step.
         let ready = !self.composer.editor.text().trim().is_empty() || !self.composer.files.is_empty();
-        let busy = self.thread().is_some_and(|thread| thread.busy) && !ready;
+        let busy = self.thread().is_some_and(Thread::works) && !ready;
         let hovered = ui.hovered(send) && (busy || ready);
         let hover = ui.anim(id("send"), f32::from(u8::from(hovered)));
         let center = (send.x + 15.0, send.y + 15.0);
@@ -591,11 +589,19 @@ impl Shell {
             // It was asked to stop and has not: what the button does now is more than it did.
             ui.tip(id("stop-here"), send, || crate::tip::Tip::text("Stop now, with all it runs"));
         }
+        if busy && let Some(thread) = self.thread().filter(|thread| !thread.busy) {
+            ui.tip(id("stop-helpers"), send, || {
+                crate::tip::Tip::text(match thread.helpers().len() {
+                    1 => "Stop its subagent".to_owned(),
+                    all => format!("Stop its {all} subagents"),
+                })
+            });
+        }
         if hovered {
             ui.cursor = CursorIcon::Pointer;
             if ui.clicked(send) {
                 if busy {
-                    self.stop(actions);
+                    self.stop_what_works(actions);
                 } else {
                     let (text, files) = self.take_draft();
                     self.send(&text, false, files, actions);
@@ -1082,7 +1088,7 @@ impl Shell {
     }
 
     /// The approval card ending at `bottom`: what the agent (or the session a
-    /// lead brings it from, with what the lead `said`) wants to do and the
+    /// lead brings it from, with what the lead said) wants to do and the
     /// three answers. Returns its top edge.
     fn draw_ask(
         &mut self,

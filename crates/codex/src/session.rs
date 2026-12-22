@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use atroxabot_cli::json::{field, text};
 use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line};
 use serde_json::{Value, json};
 
-use crate::cli::{build_args, command};
+use crate::cli::build_args;
 use crate::machine::{Command, Machine, Message, initialize_params, request_line};
-use crate::parse::{self, Incoming, Refusal, field, text};
+use crate::parse::{self, Incoming, Refusal};
 use crate::{Decision, Error, Event, Info, Input, Model, Options, find_cli};
 
 /// Longest line accepted from the binary; a longer one is dropped and reported.
@@ -63,7 +64,7 @@ fn launch(options: &Options, stderr: Stdio) -> Result<Child, Error> {
         Some(path) => path.clone(),
         None => find_cli().ok_or(Error::NotFound)?,
     };
-    let mut command = command(&path)?;
+    let mut command = atroxabot_cli::command(&path).map_err(Error::from_cli)?;
     command.args(build_args(options)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     // The environment is inherited as it is: the binary signs in from what it finds there and in its own
     // folder, which is none of this crate's business.
@@ -81,10 +82,11 @@ impl Session {
     /// Starts the Codex binary and returns at once; the handshake and the opening of the thread happen on the
     /// reader thread, and end in an [`Event::Ready`].
     ///
-    /// `on_event` receives everything that arrives, on the reader threads (standard output and standard error;
-    /// never two calls at once), possibly before this function returns. The last event is [`Event::Closed`],
-    /// after which the callback is dropped. It should return quickly and not panic, since nothing else is read
-    /// meanwhile; sending from it is fine, [`Session::close`] would stall it for the grace period.
+    /// `on_event` receives everything that happens, never two calls at once, possibly before this function
+    /// returns: on the reader thread, and on the caller's own for what a call of its brings about. The last
+    /// event is [`Event::Closed`], after which the callback is dropped. It should return quickly and not
+    /// panic, since nothing else is read meanwhile. Answering a request from it is fine; any other call may
+    /// have an event of its own to report, and would wait for the callback it is made from.
     ///
     /// # Errors
     /// [`Error::NotFound`] when no binary is found, [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows,
@@ -207,15 +209,6 @@ impl Session {
     /// Codex. A message that already waits for its turn goes with them too.
     pub fn retune(&self, model: Option<String>, effort: Option<String>) {
         lock(&self.shared.machine).retune(model, effort);
-    }
-
-    /// Has the conversation summarised to make room. It happens in a turn of its own, during which messages
-    /// wait.
-    ///
-    /// # Errors
-    /// [`Error::Closed`] after the session closed, [`Error::Io`] when the write fails.
-    pub fn compact(&self) -> Result<(), Error> {
-        self.shared.command(Command::Compact)
     }
 
     /// Asks what the agent would answer `prompt` after the turn that ended last, on a copy of the
@@ -406,7 +399,7 @@ pub fn info(options: &Options, timeout: Duration) -> Result<Info, Error> {
         }
     });
     spawned.map_err(Error::Io)?;
-    probe.ask_all(options).map_err(Error::NoInfo)
+    probe.ask_all().map_err(Error::NoInfo)
 }
 
 /// A Codex process that is only asked questions.
@@ -422,8 +415,8 @@ struct Probe {
 
 impl Probe {
     /// The questions of [`info`], in order.
-    fn ask_all(&mut self, options: &Options) -> Result<Info, String> {
-        let hello = self.ask("initialize", initialize_params(options))?;
+    fn ask_all(&mut self) -> Result<Info, String> {
+        let hello = self.ask("initialize", initialize_params())?;
         self.write(&json!({"method": "initialized"}))?;
         // Without a refresh: the answer is what the binary knows by itself.
         let (account, requires_auth) = parse::account(&self.ask("account/read", json!({"refreshToken": false}))?);
@@ -444,7 +437,6 @@ impl Probe {
         let limits = self.ask("account/rateLimits/read", Value::Null).ok();
         Ok(Info {
             version: parse::version_of(&text(&hello, "userAgent")),
-            codex_home: text(&hello, "codexHome"),
             account,
             requires_auth,
             models,
@@ -492,12 +484,6 @@ mod tests {
     use crate::{Approval, Sandbox, TurnStatus};
 
     #[test]
-    fn session_is_send_and_sync() {
-        fn check<T: Send + Sync>() {}
-        check::<Session>();
-    }
-
-    #[test]
     fn options_are_checked_before_anything_is_started() {
         let missing = std::env::temp_dir().join("atroxabot-no-such-dir");
         let binary = missing.join("codex.exe");
@@ -519,7 +505,7 @@ mod tests {
     fn live_options() -> Options {
         let path = std::env::var_os("ATROXABOT_CODEX_BIN").map(PathBuf::from).or_else(find_cli);
         let path = path.expect("no Codex binary installed; set ATROXABOT_CODEX_BIN");
-        println!("cli: {} version {}", path.display(), crate::cli_version(&path).unwrap());
+        println!("cli: {}", path.display());
         let home = std::env::var("CODEX_HOME").ok();
         Options {
             cli_path: Some(path),
@@ -528,7 +514,6 @@ mod tests {
             approval: Approval::Never,
             sandbox: Sandbox::ReadOnly,
             instructions: Some("Reply with exactly: pong".into()),
-            client_version: "0.1.0".into(),
             ..Options::default()
         }
     }
@@ -539,15 +524,12 @@ mod tests {
     fn live_info_and_ready() {
         let options = live_options();
         let info = info(&options, Duration::from_secs(60)).unwrap();
-        println!(
-            "info: version={} home={} account={:?} requires_auth={}",
-            info.version, info.codex_home, info.account, info.requires_auth
-        );
+        println!("info: version={} account={:?} requires_auth={}", info.version, info.account, info.requires_auth);
         println!("limits: {:?}", info.limits);
         for model in &info.models {
             println!("model: {model:?}");
         }
-        assert!(!info.version.is_empty() && !info.codex_home.is_empty());
+        assert!(!info.version.is_empty());
         assert!(!info.models.is_empty());
         assert!(info.models.iter().all(|model| !model.id.is_empty() && !model.name.is_empty()));
 
@@ -664,24 +646,13 @@ mod tests {
         // A turn that is stopped ends as interrupted, also when it is stopped before Codex announced it.
         session.send(&[Input::Text("ping".into())], None).unwrap();
         session.interrupt().unwrap();
-        let ended = |events: &mpsc::Receiver<Event>, until_message: Option<&str>| loop {
+        let ended = loop {
             match events.recv_timeout(Duration::from_secs(120)).expect("nothing came of it") {
-                Event::TurnCompleted { status, .. } if until_message.is_none() => break Some(status),
-                Event::UserMessage { text, .. } if until_message == Some(text.as_str()) => break None,
+                Event::TurnCompleted { status, .. } => break status,
                 Event::Closed { exit_code, error } => panic!("closed early: {exit_code:?} {error:?}"),
                 other => println!("{other:?}"),
             }
         };
-        assert_eq!(ended(&events, None), Some(TurnStatus::Interrupted));
-
-        // A message sent while the conversation is summarised waits for that to end, then starts a turn.
-        session.compact().unwrap();
-        session.send(&[Input::Text("after".into())], None).unwrap();
-        let compacted = ended(&events, None);
-        println!("compaction ended {compacted:?}");
-        assert_ne!(compacted, Some(TurnStatus::Interrupted));
-        ended(&events, Some("after"));
-        session.interrupt().unwrap();
-        assert_eq!(ended(&events, None), Some(TurnStatus::Interrupted));
+        assert_eq!(ended, TurnStatus::Interrupted);
     }
 }

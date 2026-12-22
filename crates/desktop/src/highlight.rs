@@ -452,7 +452,7 @@ const RUBY: Lang = Lang {
         "case",
         "class",
         "def",
-        "defined?",
+        "defined",
         "do",
         "else",
         "elsif",
@@ -531,7 +531,7 @@ const MARKUP: Lang = Lang {
 const CSS: Lang = Lang {
     line: &["//"],
     block: Some(("/*", "*/")),
-    keywords: &["@media", "@import", "@keyframes", "@font-face", "!important", "@use", "@include", "@mixin", "@extend"],
+    keywords: &["@media", "@import", "@keyframes", "@font-face", "@use", "@include", "@mixin", "@extend"],
     constants: &[],
     types: false,
     kind: Kind::Dashed,
@@ -592,16 +592,7 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
     while i < code.len() {
         let tail = &code[i..];
         let c = tail.chars().next().unwrap_or(' ');
-        if let Some(prefix) = lang.line.iter().find(|p| tail.starts_with(**p)) {
-            // `#` only starts a comment at a word boundary (not `a#b`, `#include` is fine).
-            let boundary = i == 0 || !code[..i].ends_with(|p: char| p.is_alphanumeric());
-            if boundary || !prefix.starts_with('#') {
-                let end = tail.find('\n').map_or(code.len(), |n| i + n);
-                out.push((i..end, Token::Comment));
-                i = end;
-                continue;
-            }
-        }
+        // Before a line's: in Lua the one begins as the other does.
         if let Some((open, close)) = lang.block
             && tail.starts_with(open)
         {
@@ -609,6 +600,16 @@ pub fn highlight(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
             out.push((i..end, Token::Comment));
             i = end;
             continue;
+        }
+        if let Some(prefix) = lang.line.iter().find(|p| tail.starts_with(**p)) {
+            // `#` only starts a comment at a word boundary (not `a#b`).
+            let boundary = i == 0 || !code[..i].ends_with(|p: char| p.is_alphanumeric());
+            if boundary || !prefix.starts_with('#') {
+                let end = tail.find('\n').map_or(code.len(), |n| i + n);
+                out.push((i..end, Token::Comment));
+                i = end;
+                continue;
+            }
         }
         // Strings: triple quotes, then single-line or backtick strings.
         if matches!(c, '"' | '\'' | '`') {
@@ -723,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn python_and_shell() {
+    fn scripts_and_queries() {
         assert_eq!(
             tokens("py", "def f():\n    return None  # done"),
             [
@@ -738,6 +739,7 @@ mod tests {
             tokens("bash", "echo \"$HOME\" # c\nfoo#bar"),
             [("echo", Token::Keyword), ("\"$HOME\"", Token::String), ("# c", Token::Comment)]
         );
+        assert_eq!(tokens("ruby", "defined?(x)"), [("defined", Token::Keyword)]);
         assert_eq!(tokens("sql", "SELECT id FROM t"), [("SELECT", Token::Keyword), ("FROM", Token::Keyword)]);
     }
 
@@ -746,6 +748,16 @@ mod tests {
         assert_eq!(tokens("js", "/* open"), [("/* open", Token::Comment)]);
         assert_eq!(tokens("py", "x = \"\"\"doc\nmore"), [("\"\"\"doc\nmore", Token::String)]);
         assert!(tokens("unknown-lang", "anything { goes }").is_empty());
+    }
+
+    #[test]
+    fn a_block_comment_that_begins_as_a_line_comment_does() {
+        let code = "--[[ one\ntwo ]] return -- three";
+        let comment = Token::Comment;
+        assert_eq!(
+            tokens("lua", code),
+            [("--[[ one\ntwo ]]", comment), ("return", Token::Keyword), ("-- three", comment)]
+        );
     }
 
     #[test]

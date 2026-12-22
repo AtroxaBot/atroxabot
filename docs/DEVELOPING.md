@@ -45,21 +45,22 @@ samples beside the others; what it costs to lay out is said by
 
 To measure what a frame costs (the time to build it, what it allocates, how many times over it covers the
 window, what the GPU needs for it) in a short session, a day's and one of tens of megabytes:
-`cargo test --release -p atroxabot costs -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`). What a
-save writes is measured by `cargo test --release -p atroxabot-core saving_a_turn_writes_only_the_turn --
---ignored --nocapture`.
+`cargo test --release -p atroxabot costs -- --ignored --nocapture --test-threads=1` (`shell/perf.rs`). Its
+`costs_in_a_window` (Windows) says what the same costs in a real window, off the screen, with the driver's part
+in it, and what starting the renderer takes. What a save writes is measured by
+`cargo test --release -p atroxabot-core saving_a_turn_writes_only_the_turn -- --ignored --nocapture`.
 
 ## Layout
 
 | Crate | Purpose |
 |---|---|
-| `crates/cli` (`atroxabot-cli`) | What the three transports below share, whatever their protocol: starting a binary as published, never a `.cmd`/`.bat` (`launch.rs`); writing to a running one, reading its lines and ending it (`process.rs`); the end of its stderr, to say why it stopped (`stderr.rs`). No dependencies. |
+| `crates/cli` (`atroxabot-cli`) | What the transports below share, whatever their protocol: starting a binary as published, never a `.cmd`/`.bat` (`launch.rs`); writing to a running one, reading its lines and ending it (`process.rs`); the end of its stderr, to say why it stopped (`stderr.rs`); reading JSON that may lack a field or hold another kind (`json.rs`). Dependency: `serde_json`. |
 | `crates/claude-agent` (`atroxabot-claude-agent`) | Rust port of the Claude Agent SDK's transport and control protocol. Dependencies: `serde_json` and `crates/cli`. |
 | `crates/codex` (`atroxabot-codex`) | Drives the installed Codex CLI through `codex app-server`: the handshake, threads and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding the binary (`cli.rs`). Dependencies: `serde_json` and `crates/cli`. |
 | `crates/acp` (`atroxabot-acp`) | The Agent Client Protocol with an agent's installed binary, in the accent of each (`Dialect`: Antigravity, Grok Build): the handshake, sessions and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding and starting a binary (`process.rs`). Dependencies: `serde_json` and `crates/cli`. |
 | `crates/antigravity` (`atroxabot-antigravity`) | Drives the installed Antigravity CLI through `agy acp`, on `crates/acp`: finding `agy`, its command line and its account folders (`cli.rs`). |
 | `crates/grok` (`atroxabot-grok`) | Drives the installed Grok Build CLI through `grok agent stdio`, on `crates/acp`: finding `grok`, its command line, its account folders (`GROK_HOME`) and what `grok models` says. |
-| `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. |
+| `crates/mcp` (`atroxabot-mcp`) | A small MCP client (stdio and Streamable HTTP): lists a server's tools and calls them. Dependencies: `serde_json`, `ureq` and `crates/cli`. |
 | `crates/core` (`atroxabot-core`) | Agents, sessions and their storage; the API client (Anthropic's Messages in `messages.rs`, OpenAI's Responses in `openai.rs`, Chat Completions in `completions.rs`, with what is DeepSeek's own in `deepseek.rs`); the agent loop and its tools (`engine.rs`, `tools.rs`, and `pattern.rs`, the regular expressions `search` reads); the Claude Agent and Codex engines (`claude.rs`, `codex.rs`), and the engine of the agents of the protocol (`acp.rs`) with what is Antigravity's and Grok's own (`antigravity.rs`, `grok.rs`), and an MCP server's form as questions on the app's card (`elicit.rs`); usage statistics (`stats.rs`); git through the `git` CLI (`git.rs`); the sessions' worktrees and their cleaning up (`worktree.rs`); an agent's notes, its own and each project's (`notes.rs`); an agent's lead: its prompt, its tools and what they return, and the news it is woken with (`lead.rs`); pictures read and made small enough for a model (`picture.rs`); updating the app from a signed release (`update.rs`); the skill library and its repositories (`skills/`: `fetch.rs` gets a repository, `archive.rs` unpacks GitHub's `.tar.gz`, `scan.rs` reads what it offers, `loaded.rs` which skills a conversation holds). No GUI. |
 | `crates/diagram` (`atroxabot-diagram`) | Diagrams from Mermaid's text, without a GUI and without dependencies: `lib.rs` finds the kind and hands the lines to its reader; one module per kind (`flowchart.rs`, `sequence.rs`, `state.rs`, `class.rs`, `entity.rs`, `gantt.rs`, `timeline.rs`, `journey.rs`, `mindmap.rs`, `pie.rs`, `xychart.rs`, `quadrant.rs`, `gitgraph.rs`) reads its syntax leniently and lays itself out into a `Scene` (`scene.rs`: boxes, convex shapes, lines, slices of a ring and words, painted by role, never by colour); `graph.rs` lays out boxes joined by lines in layers (cycles, groups, ports, routes); `look.rs` is the look they share, `note.rs` the notes that stand beside a state or a class, `rows.rs` the rows a timeline and a journey go on over; `text.rs` is what their syntaxes share. `samples/` holds a corpus of diagrams, which the tests read whole and cut off anywhere. |
 | `crates/voice` (`atroxabot-voice`) | Hearing on this computer (`hear/`: the engine in a process of its own, which is the app started with `--hear`, so that a model that fails takes nothing with it; `dictation.rs`: the microphone to words, as they are said), short sounds (`cue.rs`); Fish Audio and ElevenLabs speech-to-text and text-to-speech, voice-activity detection, the call loop, and audio devices (`cpal`). |
@@ -123,7 +124,12 @@ of a conversation only the entries in view are worked on, the others are their m
 changes. A long conversation is measured a little a frame after it opens, and a session that is not looked
 at, with no process and nothing waiting, gives its messages back after half an hour (`shell/warm.rs`);
 opening it reads them again. The window is cleared to its own colour, every quad is cut to its clip before
-it is shaded, and a large surface's shadow is drawn only where it shows (`Painter::shadow_under`). A window that
+it is shaded, and a large surface's shadow is drawn only where it shows (`Painter::shadow_under`). A frame that
+came out as the one the window shows (the mouse moved over nothing) is not handed to the GPU at all, and the
+next waits for the screen's next refresh (`Frame::Same`). Short texts keep their layout from frame to frame
+(`GlyphAtlas::label`), and a reply that grows is read again only from its last blocks on
+(`markdown::Document`). Vulkan is asked alone for a GPU, and the other backends only when it has none: each
+loads a driver of its own, which is most of what starting the app takes. A window that
 cannot be seen (minimised, in the tray, or covered where the platform says so) is not drawn at all. A window
 without the keyboard is drawn for whoever may be watching it, not working in it (`sight.rs`): at most thirty
 times a second while the mouse is elsewhere, and, on Windows, which goes on composing a window that lies
@@ -142,7 +148,7 @@ Everything lives in `~/.atroxabot/`:
 
 | Path | Holds |
 |---|---|
-| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), whether the computer is kept awake while agents work, how many sessions a lead has at work at once, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said, whether calls hear with the model). |
+| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the agents and the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), whether the computer is kept awake while agents work, how many sessions a lead has at work at once, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said, whether calls hear with the model). |
 | `agents/<id>.json` | One file per agent. |
 | `memory/<id>/notes.md` | An agent's own notes, for every project. Removed with the agent. |
 | `memory/<id>/projects/<folder>-<hash>.md` | The agent's notes on one project: the folder's name, and a hash of its path. Removed with the agent's last session in that folder, and with the agent. |

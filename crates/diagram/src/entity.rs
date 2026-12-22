@@ -8,7 +8,7 @@
 //! `many(0)`, `1+`, …), `--` or `to` for identifying (solid) and `..` or `optionally to` for
 //! not (dashed); `direction`; `subgraph … end`; `classDef`, `class`, `style` and `:::`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::graph::{Direction, Edge, End, Graph, Group, Node};
 use crate::look;
@@ -211,8 +211,8 @@ struct Reader {
     named: HashMap<String, usize>,
     /// The entity whose attributes are being read.
     open: Option<usize>,
-    /// The subgraphs that are open, the innermost last.
-    groups: Vec<usize>,
+    /// The subgraphs that are open, the innermost last: for one too many, the one around it (`None`: none).
+    groups: Vec<Option<usize>>,
     /// What each `classDef` asks for.
     classes: HashMap<String, Styling>,
     /// What `style` asks for, by an entity's name: laid over its classes.
@@ -229,8 +229,8 @@ impl Reader {
         match word {
             "direction" => {
                 let way = Direction::named(rest).ok_or_else(|| format!("{} is no direction", text::clip(rest)))?;
-                match self.groups.last() {
-                    Some(&group) => chart.groups[group].direction = Some(way),
+                match self.group() {
+                    Some(group) => chart.groups[group].direction = Some(way),
                     None => chart.direction = way,
                 }
             }
@@ -263,9 +263,13 @@ impl Reader {
                     _ => (text::label(rest), text::label(rest)),
                 };
                 let id = if id.is_empty() { format!("subgraph {}", chart.groups.len()) } else { id };
-                let parent = self.groups.last().copied();
+                let parent = self.group();
+                if chart.groups.len() >= MOST {
+                    self.groups.push(parent);
+                    return Err("too many subgraphs".to_owned());
+                }
                 chart.groups.push(GroupDef { id, title, parent, direction: None });
-                self.groups.push(chart.groups.len() - 1);
+                self.groups.push(Some(chart.groups.len() - 1));
             }
             "end" if rest.is_empty() => {
                 self.groups.pop().ok_or("an end without a subgraph")?;
@@ -273,6 +277,11 @@ impl Reader {
             _ => self.statement(line, chart)?,
         }
         Ok(())
+    }
+
+    /// The subgraph that is open, if one is.
+    fn group(&self) -> Option<usize> {
+        self.groups.last().copied().flatten()
     }
 
     /// A relationship, or an entity with perhaps its attributes.
@@ -360,7 +369,7 @@ impl Reader {
         }
         if let Some(&entity) = self.named.get(id) {
             if chart.tables[entity].group.is_none() {
-                chart.tables[entity].group = self.groups.last().copied();
+                chart.tables[entity].group = self.group();
             }
             return Ok(entity);
         }
@@ -371,7 +380,7 @@ impl Reader {
             id: id.to_owned(),
             text: text::name(id),
             attributes: Vec::new(),
-            group: self.groups.last().copied(),
+            group: self.group(),
             classes: Vec::new(),
             styling: Styling::default(),
         });
@@ -667,7 +676,7 @@ fn roomy((w, h): (f32, f32), direction: Direction) -> (f32, f32) {
 }
 
 /// A side of a table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
     Top,
     Bottom,
@@ -718,8 +727,9 @@ type Joined = (usize, bool, f32);
 /// so that no two feet touch, and each line leaves its table straight for as long as its foot
 /// is, then bends smoothly back on to the way the layout gave it.
 fn feet(routes: &mut [crate::graph::Route], ends: &[(usize, usize)], tables: &[Option<Rect>]) {
-    // Each end that meets a side of a table: the line, which of its ends, the table and the side.
-    let mut sides: HashMap<(usize, Side), Vec<Joined>> = HashMap::new();
+    // Each end that meets a side of a table: the line, which of its ends, the table and the side. In order, as
+    // a line led straight at its one end may meet the other elsewhere.
+    let mut sides: BTreeMap<(usize, Side), Vec<Joined>> = BTreeMap::new();
     for (index, (route, &(from, to))) in routes.iter().zip(ends).enumerate() {
         if from == to || route.points.len() < 2 {
             continue;
@@ -832,18 +842,17 @@ fn stretch(points: &[Point], end: bool, length: f32) -> Vec<Point> {
 }
 
 /// A relationship of a table with itself: a bow out of the side the layout left room at (the
-/// right, or the bottom where the diagram flows sideways), each end leaving straight for its
-/// crow's foot, its words beside the bow.
-fn bow(rect: Rect, direction: Direction, plate: (f32, f32)) -> crate::graph::Route {
+/// right, or the bottom where the diagram flows sideways; `opposite`, as the second of two does), each end
+/// leaving straight for its crow's foot, its words beside the bow.
+fn bow(rect: Rect, direction: Direction, plate: (f32, f32), opposite: bool) -> crate::graph::Route {
     let sideways = matches!(direction, Direction::Right | Direction::Left);
     let center = rect.center();
     // Across the side from its middle, and out of it.
-    let point = |across: f32, out: f32| {
-        if sideways {
-            Point::new((center.x + across).round(), rect.bottom() + out)
-        } else {
-            Point::new(rect.right() + out, (center.y + across).round())
-        }
+    let point = |across: f32, out: f32| match (sideways, opposite) {
+        (true, false) => Point::new((center.x + across).round(), rect.bottom() + out),
+        (true, true) => Point::new((center.x + across).round(), rect.y - out),
+        (false, false) => Point::new(rect.right() + out, (center.y + across).round()),
+        (false, true) => Point::new(rect.x - out, (center.y + across).round()),
     };
     let apart = (FOOT_GAP * 0.5).min(if sideways { rect.w } else { rect.h } * 0.5 - 4.0).max(4.0);
     let (foot, swing) = (FOOT_STRAIGHT, FOOT_STRAIGHT + apart * 1.4);
@@ -852,11 +861,7 @@ fn bow(rect: Rect, direction: Direction, plate: (f32, f32)) -> crate::graph::Rou
     points.push(point(apart, 0.0));
     // The bow reaches three quarters of the way to its control points.
     let reach = foot + (swing - foot) * 0.75;
-    let label = if sideways {
-        Point::new(center.x, rect.bottom() + reach + 4.0 + plate.1 * 0.5)
-    } else {
-        Point::new(rect.right() + reach + 4.0 + plate.0 * 0.5, center.y)
-    };
+    let label = point(0.0, reach + 4.0 + if sideways { plate.1 } else { plate.0 } * 0.5);
     crate::graph::Route { points, label }
 }
 
@@ -912,9 +917,13 @@ impl Chart for Entities {
             placed.nodes.iter().zip(&stands_for).map(|(rect, stands)| stands.is_none().then_some(*rect)).collect();
         let ends: Vec<(usize, usize)> = self.relations.iter().map(|relation| (relation.from, relation.to)).collect();
         feet(&mut placed.edges, &ends, &tables_at);
+        let mut bowed = vec![0; self.tables.len()];
         for ((relation, route), plate) in self.relations.iter().zip(&mut placed.edges).zip(&plates) {
             if let (true, Some(Some(rect))) = (relation.from == relation.to, tables_at.get(relation.from)) {
-                *route = bow(*rect, self.direction, *plate);
+                let group = self.tables[relation.from].group;
+                let direction = group.and_then(|group| self.groups[group].direction).unwrap_or(self.direction);
+                *route = bow(*rect, direction, *plate, bowed[relation.from] % 2 == 1);
+                bowed[relation.from] += 1;
             }
         }
         for (nth, rect) in placed.groups.iter().enumerate() {
@@ -946,7 +955,7 @@ impl Chart for Entities {
                 // Inside a subgraph the plate is of the subgraph's ground, not the canvas's.
                 let grounds = placed.groups.iter().enumerate().map(|(nth, group)| (*group, look::group_ground(nth)));
                 let ground = look::ground(Rect::around(route.label, *plate), grounds);
-                look::on_line_over(&mut scene, route.label, *plate, &relation.text, ground);
+                look::on_line(&mut scene, route.label, *plate, &relation.text, ground);
             }
         }
         scene
@@ -959,14 +968,7 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Entities, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
+        let (_, _, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source);
         (chart, source.problems)
     }
@@ -1196,7 +1198,28 @@ mod tests {
     }
 
     #[test]
-    fn the_samples_read_without_a_problem() {
+    fn the_same_text_is_drawn_the_same_each_time() {
+        // Lines without words have little room, where straightening one end moves where the other starts.
+        let many = (0..8).fold(String::from("erDiagram\n"), |text, n| text + &format!(" HUB ||--o{{ T{n} : \"\"\n"));
+        let drawn = || format!("{:?}", parsed(&(many.clone() + " T1 ||--|| T5 : \"\"")).0.layout(&Roughly, 760.0));
+        let first = drawn();
+        assert!((0..20).all(|_| drawn() == first));
+    }
+
+    #[test]
+    fn words_of_a_table_with_itself_lie_on_nothing_else() {
+        for direction in ["TB", "LR"] {
+            let (chart, problems) = parsed(&format!(
+                "erDiagram\n direction {direction}\n A ||--o{{ B : \"\"\n A ||--o{{ C : \"\"\n B ||--o{{ B : \"reports to whoever leads\"\n \
+                 B ||--|| B : \"stands in for\""
+            ));
+            assert_eq!(problems, []);
+            chart.layout(&Roughly, 760.0).assert_words_apart(0.0);
+        }
+    }
+
+    #[test]
+    fn no_two_tables_of_a_sample_overlap() {
         for text in [
             include_str!("../samples/entity-1-shop.mmd"),
             include_str!("../samples/entity-2-tiny.mmd"),
@@ -1204,12 +1227,7 @@ mod tests {
             include_str!("../samples/entity-4-words.mmd"),
             include_str!("../samples/entity-5-plain.mmd"),
         ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 760.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-            // No two tables overlap.
+            let scene = crate::parse(text).unwrap().layout(&Roughly, 760.0);
             let tables: Vec<Rect> = scene
                 .items
                 .iter()

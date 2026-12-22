@@ -2,12 +2,9 @@
 //! the official SDK calls an SDK MCP server. The binary is told the server's name in `initialize` and then
 //! sends it MCP's own messages, each in a control request (`mcp_message`) that is answered with MCP's reply.
 
+use atroxabot_cli::METHOD_NOT_FOUND;
+use atroxabot_cli::json::{field, opt_text, text};
 use serde_json::{Value, json};
-
-use crate::parse::{field, opt_text, text};
-
-/// JSON-RPC's code for a method the other side does not have.
-const METHOD_NOT_FOUND: i64 = -32601;
 
 /// The caller's own tools ([`Options::host`](crate::Options::host)).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -97,9 +94,14 @@ pub(crate) fn called(id: &Value, said: &str, failed: bool) -> Value {
 
 /// The `control_response` that carries MCP's `reply` to the control request `request_id`.
 pub(crate) fn response(request_id: &str, reply: &Value) -> Value {
+    success(request_id, &json!({"mcp_response": reply}))
+}
+
+/// The `control_response` that answers the control request `request_id` with `response`.
+pub(crate) fn success(request_id: &str, response: &Value) -> Value {
     json!({
         "type": "control_response",
-        "response": {"subtype": "success", "request_id": request_id, "response": {"mcp_response": reply}},
+        "response": {"subtype": "success", "request_id": request_id, "response": response},
     })
 }
 

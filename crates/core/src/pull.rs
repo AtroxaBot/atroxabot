@@ -343,11 +343,7 @@ fn target(words: &[String]) -> &str {
 
 /// At most [`MOST`] bytes of `text`, cut between characters.
 fn clip(text: &str) -> &str {
-    let mut end = text.len().min(MOST);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(MOST)]
 }
 
 /// The value a word of `words` gives the variable `name` (`NAME=value`), if one does.

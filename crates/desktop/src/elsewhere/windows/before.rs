@@ -85,9 +85,6 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-/// `IUIAutomation::ElementFromHandle`.
-#[cfg(test)]
-type OfWindow = unsafe extern "system" fn(Raw, Raw, *mut Raw) -> i32;
 /// `IUIAutomationElement::GetCurrentPatternAs`.
 type PatternAs = unsafe extern "system" fn(Raw, i32, *const Guid, *mut Raw) -> i32;
 /// `IUIAutomationTextRange::CompareEndpoints`.
@@ -294,6 +291,8 @@ mod tests {
 
     /// `IUIAutomation::CreatePropertyCondition`.
     type Condition = unsafe extern "system" fn(Raw, i32, Variant, *mut Raw) -> i32;
+    /// `IUIAutomation::ElementFromHandle`.
+    type OfWindow = unsafe extern "system" fn(Raw, Raw, *mut Raw) -> i32;
     /// `IUIAutomationElement::FindFirst`.
     type Find = unsafe extern "system" fn(Raw, i32, Raw, *mut Raw) -> i32;
     /// `IUIAutomationElement::get_CurrentName`.

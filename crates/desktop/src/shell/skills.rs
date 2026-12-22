@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use arboard::Clipboard;
+use atroxabot_core::counted;
 use atroxabot_core::skills::{Catalog, Job, Record, Report, Skill, Source, Standing};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -188,13 +189,13 @@ impl SkillsPage {
         if self.open.is_empty() { self.adding } else { self.filtering }
     }
 
-    /// A key. Esc steps back (out of the field, then the repository);
-    /// returns `true` when there is nothing left to step out of.
+    /// A key. Esc steps back: from the repository on screen, else out of the form that adds one. Returns `true`
+    /// when there is nothing left to step out of.
     pub fn key(&mut self, event: &KeyEvent, mods: ModifiersState, clipboard: &mut Option<Clipboard>) -> bool {
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.open.pop().is_some() {
-                    self.filter.replace(0, "");
+                if !self.open.is_empty() {
+                    self.back();
                 } else if self.adding {
                     self.adding = false;
                 } else {
@@ -325,11 +326,7 @@ impl SkillsPage {
         let mut opened = None;
         for source in &view.record.repositories {
             let (name, value) = match view.catalogs.get(source) {
-                Some(Fetched::Ready(catalog)) => {
-                    let count = catalog.skills().count();
-                    let skills = if count == 1 { "1 skill".to_owned() } else { format!("{count} skills") };
-                    (catalog.name.clone(), skills)
-                }
+                Some(Fetched::Ready(catalog)) => (catalog.name.clone(), counted(catalog.skills().count(), "skill")),
                 Some(Fetched::Loading) => (source.name(), "Looking…".to_owned()),
                 Some(Fetched::Failed(_)) => (source.name(), "Could not be read".to_owned()),
                 None => (source.name(), String::new()),
@@ -556,7 +553,7 @@ fn installed(p: &mut Painter, ui: &mut Ui, group: &mut Group, skill: &Skill, vie
         says(p, row, 0.0, "Working…");
         return None;
     }
-    let mut job = icon_at(p, ui, row, 0, icon::TRASH).1.then(|| Job::Remove(skill.name.clone()));
+    let mut job = icon_at(p, ui, row, icon::TRASH).1.then(|| Job::Remove(skill.name.clone()));
     match standing {
         Some((Standing::Newer(newer), source)) => {
             let at = at_right(row, button_width(p, "Update"), 30.0);

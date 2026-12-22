@@ -10,7 +10,7 @@
 //! the [`TOOL`] tool, which reads one. Skills come from repositories laid
 //! out as Claude Code's plugin marketplaces are, or from any folder of
 //! skills ([`Source`], [`Catalog`]). Which of them a conversation pulled
-//! in is read from its messages ([`loaded`]).
+//! in is read from its messages (`loaded.rs`).
 
 mod archive;
 mod fetch;
@@ -22,9 +22,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 
+use atroxabot_cli::lock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -379,7 +380,7 @@ pub fn run(job: Job) -> Report {
         Job::Fetch(source) => return Report::Fetched { catalog: library.fetch(&source).map(Box::new), source },
         Job::Load => None,
         job => {
-            let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+            let _changing = lock(&CHANGING);
             match job {
                 Job::Install(skill, source) => library.install(&skill, &source).err(),
                 Job::InstallAll(skills, source) => library.install_all(&skills, &source).err(),

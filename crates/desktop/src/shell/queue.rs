@@ -10,9 +10,10 @@
 
 use atroxabot_core::{ConnectionKind, FollowUp, INTERRUPTING, Sender};
 
+use super::widgets::{self, tray_button};
 use super::{Outgoing, Shell};
 use crate::app::Action;
-use crate::paint::{Painter, Rect, fade, mix};
+use crate::paint::{Painter, Rect, fade};
 use crate::theme;
 use crate::ui::{Ui, icon, icon_button, id};
 
@@ -195,13 +196,7 @@ impl Shell {
             width - 24.0,
             shown as f32 * ROW + extra + 8.0,
         );
-        p.shadow(
-            Rect::new(tray.x + 6.0, tray.y + 6.0, tray.w - 12.0, tray.h),
-            fade(t.shadow, 0.45),
-            theme::RADIUS,
-            16.0,
-        );
-        p.bordered(tray, t.surface, theme::RADIUS, 1.0, t.border);
+        widgets::tray(p, tray);
         let mut pick = None;
         for (index, waiting) in thread.follow_ups.iter().take(SHOWN).enumerate() {
             let row = Rect::new(tray.x, tray.y + 4.0 + index as f32 * ROW, tray.w, ROW);
@@ -225,17 +220,10 @@ impl Shell {
                     pick = Some(what(waiting.message.id.clone()));
                 }
             }
-            let now = p.layout("Send now", theme::TINY, None);
-            let button = Rect::new(right - now.width() - 16.0, mid - 12.0, now.width() + 12.0, 24.0);
-            let hovered = ui.hovered(button);
-            let hover = ui.anim(id(("send-now", &waiting.message.id)), f32::from(u8::from(hovered)));
-            p.rect(button, fade(t.hover, hover), theme::RADIUS_SM);
-            p.text(&now, button.x + 6.0, mid - now.height() * 0.5, mix(t.text_faint, t.text, hover));
-            if hovered {
-                ui.cursor = winit::window::CursorIcon::Pointer;
-                if ui.clicked(button) {
-                    pick = Some(Pick::Now);
-                }
+            let key = id(("send-now", &waiting.message.id));
+            let (now, clicked) = tray_button(p, ui, "Send now", (right - 4.0, mid), t.text_faint, key);
+            if clicked {
+                pick = Some(Pick::Now);
             }
             let first_line = waiting.message.text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
             let files = waiting.message.files.len();
@@ -245,7 +233,7 @@ impl Shell {
                 (line, _) => line.to_owned(),
             };
             let mut words = p.layout(&words, theme::SMALL, None);
-            words.truncate(p.fonts, button.x - row.x - 44.0);
+            words.truncate(p.fonts, now - row.x - 44.0);
             p.text(&words, row.x + 34.0, mid - words.height() * 0.5, fade(t.text_muted, appear));
         }
         if more > 0 {

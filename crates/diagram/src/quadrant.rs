@@ -148,7 +148,8 @@ fn ends(text: &str) -> (String, String) {
 
 /// A point: `Name:::class: [x, y] radius: 10, color: #f00`.
 fn spot(line: &str) -> Result<Spot, String> {
-    let open = line.find('[').ok_or_else(|| format!("did not understand \"{}\"", text::clip(line)))?;
+    // The last: a quoted name may hold one.
+    let open = line.rfind('[').ok_or_else(|| format!("did not understand \"{}\"", text::clip(line)))?;
     let close = line[open..].find(']').map(|end| open + end).ok_or("a point's place is never closed")?;
     let named = line[..open].trim_end().strip_suffix(':').ok_or("a point needs a colon before its place")?;
     let mut parts = named.split(":::");
@@ -205,12 +206,6 @@ fn styles(text: &str) -> Result<Look, String> {
     Ok(look)
 }
 
-/// Whether the stretch from `a` to `b`, level or upright, runs through `rect`.
-fn crosses(a: Point, b: Point, rect: Rect) -> bool {
-    let span = Rect::new(a.x.min(b.x), a.y.min(b.y), (a.x - b.x).abs(), (a.y - b.y).abs());
-    span.x <= rect.right() && rect.x <= span.right() && span.y <= rect.bottom() && rect.y <= span.bottom()
-}
-
 /// Where the words of a name may stand, for a point at `at` of radius `radius`, words `size`
 /// large: beside it, then over and under it, then aslant, then the same farther out. Each is the
 /// box the words take and how they are aligned in it.
@@ -250,7 +245,7 @@ fn cost(place: Rect, room: Rect, taken: &[Rect], lines: &[(Point, Point)], own: 
     // Less than a pixel of it outside is rounding, not leaving.
     let outside = (place.w * place.h - inside.w * inside.h).max(0.0);
     let outside = if outside < 1.0 { 0.0 } else { outside };
-    let crossed = lines.iter().filter(|(a, b)| crosses(*a, *b, place.grown(1.0))).count() as f32;
+    let crossed = lines.iter().filter(|(a, b)| look::crosses(*a, *b, place.grown(1.0))).count() as f32;
     // How far a point is from the nearest of the place's edges.
     let gap = |point: Point| {
         let dx = (place.x - point.x).max(point.x - place.right()).max(0.0);
@@ -384,7 +379,6 @@ impl Chart for Quadrants {
 
         // Where each name fits best, each placed after the ones before it.
         let room = plot.grown(-4.0);
-        let lines: Vec<(Point, Point)> = cuts.to_vec();
         let centers: Vec<Point> = dots.iter().map(|(at, _)| *at).collect();
         let mut named = Vec::with_capacity(self.spots.len());
         for (spot, (at, radius)) in self.spots.iter().zip(&dots) {
@@ -394,7 +388,7 @@ impl Chart for Quadrants {
             let others: Vec<Rect> = taken.iter().copied().filter(|rect| *rect != own).collect();
             let best = places(*at, *radius, words)
                 .into_iter()
-                .map(|place| (cost(place, room, &others, &lines, Some(*at), &centers), place))
+                .map(|place| (cost(place, room, &others, &cuts, Some(*at), &centers), place))
                 .fold(None, |best: Option<(f32, Rect)>, (score, place)| match best {
                     Some((low, _)) if low <= score => best,
                     _ => Some((score, place)),
@@ -406,7 +400,7 @@ impl Chart for Quadrants {
         }
         // A name that crosses a line stands on a plate of the square's ground, which breaks it.
         for (_, place) in &named {
-            if lines.iter().any(|(a, b)| crosses(*a, *b, place.grown(1.0))) {
+            if cuts.iter().any(|(a, b)| look::crosses(*a, *b, place.grown(1.0))) {
                 scene.rect(place.grown(2.0), 3.0, Role::Group, Stroke::NONE);
             }
         }
@@ -432,33 +426,9 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Quadrants, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
-    }
-
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -467,7 +437,7 @@ mod tests {
             "quadrantChart\n title Reach and engagement\n x-axis Low Reach --> High Reach\n y-axis Low Engagement\n \
              quadrant-1 We should expand\n quadrant-2 Need to promote\n quadrant-3 Re-evaluate\n quadrant-4 May be improved\n \
              Campaign A: [0.3, 0.6]\n Point B:::hot: [0.9, 0.0] radius: 12, color: #ff3300\n \
-             \"Point: C\": [0.7, 0.2] stroke-color: #10f0f0, stroke-width: 5px\n classDef hot color: #109060, radius : 20, stroke-color: #310085",
+             \"Point: C [new]\": [0.7, 0.2] stroke-color: #10f0f0, stroke-width: 5px\n classDef hot color: #109060, radius : 20, stroke-color: #310085",
         );
         assert_eq!(problems, []);
         assert_eq!(title, "Reach and engagement");
@@ -476,7 +446,7 @@ mod tests {
         assert_eq!(chart.quarters[0], "We should expand");
         assert_eq!(chart.quarters[3], "May be improved");
         let names: Vec<(&str, (f32, f32))> = chart.spots.iter().map(|spot| (spot.name.as_str(), spot.at)).collect();
-        assert_eq!(names, [("Campaign A", (0.3, 0.6)), ("Point B", (0.9, 0.0)), ("Point: C", (0.7, 0.2))]);
+        assert_eq!(names, [("Campaign A", (0.3, 0.6)), ("Point B", (0.9, 0.0)), ("Point: C [new]", (0.7, 0.2))]);
         // Its own look wins over its class's; what it does not say comes from the class.
         let b = &chart.spots[1].look;
         assert_eq!(
@@ -524,40 +494,18 @@ mod tests {
         let scene = chart.layout(&Roughly, 720.0);
         let all = Rect::new(0.0, 0.0, scene.width, scene.height);
         assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-        let found = words(&scene);
+        let found = scene.word_boxes();
         assert_eq!(found.len(), 4 + 4 + 7);
-        for (index, (text, rect)) in found.iter().enumerate() {
-            for (other, there) in &found[index + 1..] {
-                assert!(!rect.overlaps(*there), "{text} overlaps {other}");
-            }
-        }
+        scene.assert_words_apart(0.0);
         // The points' names lie in the square.
         let Some(Item::Rect { rect: square, .. }) = scene.items.iter().find(|item| matches!(item, Item::Rect { .. }))
         else {
             panic!("no square")
         };
-        for (text, rect) in
-            found.iter().filter(|(text, _)| text.len() <= 7 && text.chars().next().is_some_and(char::is_uppercase))
-        {
-            if ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"].contains(&text.as_str()) {
+        for (text, rect) in &found {
+            if ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"].contains(text) {
                 assert!(square.holds(*rect, 0.01), "{text} leaves the square: {rect:?}");
             }
-        }
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for text in [
-            include_str!("../samples/quadrant-1-roadmap.mmd"),
-            include_str!("../samples/quadrant-2-tiny.mmd"),
-            include_str!("../samples/quadrant-3-styled.mmd"),
-            include_str!("../samples/quadrant-4-crowded.mmd"),
-        ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 760.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
         }
     }
 }

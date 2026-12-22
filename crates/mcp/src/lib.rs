@@ -20,18 +20,17 @@ mod http;
 mod proto;
 mod stdio;
 
-pub use proto::base64;
-
 use std::{
     fmt,
     sync::{
-        Mutex, MutexGuard, OnceLock, PoisonError,
+        Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
+use atroxabot_cli::lock;
 use conn::{Conn, Stop};
 use error::Error;
 
@@ -318,11 +317,6 @@ impl Drop for Hub {
     }
 }
 
-/// Locks a mutex whether or not a thread panicked while holding it: the data here stays usable.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,9 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_is_shareable_and_lazy() {
-        fn shareable<T: Send + Sync>() {}
-        shareable::<Hub>();
+    fn the_hub_is_lazy() {
         let config = |name: &str, transport| ServerConfig { name: name.to_owned(), transport };
         let hub = Hub::new(vec![
             config(

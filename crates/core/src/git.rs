@@ -3,8 +3,10 @@
 //! branch; and, through the user's own `gh`, the pull request the branch is
 //! on. Every call blocks; run it off the UI thread.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use crate::process::no_window;
 
 /// How much of a diff is kept; the rest is cut off with a note.
 const DIFF_LIMIT: usize = 200_000;
@@ -70,7 +72,7 @@ pub struct GitFile {
     pub path: String,
     /// What happened to it.
     pub change: Change,
-    /// Lines added (0 for a new or binary file).
+    /// Lines added (0 for a binary file, and for one git does not track yet).
     pub added: u32,
     /// Lines removed.
     pub removed: u32,
@@ -112,13 +114,7 @@ pub(crate) fn git(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     command.args(args).current_dir(folder).stdin(Stdio::null());
     // Fail rather than wait for a password nobody can type.
     command.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // CREATE_NO_WINDOW: no console flashes up over the app.
-        command.creation_flags(0x0800_0000);
-    }
-    let output = command.output().map_err(|e| format!("cannot run git: {e}"))?;
+    let output = no_window(&mut command).output().map_err(|e| format!("cannot run git: {e}"))?;
     if output.status.success() {
         return Ok(output.stdout);
     }
@@ -313,15 +309,15 @@ fn parse_numstat(listing: &str) -> Vec<(String, u32, u32)> {
 /// # Errors
 /// What git complained about.
 pub fn diff(folder: &Path, file: &GitFile) -> Result<String, String> {
-    let tracked = git(folder, &["diff", "HEAD", "--", &file.path]).unwrap_or_default();
+    // Its path is from the top of the repository, which `folder` may be deep in.
+    let top = out(folder, &["rev-parse", "--show-toplevel"]).map_or_else(|| folder.to_path_buf(), PathBuf::from);
+    let tracked = git(&top, &["diff", "HEAD", "--", &file.path]).unwrap_or_default();
     let bytes = if tracked.is_empty() && file.change == Change::Added {
         // Not tracked yet (or no commit yet): the whole file is new. git
         // exits with 1 when the two differ, which here they always do.
         let mut command = Command::new("git");
-        command.args(["diff", "--no-index", "--", "/dev/null", &file.path]).current_dir(folder).stdin(Stdio::null());
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-        command.output().map_err(|e| format!("cannot run git: {e}"))?.stdout
+        command.args(["diff", "--no-index", "--", "/dev/null", &file.path]).current_dir(&top).stdin(Stdio::null());
+        no_window(&mut command).output().map_err(|e| format!("cannot run git: {e}"))?.stdout
     } else {
         tracked
     };
@@ -480,9 +476,7 @@ fn gh_view(folder: &Path, named: &str) -> Option<PullRequest> {
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    command
+    no_window(&mut command)
         .output()
         .ok()
         .filter(|output| output.status.success())
@@ -561,7 +555,7 @@ pub enum Report {
     },
 }
 
-/// Does `job` in `folder` and reads the status again.
+/// Does `job` in `folder`: what it asked for, or the status as it is after it.
 #[must_use]
 pub fn run(folder: &Path, job: Job) -> Report {
     let result = match job {
@@ -576,6 +570,28 @@ pub fn run(folder: &Path, job: Job) -> Report {
         Job::Switch(branch) => switch(folder, &branch),
     };
     Report::Status { status: status(folder), problem: result.err() }
+}
+
+/// Makes `folder` a repository on `main` for a test, with none of this computer's say in its commits; `false`
+/// where there is no git, and nothing to test.
+#[cfg(test)]
+pub(crate) fn test_repository(folder: &Path) -> bool {
+    std::fs::create_dir_all(folder).expect("temp dir");
+    let made = git(folder, &["init", "--initial-branch=main"]).is_ok();
+    if made {
+        let config = folder.join(".git/config");
+        let own = "[user]\n\tname = Test\n\temail = test@example.com\n[commit]\n\tgpgsign = false\n[maintenance]\n\tauto = false\n";
+        let whole = std::fs::read_to_string(&config).expect("its configuration") + own;
+        std::fs::write(config, whole).expect("write");
+    }
+    made
+}
+
+/// Commits everything in `folder`, for a test.
+#[cfg(test)]
+pub(crate) fn commit(folder: &Path, message: &str) {
+    git(folder, &["add", "--all"]).expect("add");
+    git(folder, &["commit", "--message", message]).expect("commit");
 }
 
 #[cfg(test)]
@@ -706,19 +722,14 @@ mod tests {
     fn the_commits_that_wait_to_be_pushed_are_listed() {
         let dir = std::env::temp_dir().join(format!("atroxabot-push-{}", crate::new_id()));
         let (origin, work) = (dir.join("origin.git"), dir.join("work"));
-        std::fs::create_dir_all(&work).expect("temp dir");
-        if git(&dir, &["init", "--bare", "--initial-branch=main", "origin.git"]).is_err() {
-            // No git on this machine: nothing to check.
+        if !test_repository(&work) {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        git(&work, &["init", "--initial-branch=main"]).expect("init");
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-            git(&work, &["config", key, value]).expect("config");
-        }
+        git(&dir, &["init", "--bare", "--initial-branch=main", "origin.git"]).expect("init");
         let commit = |file: &str, text: &str, message: &str| {
             std::fs::write(work.join(file), text).expect("write");
-            git(&work, &["add", "--all"]).and_then(|_| git(&work, &["commit", "--message", message])).expect("commit");
+            super::commit(&work, message);
         };
         commit("a.txt", "one\n", "first");
         // Nowhere to push to: nothing waits, however many commits there are.
@@ -796,20 +807,11 @@ mod tests {
     #[test]
     fn a_repository_is_read_and_switched() {
         let dir = std::env::temp_dir().join(format!("atroxabot-git-{}", crate::new_id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        if git(&dir, &["init", "--initial-branch=main"]).is_err() {
-            // No git on this machine: nothing to check.
+        if !test_repository(&dir) {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-            git(&dir, &["config", key, value]).expect("config");
-        }
         assert!(status(&std::env::temp_dir().join("atroxabot-no-such-folder")).is_none());
-        // Committing is the agent's to do; here it only makes the history the rest reads.
-        let commit = |message: &str| {
-            git(&dir, &["add", "--all"]).and_then(|_| git(&dir, &["commit", "--message", message])).map(drop)
-        };
 
         std::fs::write(dir.join("a.txt"), "one\ntwo\n").expect("write");
         std::fs::write(dir.join(".gitignore"), "built/\n").expect("write");
@@ -823,14 +825,22 @@ mod tests {
         assert_eq!(before.files, [GitFile { path: "a.txt".into(), change: Change::Added, added: 0, removed: 0 }]);
         assert!(diff(&dir, &before.files[0]).expect("diff").contains("+two"));
 
-        commit("first").expect("commit");
+        commit(&dir, "first");
         assert!(status(&dir).expect("status").files.is_empty());
 
         std::fs::write(dir.join("a.txt"), "one\nthree\nfour\n").expect("write");
         let changed = status(&dir).expect("status");
         assert_eq!(changed.files, [GitFile { path: "a.txt".into(), change: Change::Modified, added: 2, removed: 1 }]);
         assert!(diff(&dir, &changed.files[0]).expect("diff").contains("-two"));
-        commit("second").expect("commit");
+        // A session may work in a folder of the repository: its files are the repository's all the same.
+        let deep = dir.join("src");
+        std::fs::create_dir_all(&deep).expect("folder");
+        std::fs::write(deep.join("b.txt"), "new\n").expect("write");
+        let seen = status(&deep).expect("status").files;
+        assert_eq!(seen.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt", "src/b.txt"]);
+        assert!(diff(&deep, &seen[0]).expect("diff").contains("-two"));
+        assert!(diff(&deep, &seen[1]).expect("diff").contains("+new"));
+        commit(&dir, "second");
 
         git(&dir, &["branch", "side"]).expect("branch");
         switch(&dir, "side").expect("switch");

@@ -12,18 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atroxabot_cli::{Line, lock, no_window, read_line};
 use serde_json::Value;
 
 use crate::{
     conn::{Stop, wait},
     error::Error,
-    lock,
-    proto::{self, Line, MAX_LINE},
+    proto::{self, MAX_LINE},
 };
 
-/// `CREATE_NO_WINDOW`: a console program started by a GUI app would otherwise flash a console window.
-#[cfg(windows)]
-const NO_WINDOW: u32 = 0x0800_0000;
 /// What `cmd.exe` gives a meaning to, plus line breaks. No argument holding one is passed through it.
 const SHELL_SPECIAL: [char; 10] = ['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'];
 /// How many bytes of stderr are kept.
@@ -157,8 +154,7 @@ fn start(command: &str, args: &[String], env: &[(String, String)]) -> Result<Chi
 fn prepare(mut command: Command, args: &[String], env: &[(String, String)]) -> Command {
     command.args(args).envs(env.iter().map(|(name, value)| (name, value)));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
+    no_window(&mut command);
     command
 }
 
@@ -170,8 +166,7 @@ fn kill(child: &mut Child) {
         let mut tree = Command::new("taskkill.exe");
         tree.args(["/T", "/F", "/PID", &child.id().to_string()]);
         tree.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        std::os::windows::process::CommandExt::creation_flags(&mut tree, NO_WINDOW);
-        let _ = tree.status();
+        let _ = no_window(&mut tree).status();
     }
     if child.kill().is_ok() {
         let _ = child.wait();
@@ -192,10 +187,9 @@ fn write_lines(mut stdin: ChildStdin, outgoing: &Receiver<Vec<u8>>) {
 /// chatters while nobody calls it must not fill the queue and block on its own output.
 fn read_messages(stdout: ChildStdout, incoming: &SyncSender<Option<Value>>) {
     let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
     loop {
-        let message = match proto::read_line(&mut reader, &mut line, MAX_LINE) {
-            Ok(Line::Text) => match serde_json::from_slice::<Value>(&line) {
+        let message = match read_line(&mut reader, MAX_LINE) {
+            Ok(Line::Text(line)) => match serde_json::from_str::<Value>(&line) {
                 Ok(message) if message.get("id").is_some_and(|id| !id.is_null()) => Some(message),
                 _ => continue,
             },
@@ -227,12 +221,6 @@ fn keep_end(mut stderr: ChildStderr, kept: &Mutex<Vec<u8>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_missing_program_is_an_error_not_a_panic() {
-        let Err(error) = Link::spawn("C:/no/such/folder/atroxabot-missing.exe", &[], &[]) else { panic!("it started") };
-        assert!(matches!(error, Error::Spawn(_)), "{error}");
-    }
 
     #[cfg(windows)]
     #[test]

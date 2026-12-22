@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use atroxabot_diagram::{Item, Point, Roughly, Scene, parse};
+use atroxabot_diagram::{Item, Point, Rect, Roughly, Scene, parse};
 
 /// The samples, by name: `(file name, text)`.
 fn samples() -> Vec<(String, String)> {
@@ -58,6 +58,11 @@ fn every_sample_is_read_whole_and_drawn_inside_its_own_size() {
             assert!(
                 scene.width.is_finite() && scene.height.is_finite() && scene.width > 0.0 && scene.height > 0.0,
                 "{name}"
+            );
+            let bounds = scene.bounds(&Roughly).expect("it draws something");
+            assert!(
+                Rect::new(0.0, 0.0, scene.width, scene.height).holds(bounds, 0.01),
+                "{name} at {width}: {bounds:?}"
             );
             for (what, point) in points(&scene) {
                 assert!(point.x.is_finite() && point.y.is_finite(), "{name}: {what} at {point:?}");

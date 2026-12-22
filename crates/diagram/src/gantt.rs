@@ -24,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::look;
+use crate::note;
 use crate::scene::{Align, Dash, Font, Measure, Paint, Point, Rect, Role, Scene, Stroke};
 use crate::text;
 use crate::{Chart, Source};
@@ -209,6 +210,12 @@ fn read(source: &mut Source, title: &mut String) -> Gantt {
         }
     }
     let format = reading.format.take().unwrap_or_else(|| tokens("YYYY-MM-DD"));
+    for task in &mut reading.written {
+        // What looked like an id may be a date, now that it is known how one is written: `Mar 5 2024, 3d`.
+        if task.id.as_ref().is_some_and(|id| task.start.is_empty() && date(&format, id).is_ok()) {
+            task.start = task.id.take().unwrap_or_default();
+        }
+    }
     excludes(&mut chart, &reading, &format, source);
     place(&mut chart, &reading, &format, source);
     chart
@@ -556,8 +563,6 @@ fn in_years(at: Moment) -> bool {
     (YEARS.0..=YEARS.1).contains(&year)
 }
 
-// ---- The calendar.
-
 /// Days from 1970-01-01 to the date `year`-`month`-`day` (on the Gregorian calendar, also
 /// before it was used).
 fn days(year: i64, month: u32, day: u32) -> i64 {
@@ -647,8 +652,6 @@ const MONTHS: [&str; 12] = [
 ];
 /// The days' names, Monday first.
 const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
-// ---- Dates as written.
 
 /// A piece of a date format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -885,7 +888,7 @@ fn step(text: &str) -> Option<Step> {
     let split = text.find(|c: char| !c.is_ascii_digit())?;
     let count = text[..split].parse::<i64>().ok().filter(|count| (1..=1000).contains(count))?;
     let unit = match &text[split..] {
-        "millisecond" | "second" => Unit::Second,
+        "second" => Unit::Second,
         "minute" => Unit::Minute,
         "hour" => Unit::Hour,
         "day" => Unit::Day,
@@ -896,8 +899,6 @@ fn step(text: &str) -> Option<Step> {
     };
     Some(Step { unit, count })
 }
-
-// ---- The axis.
 
 impl Step {
     /// About how long the step is, in seconds: a month at its shortest.
@@ -1110,30 +1111,6 @@ fn ticks(
     None
 }
 
-/// `text` broken into lines no wider than `width` where it can be, at blanks: for words that
-/// stand left-aligned, which a wrap would centre.
-fn broken(measure: &dyn Measure, text: &str, font: Font, width: f32) -> String {
-    let mut out = String::new();
-    for (index, paragraph) in text.split('\n').enumerate() {
-        if index > 0 {
-            out.push('\n');
-        }
-        let mut line = String::new();
-        for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
-            let tried = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if !line.is_empty() && measure.text(&tried, font, None).0 > width {
-                out.push_str(&line);
-                out.push('\n');
-                word.clone_into(&mut line);
-            } else {
-                line = tried;
-            }
-        }
-        out.push_str(&line);
-    }
-    out
-}
-
 /// A row of the chart, top to bottom.
 #[derive(Debug)]
 enum Row<'a> {
@@ -1207,7 +1184,7 @@ impl Chart for Gantt {
                     y += CAPTION_ROW;
                 }
             }
-            let (_, tall) = measure.text(&broken(measure, &task.name, Font::LABEL, column), Font::LABEL, None);
+            let (_, tall) = measure.text(&note::wrapped(measure, &task.name, Font::LABEL, column), Font::LABEL, None);
             let height = ROW.max((tall + 10.0).ceil());
             rows.push((Row::Task(task), y, height));
             y += height;
@@ -1263,7 +1240,7 @@ impl Chart for Gantt {
                 }
                 Row::Task(task) => {
                     let ink = if task.tags.done && !task.tags.crit { Role::Muted } else { Role::Ink };
-                    let name = broken(measure, &task.name, Font::LABEL, column);
+                    let name = note::wrapped(measure, &task.name, Font::LABEL, column);
                     scene.text_at(Point::new(0.0, middle), (Align::Start, Align::Middle), name, Font::LABEL, ink, None);
                     if task.tags.milestone {
                         let at = task.start + (task.end - task.start) / 2;
@@ -1328,16 +1305,10 @@ fn milestone(scene: &mut Scene, measure: &dyn Measure, (tags, date): (Tags, &str
         (Paint::Role(Role::Soft(part)), stroke) => (Paint::Role(Role::Part(part)), stroke),
         other => other,
     };
-    let r = DIAMOND;
-    let points = vec![
-        Point::new(center.x, center.y - r),
-        Point::new(center.x + r, center.y),
-        Point::new(center.x, center.y + r),
-        Point::new(center.x - r, center.y),
-    ];
-    scene.polygon(points, fill, stroke);
+    let across = 2.0 * DIAMOND;
+    scene.polygon(look::diamond(Rect::around(center, (across, across))), fill, stroke);
     let (w, _) = measure.text(date, Font::SMALL, None);
-    let gap = r + 6.0;
+    let gap = DIAMOND + 6.0;
     let (place, align) = if center.x + gap + w <= right {
         (Point::new(center.x + gap, center.y), Align::Start)
     } else {
@@ -1352,15 +1323,7 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Gantt, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
     }
@@ -1466,6 +1429,16 @@ mod tests {
         assert_eq!(chart.tasks[0].section, Some(0));
         assert_eq!(chart.tasks.iter().find(|task| task.name == "Launch").unwrap().section, Some(1));
         assert!(chart.tasks.iter().any(|task| task.tags.vert && !task.tags.milestone));
+    }
+
+    #[test]
+    fn a_date_that_starts_with_a_word_is_no_id() {
+        let (chart, _, problems) = parsed(
+            "gantt\n Design :Mar 5 2024, 3d\n Build :b, 2d\n dateFormat MMM D YYYY\n tickInterval 500millisecond",
+        );
+        assert_eq!(problems.iter().map(|problem| problem.line).collect::<Vec<_>>(), [5], "{problems:?}");
+        assert_eq!(span(&chart, "Design"), (on(2024, 3, 5), on(2024, 3, 8)));
+        assert_eq!(span(&chart, "Build"), (on(2024, 3, 8), on(2024, 3, 10)));
     }
 
     #[test]
@@ -1575,22 +1548,6 @@ mod tests {
         assert_eq!(crate::parse("gantt").unwrap().layout(&Roughly, 720.0).items.len(), 0);
     }
 
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn a_chart_fills_its_room_and_nothing_overlaps() {
         let chart = crate::parse(include_str!("../samples/gantt-1-release.mmd")).unwrap();
@@ -1603,12 +1560,8 @@ mod tests {
             }
             let all = Rect::new(0.0, 0.0, scene.width, scene.height);
             assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-            let found = words(&scene);
-            for (index, (text, rect)) in found.iter().enumerate() {
-                for (other, there) in &found[index + 1..] {
-                    assert!(!rect.overlaps(*there), "{text} overlaps {other} at {width}");
-                }
-            }
+            let found = scene.word_boxes();
+            scene.assert_words_apart(0.0);
             // No words lie on a bar or a band.
             let filled: Vec<Rect> = scene
                 .items
@@ -1656,23 +1609,5 @@ mod tests {
         assert_eq!(Step { unit: Unit::Month, count: 1 }.first(on(2024, 1, 3), 0), on(2024, 2, 1));
         assert_eq!(Step { unit: Unit::Day, count: 1 }.first(on(2024, 1, 3) + HOUR, 0), on(2024, 1, 4));
         assert_eq!(Step { unit: Unit::Week, count: 1 }.first(on(2024, 1, 3), 6), on(2024, 1, 7), "a Sunday");
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for text in [
-            include_str!("../samples/gantt-1-release.mmd"),
-            include_str!("../samples/gantt-2-hours.mmd"),
-            include_str!("../samples/gantt-3-weekdays.mmd"),
-            include_str!("../samples/gantt-4-tiny.mmd"),
-            include_str!("../samples/gantt-5-large.mmd"),
-            include_str!("../samples/gantt-6-everything.mmd"),
-        ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 728.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-        }
     }
 }

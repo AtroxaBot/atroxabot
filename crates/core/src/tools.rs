@@ -26,13 +26,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use atroxabot_cli::lock;
 use serde_json::{Value, json};
 
 use crate::attach;
 use crate::config::Config;
 use crate::pattern::Pattern;
+use crate::process::no_window;
 use crate::responses::Picture;
 use crate::skills::{self, Skill};
+use crate::words::counted;
 
 /// Most lines one `read` returns.
 const READ_LINES: usize = 1_500;
@@ -67,6 +70,8 @@ const OUTPUTS: &str = "atroxabot-output-";
 const OUTPUTS_AGE: Duration = Duration::from_hours(24);
 /// How long a command may run unless it asks for longer, and the most it may ask for.
 const SHELL_TIMEOUT: (u64, u64) = (120, 900);
+/// Most read of each of a command's pipes, in bytes: one that prints forever cannot fill memory.
+const SHELL_READ: usize = 8 << 20;
 /// Most a background command's output file keeps, in bytes; what it prints
 /// past that is let go.
 const JOB_OUTPUT: u64 = 32 << 20;
@@ -471,7 +476,7 @@ fn read(path: &Path, offset: Option<usize>, limit: Option<usize>, workspace: &Wo
         let (bytes, media_type, scaled) = shown(path, kind)?;
         workspace.saw(path);
         if let Ok(mut ready) = workspace.shown.lock() {
-            let picture = Picture { media_type: media_type.to_owned(), data: atroxabot_mcp::base64(&bytes) };
+            let picture = Picture { media_type: media_type.to_owned(), data: atroxabot_cli::base64(&bytes) };
             *ready = Some((path.to_owned(), picture));
         }
         let kind = kind.trim_start_matches("image/").to_uppercase();
@@ -546,7 +551,7 @@ pub fn picture(input: &Value, workspace: &Workspace) -> Option<Picture> {
         return Some(picture);
     }
     let (bytes, media_type, _) = shown(&path, media_type).ok()?;
-    Some(Picture { media_type: media_type.to_owned(), data: atroxabot_mcp::base64(&bytes) })
+    Some(Picture { media_type: media_type.to_owned(), data: atroxabot_cli::base64(&bytes) })
 }
 
 /// `line`, or its first `max` characters and a note of how many more there
@@ -651,11 +656,10 @@ fn edit(path: &Path, changes: &[Change<'_>], workspace: &Workspace) -> Result<St
     }
     fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     workspace.saw(path);
-    let count = spans.len();
     let mut out = format!(
-        "Edited {} ({count} replacement{}), now at {}.",
+        "Edited {} ({}), now at {}.",
         path.display(),
-        if count == 1 { "" } else { "s" },
+        counted(spans.len(), "replacement"),
         lines_of(&text, spans)
     );
     if stale {
@@ -1105,12 +1109,7 @@ fn command(line: &str, dir: &Path) -> Command {
     let mut process = Command::new(program);
     process.args(flags).arg(line);
     process.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // CREATE_NO_WINDOW: no console flashes up over the app.
-        process.creation_flags(0x0800_0000);
-    }
+    no_window(&mut process);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -1124,12 +1123,7 @@ fn command(line: &str, dir: &Path) -> Command {
 fn kill_tree(child: &mut Child) {
     let quiet = |mut process: Command| {
         process.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            process.creation_flags(0x0800_0000);
-        }
-        let _ = process.status();
+        let _ = no_window(&mut process).status();
     };
     if cfg!(windows) {
         let mut taskkill = Command::new("taskkill");
@@ -1145,38 +1139,81 @@ fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// What a pipe of a command said so far, read on a thread of its own.
+struct Drain {
+    read: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Drain {
+    fn of(pipe: Option<impl std::io::Read + Send + 'static>) -> Self {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::clone(&read);
+        let thread = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let (mut left, mut chunk) = (SHELL_READ, [0; 16 << 10]);
+            // A closed pipe reads as nothing, and a broken one ends it all the same.
+            while let Ok(count @ 1..) = pipe.read(&mut chunk) {
+                let kept = count.min(left);
+                lock(&shared).extend_from_slice(&chunk[..kept]);
+                left -= kept;
+                if left == 0 {
+                    return;
+                }
+            }
+        });
+        Self { read, thread }
+    }
+
+    fn is_done(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.read)).into_owned()
+    }
+}
+
 fn shell(line: &str, timeout: Option<u64>, dir: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let timeout = Duration::from_secs(timeout.unwrap_or(SHELL_TIMEOUT.0).clamp(1, SHELL_TIMEOUT.1));
     let mut child = command(line, dir).spawn().map_err(|e| format!("cannot start the shell: {e}"))?;
     // Both pipes are drained on their own threads, so a chatty command never
     // blocks on a full pipe while this thread waits for it.
-    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(pipe) = pipe {
-                // Bounded: a command that prints forever cannot fill memory.
-                let _ = pipe.take(8 << 20).read_to_end(&mut text);
-            }
-            String::from_utf8_lossy(&text).into_owned()
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>));
+    let stdout = Drain::of(child.stdout.take());
+    let stderr = Drain::of(child.stderr.take());
     let started = Instant::now();
+    let mut status = None;
     let ended = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if cancel.load(Ordering::Relaxed) => break Err("stopped by the user"),
-            Ok(None) if started.elapsed() > timeout => break Err("timed out"),
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => break Err("could not be waited for"),
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(ended) => status = ended,
+                Err(_) => break Err("could not be waited for"),
+            }
+        }
+        // What the command left running (`server &`) may hold its pipes long after the shell is gone.
+        match status {
+            Some(status) if stdout.is_done() && stderr.is_done() => break Ok(status),
+            _ if cancel.load(Ordering::Relaxed) => break Err("stopped by the user"),
+            _ if started.elapsed() > timeout => {
+                break Err(if status.is_none() {
+                    "timed out"
+                } else {
+                    "ended, but something it started runs on (start that with `background`): timed out"
+                });
+            }
+            _ => std::thread::sleep(Duration::from_millis(if status.is_none() { 25 } else { 5 })),
         }
     };
     if ended.is_err() {
         kill_tree(&mut child);
+        // Killed, its pipes close at once, but for what outlived the shell that started it.
+        let killed = Instant::now();
+        while !(stdout.is_done() && stderr.is_done()) && killed.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
-    let mut out = stdout.join().unwrap_or_default();
-    let errors = stderr.join().unwrap_or_default();
+    let mut out = stdout.text();
+    let errors = stderr.text();
     if !errors.trim().is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
@@ -1261,7 +1298,7 @@ impl Job {
 impl Jobs {
     /// Stops every command still running, with whatever each started.
     pub fn stop_all(&self) {
-        let mut list = self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut list = lock(&self.list);
         for job in list.iter_mut() {
             job.check();
             if job.ended.is_none() {
@@ -1273,7 +1310,7 @@ impl Jobs {
 
     /// How many commands are running now.
     pub fn running(&self) -> usize {
-        let mut list = self.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut list = lock(&self.list);
         let mut running = 0;
         for job in list.iter_mut() {
             job.check();
@@ -1331,7 +1368,7 @@ fn start_job(line: &str, workspace: &Workspace, cancel: &AtomicBool) -> Result<S
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut list = workspace.jobs.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut list = lock(&workspace.jobs.list);
     let number = list.len() + 1;
     let mut job = Job { number, command: line.to_owned(), child, output, shown: 0, started, ended: None };
     job.check();
@@ -1366,7 +1403,7 @@ fn job(
     workspace: &Workspace,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let lock = || workspace.jobs.list.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = || lock(&workspace.jobs.list);
     let Some(id) = id else {
         let mut list = lock();
         if list.is_empty() {
@@ -1472,11 +1509,12 @@ fn plain(html: &str) -> String {
     out.push_str(rest);
     let out = out
         .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'");
+        .replace("&#39;", "'")
+        // Last: `&amp;lt;` is how a page writes "&lt;".
+        .replace("&amp;", "&");
     let mut text = String::with_capacity(out.len());
     let mut blank = 0;
     for line in out.lines() {
@@ -1793,6 +1831,13 @@ mod tests {
         assert!(slow.contains("timed out") && started.elapsed() < Duration::from_secs(15));
         let stopped = run("shell", &json!({ "command": sleep }), &ws, &AtomicBool::new(true)).unwrap_err();
         assert!(stopped.contains("stopped by the user"));
+        // What a command leaves running holds its pipes: the call ends when its time is up all the same.
+        if !matches!(shell_kind(), ShellKind::PowerShell(_)) {
+            let started = Instant::now();
+            let left = call("shell", &json!({ "command": "echo up; sleep 8 &", "timeout": 1 }), &ws).unwrap_err();
+            assert!(left.contains("up") && left.contains("`background`"), "{left}");
+            assert!(started.elapsed() < Duration::from_secs(7));
+        }
         fs::remove_dir_all(&ws.dir).unwrap();
     }
 
@@ -1888,8 +1933,8 @@ mod tests {
         assert_eq!(lines_of("a\nb\nc\n", vec![(4, 2), (0, 1)]), "lines 1, 3");
         assert_eq!(lines_of("a\nb\nc\n", vec![(2, 4)]), "lines 2-3");
         assert_eq!(lines_of("abc", vec![(9, 9)]), "line 1", "a span that is nowhere is no panic");
-        let page = plain("<html><style>p{}</style><p>One &amp; two</p><script>x<y</script><div>Three</div>");
-        assert_eq!(page.trim(), "One & two\n\nThree");
+        let page = plain("<html><style>p{}</style><p>One &amp; two</p><script>x<y</script><div>&amp;lt;</div>");
+        assert_eq!(page.trim(), "One & two\n\n&lt;");
         assert!(fetch("file:///etc/passwd").is_err());
     }
 }

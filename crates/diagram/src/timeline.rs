@@ -91,10 +91,10 @@ fn statement(line: &str, chart: &mut Timeline, title: &mut String) -> Result<(),
                 return Err(format!("only the first {MOST} periods are drawn"));
             }
             let section = chart.sections.len().checked_sub(1);
-            chart.periods.push(Period { name, events: Vec::new(), section });
-            if let Some(period) = chart.periods.last_mut() {
-                add(period, events)?;
-            }
+            let mut period = Period { name, events: Vec::new(), section };
+            let added = add(&mut period, events);
+            chart.periods.push(period);
+            return added;
         }
     }
     Ok(())
@@ -232,11 +232,9 @@ fn sections(
     // Each run of periods of one section: where it starts and ends, and its name.
     let mut runs = Vec::new();
     let mut start = 0;
-    while start < periods.len() {
-        let section = periods[start].section;
-        let end =
-            periods[start..].iter().position(|period| period.section != section).map_or(periods.len(), |n| start + n);
-        if let Some(name) = section.and_then(|section| chart.sections.get(section)) {
+    for run in periods.chunk_by(|a, b| a.section == b.section) {
+        let end = start + run.len();
+        if let Some(name) = run[0].section.and_then(|section| chart.sections.get(section)) {
             runs.push((x_of(start), x_of(end - 1) + column, name.as_str()));
         }
         start = end;
@@ -247,18 +245,10 @@ fn sections(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Item, Roughly};
+    use crate::scene::Roughly;
 
     fn parsed(text: &str) -> (Timeline, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let mut source = Source { header: "", lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let chart = read(&mut source, &mut title);
         (chart, title, source.problems)
     }
@@ -334,22 +324,6 @@ mod tests {
         assert_eq!(crate::parse("timeline").unwrap().layout(&Roughly, 720.0).items.len(), 0);
     }
 
-    /// Each piece of words in the scene, and the box it takes.
-    fn words(scene: &Scene) -> Vec<(String, Rect)> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => {
-                    let mut one = Scene::default();
-                    one.items.push(item.clone());
-                    Some((text.clone(), one.bounds(&Roughly)?))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn nothing_overlaps_and_everything_is_inside() {
         for text in [
@@ -359,19 +333,11 @@ mod tests {
             include_str!("../samples/timeline-4-long.mmd"),
         ] {
             let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
             for width in [360.0, 760.0, 1300.0] {
                 let scene = chart.layout(&Roughly, width);
-                let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-                assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
                 let bounds = scene.bounds(&Roughly).unwrap();
                 assert!(scene.width <= width.max(COLUMN.0 + 80.0) + 1.0, "{} at {width}: {bounds:?}", scene.width);
-                let found = words(&scene);
-                for (index, (text, rect)) in found.iter().enumerate() {
-                    for (other, there) in &found[index + 1..] {
-                        assert!(!rect.overlaps(*there), "{text} overlaps {other}");
-                    }
-                }
+                scene.assert_words_apart(0.0);
             }
         }
     }

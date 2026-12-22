@@ -295,7 +295,6 @@ impl Inks {
                 Role::Group => tone(0.03),
                 Role::Canvas | Role::OnSolid => self.canvas,
                 Role::Solid => tone(0.88),
-                Role::Good => self.over(t.positive, t.positive[3]),
                 Role::Bad => self.over(t.danger, t.danger[3]),
                 Role::Part(nth) => self.part(nth),
                 Role::Soft(nth) => self.over(self.part(nth), SOFT),
@@ -488,15 +487,6 @@ mod tests {
 
     #[test]
     fn chart_colours_are_seen() {
-        // How bright a colour is, as the eye weighs red, green and blue.
-        let light = |colour: Color| {
-            let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-            0.2126 * linear(colour[0]) + 0.7152 * linear(colour[1]) + 0.0722 * linear(colour[2])
-        };
-        let contrast = |a: Color, b: Color| {
-            let (a, b) = (light(a), light(b));
-            (a.max(b) + 0.05) / (a.min(b) + 0.05)
-        };
         for scheme in Scheme::ALL {
             let palette = scheme.palette();
             // On a dark canvas every colour stands three to one against it. On a light one the
@@ -505,7 +495,7 @@ mod tests {
             for canvas in [palette.bg, palette.code_bg] {
                 for (nth, colour) in palette.chart.iter().enumerate() {
                     assert!(colour[3] >= 1.0, "{scheme:?} {nth}: a part's colour is whole");
-                    let stands = contrast(*colour, canvas);
+                    let stands = crate::theme::contrast(*colour, canvas);
                     assert!(stands >= least, "{scheme:?} colour {nth} stands {stands:.2} to one");
                 }
             }
@@ -518,7 +508,7 @@ mod tests {
 
     #[test]
     fn every_kind_an_agent_is_told_of_is_one_that_is_drawn() {
-        let prompt = atroxabot_core::Agent::new("Scout").system_prompt(std::path::Path::new(""));
+        let prompt = atroxabot_core::Agent::new("Scout").system_prompt(std::path::Path::new(""), "");
         let told = prompt.split_once("drawn as a diagram (").and_then(|(_, rest)| rest.split_once(')'));
         let kinds: Vec<&str> = told.map(|(kinds, _)| kinds.split(", ").collect()).unwrap_or_default();
         // The prompt names the kinds in plain words, which cost less than Mermaid's own: what

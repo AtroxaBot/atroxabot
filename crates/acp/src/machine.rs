@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::mem;
 
-use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
+use atroxabot_cli::json::{field, number, request_key, text};
+use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, INTERNAL_ERROR, METHOD_NOT_FOUND};
 use serde_json::{Value, json};
 
-use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, field, opt_text, text};
+use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, opt_text};
 use crate::{
     Decision, Dialect, Error, Event, McpTransport, Options, Question, QuestionRequest, TokenUsage, Tool, ToolKind,
     ToolStatus, TurnStatus,
@@ -682,6 +683,8 @@ impl Machine {
         let mut waiting = Vec::new();
         for command in mem::take(&mut self.held) {
             match command {
+                // The message it is to stop still waits (for the model, say): that goes, and is stopped then.
+                Command::Interrupt if !self.turn && !waiting.is_empty() => waiting.push(Command::Interrupt),
                 Command::Interrupt => self.interrupt(out),
                 // Behind a message that waits, the later ones wait too.
                 Command::Send(message) if !waiting.is_empty() || self.stopping || self.tuning => {
@@ -847,7 +850,8 @@ impl Machine {
         }
         let update = field(params, "update");
         // Grok says how full the context is with every update.
-        if let Some(used) = field(field(params, "_meta"), "totalTokens").as_u64().filter(|used| *used > 0) {
+        let used = number(field(params, "_meta"), "totalTokens");
+        if used > 0 {
             out.events.push(Event::Context { used, size: self.settings.window() });
         }
         match text(update, "sessionUpdate").as_str() {
@@ -896,8 +900,7 @@ impl Machine {
                 }
             }
             "usage_update" => {
-                let count = |key: &str| field(update, key).as_u64().unwrap_or_default();
-                let (used, size) = (count("used"), count("size"));
+                let (used, size) = (number(update, "used"), number(update, "size"));
                 if used > 0 || size > 0 {
                     out.events.push(Event::Context { used, size });
                 }
@@ -1002,7 +1005,10 @@ impl Machine {
         let outcome = if stop == "error" {
             let why = field(said, "agentResult").as_str().or_else(|| field(said, "agent_result").as_str());
             let why = why.filter(|why| !why.trim().is_empty()).map(str::to_owned);
-            Err(Refusal { code: -32603, message: why.unwrap_or_else(|| "the turn ended with an error".to_owned()) })
+            Err(Refusal {
+                code: INTERNAL_ERROR,
+                message: why.unwrap_or_else(|| "the turn ended with an error".to_owned()),
+            })
         } else {
             Ok(json!({"stopReason": stop}))
         };
@@ -1032,14 +1038,6 @@ impl Machine {
             commands.retain(|command| !IDLE_COMMANDS.contains(&command.name.as_str()));
         }
         commands
-    }
-}
-
-/// The key a request of the binary is known by to the caller.
-fn request_key(id: &Value) -> String {
-    match id {
-        Value::String(id) => id.clone(),
-        id => id.to_string(),
     }
 }
 
@@ -1129,14 +1127,10 @@ fn result_line(id: &Value, result: Value) -> Value {
 
 /// The parameters of `initialize`: who is calling, and that the binary reads files and runs commands itself.
 pub(crate) fn initialize_params(options: &Options) -> Value {
-    let version = match options.client_version.trim() {
-        "" => env!("CARGO_PKG_VERSION"),
-        version => version,
-    };
     let mut params = json!({
         "protocolVersion": PROTOCOL,
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": version},
+        "clientInfo": {"name": CLIENT_NAME, "title": CLIENT_TITLE, "version": env!("CARGO_PKG_VERSION")},
     });
     if options.dialect == Dialect::Grok {
         // A client with a person at it: what Grok's own review of auto mode would refuse is asked about,
@@ -1210,7 +1204,6 @@ mod tests {
     fn the_handshake_opens_a_session_and_reports_it() {
         let options = Options {
             instructions: Some("Be brief.".into()),
-            client_version: "0.2.0".into(),
             mcp_servers: vec![
                 McpServer {
                     name: "files".into(),
@@ -1236,7 +1229,7 @@ mod tests {
         assert_eq!(hello["params"]["protocolVersion"], 1);
         assert_eq!(
             hello["params"]["clientInfo"],
-            json!({"name": "atroxabot", "title": "AtroxaBot", "version": "0.2.0"})
+            json!({"name": "atroxabot", "title": "AtroxaBot", "version": env!("CARGO_PKG_VERSION")})
         );
         assert_eq!(hello["params"]["clientCapabilities"]["terminal"], false);
 
@@ -1367,7 +1360,7 @@ mod tests {
         let mut gone = super::Machine::new(&options, "/work".to_owned());
         gone.hello();
         answer(&mut gone, 1, CAN);
-        let out = refuse(&mut gone, 2, -32603, "session not found");
+        let out = refuse(&mut gone, 2, INTERNAL_ERROR, "session not found");
         assert!(matches!(out.events.as_slice(), [Event::Warning(warning)] if warning.contains("session not found")));
         assert_eq!(methods(&out), ["session/new"]);
         assert!(out.lines[0]["params"].get("sessionId").is_none());
@@ -1592,13 +1585,37 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_reaches_a_message_that_waits_for_its_model() {
+        let options = Options { mode: Some("auto".into()), ..Options::default() };
+        let setup = json!({"sessionId": "s1", "modes": {"currentModeId": "default",
+            "availableModes": [{"id": "default"}, {"id": "auto"}]}});
+        // Asked for while the session opens, or while its mode is set.
+        for early in [true, false] {
+            let mut machine = machine(&options);
+            machine.hello();
+            answer(&mut machine, 1, CAN);
+            if early {
+                machine.command(say("hi", "m1"));
+                machine.command(Command::Interrupt);
+            }
+            let mut out = answer(&mut machine, 2, &setup.to_string());
+            if !early {
+                out = machine.command(say("hi", "m1"));
+                assert!(machine.command(Command::Interrupt).lines.is_empty());
+            }
+            assert_eq!(methods(&out), ["session/set_mode"]);
+            assert_eq!(methods(&answer(&mut machine, 3, "{}")), ["session/prompt", "session/cancel"]);
+        }
+    }
+
+    #[test]
     fn a_message_put_in_the_place_of_another_decides_how_the_turn_ends() {
         let mut machine = open(&Options::default());
         machine.command(say("hi", "m1"));
         machine
             .command(Command::Steer(Message { parts: vec![Part::Text("wait".into())], client_id: Some("m2".into()) }));
         // The first is answered as broken off, in whatever way: the turn goes on under the second.
-        assert!(refuse(&mut machine, 3, -32603, "superseded").events.is_empty());
+        assert!(refuse(&mut machine, 3, INTERNAL_ERROR, "superseded").events.is_empty());
         let out = answer(&mut machine, 4, r#"{"stopReason":"end_turn"}"#);
         assert!(matches!(
             out.events.as_slice(),
@@ -1749,7 +1766,7 @@ mod tests {
     fn a_turn_fails_with_what_the_binary_says() {
         let mut machine = open(&Options::default());
         machine.command(say("go", "m1"));
-        let out = refuse(&mut machine, 3, -32603, "upstream unavailable");
+        let out = refuse(&mut machine, 3, INTERNAL_ERROR, "upstream unavailable");
         let failed = Event::TurnCompleted {
             status: TurnStatus::Failed,
             stop_reason: String::new(),
@@ -2060,7 +2077,7 @@ mod tests {
         // One it does not take is not reported: the caller sends it again.
         let steer = Command::Steer(Message { parts: vec![Part::Text("no".into())], client_id: Some("f2".into()) });
         machine.command(steer);
-        assert!(refuse(&mut machine, 5, -32603, "no turn").events.is_empty());
+        assert!(refuse(&mut machine, 5, INTERNAL_ERROR, "no turn").events.is_empty());
         // A message of its own waits for the end of the turn that runs.
         assert_eq!(machine.command(say("next", "m2")), Output::default());
         let out = answer(&mut machine, 3, r#"{"stopReason":"end_turn"}"#);

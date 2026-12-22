@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 
 use super::{OwnWord, Speech};
+use crate::words::capitalised;
 
 /// Hesitations that are no word of any language the models hear.
 const FILLERS: [&str; 12] = ["uh", "uhh", "uhm", "uhmm", "ehm", "euh", "ahm", "erm", "hmm", "mhm", "äh", "ähm"];
@@ -383,12 +384,6 @@ fn broken(text: &str, language: &str) -> String {
         }
     }
     if found { written } else { text.to_owned() }
-}
-
-/// `word` with a capital.
-fn capitalised(word: &str) -> String {
-    let mut letters = word.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// Writes the user's own words as the user does: where the same letters were heard ("a troxa bot"), where

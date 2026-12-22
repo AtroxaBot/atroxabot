@@ -1,7 +1,7 @@
 //! The app's one screen: agents and their sessions in the sidebar, the open
 //! session on the canvas beside it, the side panel (usage and git) right of
 //! that, and the agent editor, the settings, the statistics, the spotlight,
-//! a file's diff and a picture opened whole as modals over all of it.
+//! a file's diff, a picture and a diagram opened whole as modals over all of it.
 //!
 //! The shell owns what the user sees and edits (the config, the agents, the
 //! open sessions) and asks the app for everything that needs a thread, a
@@ -82,7 +82,7 @@ use self::settings::{Settings, Tab};
 use self::skills::SkillsView;
 use self::spotlight::{Spotlight, Target};
 use self::stats::StatsView;
-use self::thread::{Around, Cut, Thread};
+use self::thread::{Around, Cut, Queued, Thread};
 use self::update::Updater;
 use self::widgets::{Scroll, line_field, veiled};
 use crate::app::Action;
@@ -231,7 +231,7 @@ pub struct Shell {
     /// Every saved session, in the order the sidebar lists them: the
     /// user's own, a new one on top.
     sessions: Vec<SessionSummary>,
-    /// Sessions opened since the app started, by id.
+    /// The sessions the app works with, by id: opened, or at work. Long left alone, one goes (`warm.rs`).
     threads: HashMap<String, Thread>,
     /// The selected agent.
     agent: Option<String>,
@@ -330,8 +330,7 @@ pub struct Shell {
     /// The worktrees are being looked at, and when that was last asked for.
     sweeping: bool,
     swept: Option<Instant>,
-    /// The session the mouse holds in the sidebar, and whether it has been
-    /// moved far enough to be a drag and not a click.
+    /// The agent or session the mouse holds in the sidebar.
     drag: Option<sidebar::Drag>,
     /// The row that was let go, until it lies in its place.
     landing: Option<sidebar::Held>,
@@ -566,19 +565,11 @@ impl Shell {
     }
 
     /// The account `connection` was just added and its sign-in opened: it is asked about when the
-    /// user comes back to the window ([`Shell::focused`]).
+    /// user comes back to the window ([`Shell::focused`]), which passes over a Claude or Codex account
+    /// that is being asked already. One nothing is known of shows as being checked.
     pub(super) fn signing_in(&mut self, connection: &Connection) {
-        match connection.kind {
-            ConnectionKind::Antigravity | ConnectionKind::Grok => {
-                self.acp.insert(connection.id.clone(), AcpAccount::Checking);
-            }
-            ConnectionKind::Codex => {
-                self.codex.insert(connection.id.clone(), CodexAccount::Checking);
-            }
-            ConnectionKind::ClaudeAgent => {
-                self.claude.insert(connection.id.clone(), Account::Checking);
-            }
-            ConnectionKind::ClaudeApi | ConnectionKind::OpenAi => {}
+        if connection.kind.is_acp() {
+            self.acp.insert(connection.id.clone(), AcpAccount::Checking);
         }
     }
 
@@ -704,9 +695,9 @@ impl Shell {
         self.current.as_deref() == Some(session)
     }
 
-    /// Whether something is moving and the next frame should follow at once.
+    /// Whether an agent works in any session (or subagents it sent do), or a call is on.
     pub fn is_busy(&self) -> bool {
-        self.call.is_some() || self.threads.values().any(|thread| thread.busy)
+        self.call.is_some() || self.threads.values().any(Thread::works)
     }
 
     fn selected_agent(&self) -> Option<&Agent> {
@@ -781,7 +772,13 @@ impl Shell {
             return "haiku".to_owned();
         }
         let Some(Models::Ready(models)) = self.models.get(&connection.id) else { return String::new() };
-        let named = |word: &&str| models.iter().find(|model| model.id.to_lowercase().contains(*word));
+        // Whole parts of a name: there is a "mini" in every "gemini".
+        let is_called = |id: &str, word: &str| {
+            let parts =
+                |name: &str| name.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect::<Vec<_>>();
+            parts(id).windows(parts(word).len()).any(|run| run == parts(word))
+        };
+        let named = |word: &&str| models.iter().find(|model| is_called(&model.id, word));
         QUICK.iter().find_map(named).or(models.first()).map(|model| model.id.clone()).unwrap_or_default()
     }
 
@@ -1048,27 +1045,28 @@ impl Shell {
                 }
                 thread.loaded = true;
                 thread.touch();
-                let waiting = thread.queued.take();
+                let waiting = std::mem::take(&mut thread.queued);
                 if self.current.as_deref() == Some(session) {
                     self.want_models_in_use(actions);
                 }
-                if let Some((text, spoken, files)) = waiting {
-                    self.send_to(session, &text, &files, (spoken, false), actions);
+                for message in waiting {
+                    self.pass_on(session, message, actions);
                 }
                 self.lead_loaded(session, actions);
             }
             Err(e) => {
-                let waiting = self.threads.remove(session).and_then(|thread| thread.queued);
-                let open = self.current.as_deref() == Some(session);
-                if open {
+                let waiting = self.threads.remove(session).map(|thread| thread.queued).unwrap_or_default();
+                if self.current.as_deref() == Some(session) {
                     self.current = None;
+                    self.show_draft();
+                } else {
+                    self.composer.show(session);
                 }
                 self.notify(format!("That session could not be opened: {e}"));
-                // What was written for it is not lost: it is back in the message box.
-                if let Some((text, _, files)) = waiting.filter(|_| open) {
-                    self.show_draft();
-                    self.composer.restore(&text, files);
-                }
+                // What was written for it is not lost: it is back in the message box, or there once the user
+                // comes back to the session.
+                self.give_back(waiting);
+                self.show_draft();
             }
         }
     }
@@ -1156,6 +1154,7 @@ impl Shell {
             None => {
                 let Some(agent) = self.selected_agent().cloned() else { return };
                 if self.ready(agent.clone()).is_none() {
+                    self.give_back(vec![(text.to_owned(), spoken, files)]);
                     return;
                 }
                 let mut session = Session::new(&agent.id);
@@ -1191,27 +1190,37 @@ impl Shell {
         if thread.sub.is_some() {
             thread.open_agent(None);
         }
-        if !thread.loaded {
-            // Its messages are still being read: it goes once they are in, never over them.
-            thread.queued = Some((text.to_owned(), spoken, files));
-            return;
-        }
-        if thread.busy {
-            if spoken || thread.stopping {
-                // Said while the agent was still stopping: sent once it has.
-                thread.queued = Some((text.to_owned(), spoken, files));
-            } else if text == "/clear" {
-                // Once the turn has stopped.
-                self.stop(actions);
-                if let Some(thread) = self.threads.get_mut(&session) {
-                    thread.queued = Some((text.to_owned(), false, Vec::new()));
-                }
-            } else {
-                self.follow_up(&session, text, files, actions);
+        self.pass_on(&session, (text.to_owned(), spoken, files), actions);
+    }
+
+    /// Sends `message` in `session` as soon as it can go: now, at the working agent's next step, once the
+    /// turn has stopped, or once the session's messages are read, never over them.
+    fn pass_on(&mut self, session: &str, message: Queued, actions: &mut Vec<Action>) {
+        let Some(thread) = self.threads.get_mut(session) else { return };
+        let (text, spoken, files) = &message;
+        if !thread.loaded || (thread.busy && (*spoken || thread.stopping)) {
+            thread.queued.push(message);
+        } else if thread.busy && text == "/clear" {
+            self.stop_session(session, actions);
+            if let Some(thread) = self.threads.get_mut(session) {
+                thread.queued.push(message);
             }
-            return;
+        } else if thread.busy {
+            let (text, _, files) = message;
+            self.follow_up(session, &text, files, actions);
+        } else if !self.send_to(session, text, files, (*spoken, false), actions)
+            && self.current.as_deref() == Some(session)
+        {
+            self.give_back(vec![message]);
         }
-        self.send_to(&session, text, &files, (spoken, false), actions);
+    }
+
+    /// Puts what the user typed of `messages`, which did not go, back in the message box, before what is
+    /// being written there.
+    fn give_back(&mut self, messages: Vec<Queued>) {
+        for (text, _, files) in messages.into_iter().rev().filter(|(_, spoken, _)| !spoken) {
+            self.composer.restore(&text, files);
+        }
     }
 
     /// Why `agent` cannot answer now, as the user is told: its provider is gone, is not installed or signed
@@ -1640,6 +1649,19 @@ impl Shell {
         }
     }
 
+    /// The square of the message box: stops the open session's turn, or between turns the subagents that go
+    /// on. Esc never stops those: their work is not lost to a key that puts so much else away.
+    fn stop_what_works(&mut self, actions: &mut Vec<Action>) {
+        match self.thread() {
+            Some(thread) if !thread.busy => {
+                for helper in thread.helpers() {
+                    self.stop_task(&helper.id, actions);
+                }
+            }
+            _ => self.stop(actions),
+        }
+    }
+
     /// Does the same for the turn of `session`, whichever is open.
     fn stop_session(&mut self, session: &str, actions: &mut Vec<Action>) {
         let Some(thread) = self.threads.get_mut(session).filter(|thread| thread.busy) else { return };
@@ -1647,7 +1669,9 @@ impl Shell {
             self.abandon(session, actions);
             return;
         }
-        thread.queued = None;
+        // What was typed since it was first asked to stop is the user's to send, or not.
+        let open = self.current.as_deref() == Some(session);
+        let waiting = if open { std::mem::take(&mut thread.queued) } else { Vec::new() };
         thread.stopping = true;
         thread.stop_asked.get_or_insert_with(Instant::now);
         // A lead that is stopped stays so: news of its sessions waits for the user (`lead.rs`).
@@ -1655,11 +1679,12 @@ impl Shell {
         thread.desk.stopped_by_lead = false;
         "Stopping…".clone_into(&mut thread.status);
         actions.push(Action::Stop(session.to_owned()));
-        if let Some(call) = self.call.as_mut().filter(|_| self.current.as_deref() == Some(session)) {
+        if let Some(call) = self.call.as_mut().filter(|_| open) {
             call.hold = true;
             actions.push(Action::StopSpeaking);
             actions.push(Action::FinishReply);
         }
+        self.give_back(waiting);
     }
 
     /// Ends the turn of `session` in the app, whatever runs it: the user asked it to stop, and it did not.
@@ -1793,7 +1818,7 @@ impl Shell {
         {
             thread.begin_turn();
         }
-        let (mut resend, mut give_back, mut send_waiting, mut out_of_usage) = (None, false, None, false);
+        let (mut resend, mut give_back, mut send_waiting, mut out_of_usage) = (Vec::new(), false, None, false);
         // The turn ended as it should: neither stopped, nor failed, nor out of usage.
         let mut ended_well = false;
         // What the user may need telling of while they look elsewhere, in the conversation's words.
@@ -1899,7 +1924,7 @@ impl Shell {
                 if speaking {
                     actions.push(Action::FinishReply);
                 }
-                resend = thread.queued.take();
+                resend = std::mem::take(&mut thread.queued);
                 if std::mem::take(&mut thread.more) > 0 {
                     // Claude Code answers what was sent meanwhile next, in a turn of its own.
                     thread.begin_turn();
@@ -1954,6 +1979,7 @@ impl Shell {
                     over = Some((thread.stopping, Some("The agent's process stopped unexpectedly.".to_owned())));
                     thread.end_turn(Some("The agent's process stopped unexpectedly.".to_owned()));
                     thread.more = 0;
+                    resend = std::mem::take(&mut thread.queued);
                     for waiting in &mut thread.follow_ups {
                         waiting.sent = false;
                     }
@@ -1980,10 +2006,8 @@ impl Shell {
         if out_of_usage {
             self.limit_stopped(session, actions);
         }
-        if let Some((text, spoken, files)) = resend
-            && self.current.as_deref() == Some(session)
-        {
-            self.send(&text, spoken, files, actions);
+        for message in resend {
+            self.pass_on(session, message, actions);
         }
         if let Some(interrupted) = send_waiting {
             self.send_follow_ups(session, interrupted, actions);
@@ -2058,7 +2082,7 @@ impl Shell {
     /// on the account: one that would not be shown, or that takes from the last of a window, is not made.
     fn asks_for_a_guess(&self, session: &str) -> bool {
         let Some(thread) = self.threads.get(session) else { return false };
-        let waits = thread.live && !thread.busy && thread.queued.is_none() && thread.follow_ups.is_empty();
+        let waits = thread.live && !thread.busy && thread.queued.is_empty() && thread.follow_ups.is_empty();
         let codex = self.config.connection(&thread.sent_on).is_some_and(|on| on.kind == ConnectionKind::Codex);
         let on_call = self.call.as_ref().is_some_and(|call| call.session == session);
         let now = unix_now();
@@ -3061,7 +3085,7 @@ impl Shell {
                     self.composer.key(event, mods, clipboard);
                 }
             }
-            // Copy takes what is selected in the conversation, unless the draft has a selection.
+            // Copy takes what is selected in the conversation, unless something is marked in the draft.
             Key::Character(c) if primary && c.eq_ignore_ascii_case("c") && nothing_marked => {
                 if let Some(text) = self.thread().and_then(Thread::selected_text) {
                     actions.push(Action::Copy(text));
@@ -3125,7 +3149,7 @@ impl Shell {
 
     /// Text an input method is composing, with its cursor.
     pub fn ime_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) {
-        if self.modal.is_none() && self.renaming.is_none() && !self.finding() {
+        if self.modal.is_none() && self.renaming.is_none() && !self.finding() && !self.answering() {
             self.composer.preedit = if text.is_empty() { None } else { Some((text, cursor)) };
         }
     }
@@ -3302,20 +3326,6 @@ fn until(now: u64, then: u64) -> String {
     }
 }
 
-/// A count of tokens, short: "840", "12.4k", "3.1M", "1.5B".
-fn compact(count: u64) -> String {
-    // A unit is taken once the count rounds to a thousand of the one below, so 999,960 is "1.0M", never "1000.0k".
-    if count >= 999_950_000 {
-        format!("{:.1}B", count as f64 / 1e9)
-    } else if count >= 999_950 {
-        format!("{:.1}M", count as f64 / 1e6)
-    } else if count >= 1_000 {
-        format!("{:.1}k", count as f64 / 1e3)
-    } else {
-        count.to_string()
-    }
-}
-
 /// An amount in USD: "$0.42", or "$128" from a hundred on.
 fn money(usd: f64) -> String {
     if usd >= 100.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
@@ -3350,9 +3360,6 @@ mod tests {
         let times = (ago(100, 100), ago(100, 30), ago(7300, 100), ago(200_000, 0));
         assert_eq!(times, ("now".into(), "1m".into(), "2h".into(), "2d".into()));
         assert_eq!(ago(0, 100), "now", "a clock that went back");
-        assert_eq!((compact(840), compact(12_400), compact(3_100_000)), ("840".into(), "12.4k".into(), "3.1M".into()));
-        let large = (compact(999_960), compact(1_549_400_000), compact(999_960_000), compact(12_300_000_000));
-        assert_eq!(large, ("1.0M".into(), "1.5B".into(), "1.0B".into(), "12.3B".into()));
         assert_eq!((money(0.4249), money(128.4)), ("$0.42".into(), "$128".into()));
         // A turn on another model adds its window; the others keep what they last said.
         let window = |name: &str, used: f64| atroxabot_core::LimitWindow {
@@ -4114,6 +4121,48 @@ mod tests {
         assert!(matches!(entries.last(), Some(Entry::Reply(reply)) if reply.blocks.is_empty()));
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         assert!(!shell.is_busy());
+    }
+
+    #[test]
+    fn subagents_that_go_on_after_the_turn_show_as_work_and_can_be_stopped() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        signed_in(&mut shell);
+        shell.send("Have two helpers look", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        let helpers = |ids: &[&str]| AgentEvent::Subagents(ids.iter().map(|&id| id.to_owned()).collect());
+        shell.agent_event(&session, AgentEvent::Text("They are on it.".into()), &mut actions);
+        shell.agent_event(&session, helpers(&["a", "b"]), &mut actions);
+        // While its own turn runs, that is what stops, and they go on.
+        actions.clear();
+        shell.stop_what_works(&mut actions);
+        assert!(matches!(actions[..], [Action::Stop(_)]));
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        let works = |shell: &Shell| (shell.threads[&session].works(), shell.is_busy());
+        assert_eq!(works(&shell), (true, true), "the square stays, and the computer awake");
+        // Esc is no way to lose them; the square stops each.
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(actions.is_empty());
+        shell.stop_what_works(&mut actions);
+        let stopped: Vec<&str> = actions
+            .iter()
+            .map(|action| match action {
+                Action::StopTask { call, .. } => call.as_str(),
+                _ => panic!("nothing else"),
+            })
+            .collect();
+        assert_eq!(stopped, ["a", "b"]);
+        shell.agent_event(&session, helpers(&["b"]), &mut actions);
+        assert_eq!(works(&shell), (true, true));
+        shell.agent_event(&session, helpers(&[]), &mut actions);
+        assert_eq!(works(&shell), (false, false));
+        // A command left running, a server say, is there and no work.
+        let server = AgentEvent::Background { id: "c".into(), what: "pnpm dev".into(), ended: false };
+        shell.agent_event(&session, server, &mut actions);
+        assert!(shell.threads[&session].at_work());
+        assert_eq!(works(&shell), (false, false));
     }
 
     #[test]
@@ -5513,6 +5562,88 @@ mod tests {
     }
 
     #[test]
+    fn every_message_sent_while_a_turn_stops_goes_after_it() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        shell.send("One", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        shell.stop(&mut actions);
+        shell.send("Two", false, Vec::new(), &mut actions);
+        shell.send("Three", false, Vec::new(), &mut actions);
+        actions.clear();
+        // Another session is open as the turn ends: they go all the same, the second as the agent works again.
+        shell.new_session();
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        assert!(actions.iter().any(|a| matches!(a, Action::Send { text, .. } if text.ends_with("Two"))));
+        assert_eq!(shell.threads[&session].follow_ups[0].message.text, "Three");
+        // Stopped once more, what was typed since the first time is back in the message box, for the user to send.
+        shell.open_session(&session, &mut actions);
+        shell.threads.get_mut(&session).unwrap().follow_ups.clear();
+        shell.stop(&mut actions);
+        shell.send("Four", false, Vec::new(), &mut actions);
+        shell.send("Five", false, Vec::new(), &mut actions);
+        shell.stop(&mut actions);
+        assert_eq!(shell.composer.editor.text(), "Four\n\nFive");
+        assert!(shell.threads[&session].queued.is_empty());
+        // The agent's process going away ends the turn as well.
+        shell.send("Six", false, Vec::new(), &mut actions);
+        actions.clear();
+        shell.agent_event(&session, AgentEvent::Disconnected(None), &mut actions);
+        assert!(actions.iter().any(|a| matches!(a, Action::Send { text, .. } if text.ends_with("Six"))));
+    }
+
+    #[test]
+    fn a_message_that_cannot_go_is_back_in_the_message_box() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        shell.send("Hello", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        shell.claude_info(Connection::CLAUDE_AGENT, Ok(ClaudeInfo::default()));
+        actions.clear();
+        shell.send("And now?", false, vec!["/tmp/a.txt".into()], &mut actions);
+        assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })) && !shell.notices.is_empty());
+        assert_eq!(shell.composer.editor.take(), "And now?");
+        assert_eq!(std::mem::take(&mut shell.composer.files), ["/tmp/a.txt"]);
+        // Nor is the first message of a session that never came to be.
+        shell.new_session();
+        shell.show_draft();
+        shell.send("A new one", false, Vec::new(), &mut actions);
+        assert!(shell.current.is_none() && shell.composer.editor.text() == "A new one");
+    }
+
+    #[test]
+    fn an_account_added_is_asked_about_once_the_user_is_back_from_signing_in() {
+        let (mut shell, mut actions) = two_claude_accounts();
+        shell.modal = Some(Modal::Settings(Box::new(Settings::new(Tab::Providers))));
+        let added = [Connection::codex_account("Codex"), Connection::claude_account("More")].map(Result::unwrap);
+        for account in &added {
+            shell.signing_in(account);
+            shell.config.connections.push(account.clone());
+            assert_eq!(shell.provider_detail(account), "Checking…");
+        }
+        actions.clear();
+        shell.focused(&mut actions);
+        let [codex, claude] = &added;
+        assert!(actions.iter().any(|a| matches!(a, Action::ProbeCodex(asked) if asked.id == codex.id)));
+        assert!(actions.iter().any(|a| matches!(a, Action::ProbeClaude(asked) if asked.id == claude.id)));
+    }
+
+    #[test]
+    fn a_quick_model_is_one_that_is_called_so() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let router = Connection { id: "router".into(), kind: ConnectionKind::OpenAi, ..Connection::default() };
+        for (offered, quick) in [
+            (&["google/gemini-3-pro", "openai/gpt-6-mini"][..], "openai/gpt-6-mini"),
+            (&["google/gemini-3-pro", "google/gemini-3-flash"], "google/gemini-3-flash"),
+            (&["google/gemini-3-flash", "google/Gemini-3-Flash-Lite"], "google/Gemini-3-Flash-Lite"),
+            (&["google/gemini-3-pro", "glm-6"], "google/gemini-3-pro"),
+        ] {
+            let models = offered.iter().map(|id| Model { id: (*id).into(), ..Model::default() }).collect();
+            shell.models.insert("router".into(), Models::Ready(models));
+            assert_eq!(shell.quick_model(&router), quick);
+        }
+    }
+
+    #[test]
     fn what_is_sent_while_a_session_is_read_waits_for_its_messages() {
         let (mut shell, mut actions) = two_claude_accounts();
         // A saved session with a history, left on the other account with a model of its own.
@@ -5562,9 +5693,19 @@ mod tests {
         shell.sessions.insert(0, lost.summary());
         shell.open_session(&lost.id, &mut actions);
         shell.send("Are you there?", false, Vec::new(), &mut actions);
-        let failed = Err(Error::Io(std::io::Error::other("unreadable")));
-        shell.session_loaded(&lost.id, failed, &mut actions);
-        assert!(shell.current.is_none() && shell.composer.editor.text() == "Are you there?");
+        shell.send("Hello?", false, Vec::new(), &mut actions);
+        let failed = || Err(Error::Io(std::io::Error::other("unreadable")));
+        shell.session_loaded(&lost.id, failed(), &mut actions);
+        assert!(shell.current.is_none() && shell.composer.editor.take() == "Are you there?\n\nHello?");
+        // Looked away from meanwhile, it is there when the user comes back to the session.
+        shell.open_session(&lost.id, &mut actions);
+        shell.send("Still there?", false, Vec::new(), &mut actions);
+        shell.open_session(&saved.id, &mut actions);
+        shell.session_loaded(&lost.id, failed(), &mut actions);
+        assert!(shell.composer.editor.text().is_empty());
+        shell.open_session(&lost.id, &mut actions);
+        shell.show_draft();
+        assert_eq!(shell.composer.editor.text(), "Still there?");
     }
 
     #[test]

@@ -1600,7 +1600,7 @@ mod tests {
         // Back at the defaults, the settings are as if never touched.
         shell.choose(Menu::NotifyWhen, "away", &mut actions);
         shell.choose(Menu::NotifyLonger, "0", &mut actions);
-        assert!(shell.config.notifications.is_default());
+        assert_eq!(shell.config.notifications, atroxabot_core::Notifications::default());
     }
 
     #[test]

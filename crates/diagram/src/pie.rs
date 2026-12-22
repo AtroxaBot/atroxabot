@@ -114,14 +114,16 @@ fn row(line: &str, pie: &mut Pie, title: &mut String) -> Result<(), String> {
     }
 }
 
-/// A number as it is read best: whole without a point, else with at most two places.
+/// A number above zero as it is read best: whole without a point, else with two places, or two figures where
+/// those would say nothing.
 fn number(value: f64) -> String {
-    if (value - value.round()).abs() < 1e-9 && value.abs() < 1e15 {
-        format!("{value:.0}")
-    } else if value.abs() >= 1e15 {
+    if !(1e-6..1e15).contains(&value) {
         format!("{value:.2e}")
+    } else if (value - value.round()).abs() < 1e-9 {
+        format!("{value:.0}")
     } else {
-        let text = format!("{value:.2}");
+        let places = (1.0 - value.log10().floor()).max(2.0) as usize;
+        let text = format!("{value:.places$}");
         text.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
@@ -220,29 +222,9 @@ mod tests {
     use crate::scene::{Item, Roughly};
 
     fn parsed(text: &str) -> (Pie, String, Vec<crate::Problem>) {
-        let lines: Vec<crate::Line> = text
-            .lines()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| crate::Line { number: index + 1, indent: 0, text: line.trim() })
-            .collect();
-        let header = text.lines().next().unwrap_or_default().split_once(' ').map_or("", |(_, rest)| rest);
-        let mut source = Source { header, lines, problems: Vec::new() };
-        let mut title = String::new();
+        let (_, mut title, mut source) = crate::read(text).expect("a diagram");
         let pie = read(&mut source, &mut title);
         (pie, title, source.problems)
-    }
-
-    fn texts(scene: &Scene) -> Vec<&str> {
-        scene
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -313,12 +295,13 @@ mod tests {
             })
             .sum();
         assert!((sweeps - 1.0).abs() < 1e-4, "{sweeps}");
-        assert!(texts(&scene).contains(&"Other"));
+        assert!(scene.texts().contains(&"Other"));
     }
 
     #[test]
     fn numbers_and_percentages_read_alike() {
-        assert_eq!([number(386.0), number(42.96), number(0.5), number(1.0 / 3.0)], ["386", "42.96", "0.5", "0.33"]);
+        let written = [386.0, 42.96, 0.5, 1.0 / 3.0, 0.004, 0.012_34, 1e-9].map(number);
+        assert_eq!(written, ["386", "42.96", "0.5", "0.33", "0.004", "0.012", "1.00e-9"]);
         assert_eq!(percentages(&[0.5, 0.25, 0.25]), ["50%", "25%", "25%"]);
         assert_eq!(percentages(&[0.875, 0.125]), ["87.5%", "12.5%"], "one place for all where one needs it");
     }
@@ -356,22 +339,5 @@ mod tests {
         assert!(one.items.iter().any(
             |item| matches!(item, Item::Sector { sweep, inner, .. } if (*sweep - 1.0).abs() < 1e-6 && *inner > 0.0)
         ));
-    }
-
-    #[test]
-    fn the_samples_read_without_a_problem() {
-        for text in [
-            include_str!("../samples/pie-1-languages.mmd"),
-            include_str!("../samples/pie-2-showdata.mmd"),
-            include_str!("../samples/pie-3-many.mmd"),
-            include_str!("../samples/pie-4-one.mmd"),
-            include_str!("../samples/pie-5-budget.mmd"),
-        ] {
-            let chart = crate::parse(text).unwrap();
-            assert_eq!(chart.problems, [], "{text}");
-            let scene = chart.layout(&Roughly, 760.0);
-            let all = Rect::new(0.0, 0.0, scene.width, scene.height);
-            assert!(all.holds(scene.bounds(&Roughly).unwrap(), 0.01));
-        }
     }
 }

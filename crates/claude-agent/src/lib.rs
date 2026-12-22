@@ -20,7 +20,7 @@ mod session;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use cli::{cli_version, find_cli};
+pub use cli::find_cli;
 pub use host::{HostCall, HostTool, HostTools};
 pub use serde_json::Value;
 pub use session::{Decision, Session, info, mcp_servers, plan_usage};
@@ -568,10 +568,6 @@ pub struct Init {
     pub mcp_servers: Vec<(String, String)>,
     /// The permission mode, in the binary's spelling.
     pub permission_mode: String,
-    /// Where the binary says its API credential came from (`apiKeySource`); `none` for a claude.ai sign-in.
-    pub api_key_source: String,
-    /// The binary's version.
-    pub claude_code_version: String,
     /// The whole message.
     pub raw: Value,
 }
@@ -735,11 +731,9 @@ pub enum Error {
     Io(std::io::Error),
     /// The session is closed.
     Closed,
-    /// [`Session::respond`] or [`Session::answer`] named a request that is not pending: unknown, already
+    /// [`Session::respond`], [`Session::answer`] or [`Session::host_answer`] named a request that is not pending: unknown, already
     /// answered, or withdrawn.
     UnknownRequest(String),
-    /// The binary did not report a version; the text says what happened.
-    Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
     /// The binary refused a request of this crate's, or answered it in a shape this crate does not know: a
@@ -755,7 +749,7 @@ impl Error {
             atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
             atroxabot_cli::Error::Io(error) => Self::Io(error),
             atroxabot_cli::Error::Closed => Self::Closed,
-            atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
+            atroxabot_cli::Error::Timeout(_) => Self::Io(std::io::ErrorKind::TimedOut.into()),
         }
     }
 }
@@ -776,7 +770,6 @@ impl fmt::Display for Error {
             Self::Io(error) => write!(f, "failed to talk to the Claude Code binary: {error}"),
             Self::Closed => f.write_str("the session is closed"),
             Self::UnknownRequest(id) => write!(f, "no pending request {id}"),
-            Self::Version(why) => write!(f, "could not read the Claude Code version: {why}"),
             Self::NoInfo(why) => write!(f, "Claude Code did not report its models and account: {why}"),
             Self::Unsupported(why) => write!(f, "Claude Code does not answer the request as expected: {why}"),
         }

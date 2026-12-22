@@ -472,7 +472,7 @@ mod tests {
             status,
             code: Some("invalid_request_error".into()),
             message: message.into(),
-            told: crate::Told::default(),
+            told: crate::error::Told::default(),
         };
         let said = "The `reasoning_content` in the thinking mode must be passed back to the API.";
         assert!(refuses_reasoning(&refusal(400, said)));

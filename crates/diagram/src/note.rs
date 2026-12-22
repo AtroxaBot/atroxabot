@@ -4,9 +4,9 @@
 use crate::scene::{Align, Dash, Font, Measure, Point, Rect, Role, Scene, Stroke};
 
 /// Between a node and a note beside it.
-pub(crate) const GAP: f32 = 24.0;
+const GAP: f32 = 24.0;
 /// Between a note's words and its outline: across, and up and down.
-pub(crate) const PAD: (f32, f32) = (10.0, 7.0);
+const PAD: (f32, f32) = (10.0, 7.0);
 /// The width a note's words are wrapped at.
 pub(crate) const WRAP: f32 = 200.0;
 

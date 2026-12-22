@@ -21,7 +21,7 @@ mod session;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use cli::{cli_version, find_cli};
+pub use cli::find_cli;
 pub use serde_json::Value;
 pub use session::{Session, info};
 
@@ -60,8 +60,6 @@ pub struct Options {
     /// Configuration overrides: each becomes a `-c key=value` argument of `codex app-server`, the value read
     /// as TOML.
     pub config: Vec<(String, String)>,
-    /// The caller's version, reported to Codex as `clientInfo.version`; empty reports this crate's.
-    pub client_version: String,
 }
 
 /// A tool the caller itself answers ([`Options::host_tools`]).
@@ -181,8 +179,6 @@ pub enum Decision {
 pub struct Info {
     /// The binary's version, e.g. `0.167.1`.
     pub version: String,
-    /// The folder holding the account's configuration and conversations (`CODEX_HOME`).
-    pub codex_home: String,
     /// The account the binary is signed in to; `None` when it is not.
     pub account: Option<Account>,
     /// Whether the configured model provider needs a sign-in.
@@ -642,8 +638,6 @@ pub struct TokenUsage {
     pub cache_write_input: u64,
     /// Output tokens, reasoning included.
     pub output: u64,
-    /// Output tokens spent on reasoning.
-    pub reasoning_output: u64,
     /// Input and output together.
     pub total: u64,
 }
@@ -730,8 +724,6 @@ pub struct Question {
     pub header: String,
     /// The question.
     pub question: String,
-    /// Whether an answer in the user's own words is welcome besides the options.
-    pub is_other: bool,
     /// Whether the answer is a secret and should not be shown as typed.
     pub is_secret: bool,
     /// The answers to choose from, each a label and a description; empty for a free answer.
@@ -754,11 +746,9 @@ pub enum Error {
     Io(std::io::Error),
     /// The session is closed.
     Closed,
-    /// [`Session::respond`] or [`Session::answer`] named a request that is not pending (unknown, already
+    /// [`Session::respond`], [`Session::answer`] or [`Session::host_answer`] named a request that is not pending (unknown, already
     /// answered, or settled elsewhere) or that takes the other kind of answer.
     UnknownRequest(String),
-    /// The binary did not report a version; the text says what happened.
-    Version(String),
     /// The binary did not say what it offers; the text says what happened.
     NoInfo(String),
 }
@@ -771,7 +761,7 @@ impl Error {
             atroxabot_cli::Error::Spawn(error) => Self::Spawn(error),
             atroxabot_cli::Error::Io(error) => Self::Io(error),
             atroxabot_cli::Error::Closed => Self::Closed,
-            atroxabot_cli::Error::Timeout(_) => Self::Version("no answer within ten seconds".into()),
+            atroxabot_cli::Error::Timeout(_) => Self::Io(std::io::ErrorKind::TimedOut.into()),
         }
     }
 }
@@ -790,7 +780,6 @@ impl fmt::Display for Error {
             Self::Io(error) => write!(f, "failed to talk to the Codex binary: {error}"),
             Self::Closed => f.write_str("the session is closed"),
             Self::UnknownRequest(id) => write!(f, "no pending request {id}"),
-            Self::Version(why) => write!(f, "could not read the Codex version: {why}"),
             Self::NoInfo(why) => write!(f, "Codex did not report its models and account: {why}"),
         }
     }

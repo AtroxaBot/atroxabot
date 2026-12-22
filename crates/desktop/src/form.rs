@@ -26,9 +26,8 @@ pub struct Fields {
     focus: usize,
     /// The field a mouse drag is selecting in.
     selecting: Option<usize>,
-    /// Each field's layout and text origin from the last frame, for the
-    /// arrow keys.
-    layouts: Vec<Option<(TextLayout, (f32, f32))>>,
+    /// Each field's layout from the last frame, for the arrow keys.
+    layouts: Vec<Option<TextLayout>>,
     /// The focused field's caret, for placing the input method's window.
     caret: Option<Rect>,
     /// The field whose text is not shown (an API key), if any.
@@ -119,7 +118,7 @@ impl Fields {
                 true
             }
             Key::Named(key @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) if self.multiline[focus] => {
-                if let Some((layout, _)) = &self.layouts[focus] {
+                if let Some(layout) = &self.layouts[focus] {
                     move_line(&mut self.editors[focus], layout, *key == NamedKey::ArrowUp, mods.shift_key());
                 }
                 true
@@ -174,7 +173,7 @@ impl Fields {
         // At the box's edge when the mouse is past it: what shows there is what is marked.
         let byte_at = |ui: &Ui| {
             let x = if single { ui.mouse.0.clamp(left, left + inner) } else { ui.mouse.0 };
-            layout.hit(x - origin.0, ui.mouse.1 - origin.1)
+            layout.caret_at(x - origin.0, ui.mouse.1 - origin.1)
         };
         let hovered = interactive && ui.hovered(rect);
         if hovered {
@@ -249,6 +248,6 @@ impl Fields {
             }
             heard.draw(p, ui, at);
         }
-        self.layouts[index] = Some((layout, origin));
+        self.layouts[index] = Some(layout);
     }
 }

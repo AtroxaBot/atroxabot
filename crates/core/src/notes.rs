@@ -6,7 +6,7 @@
 //!   they like to work.
 //! * `projects/<name>-<hash>.md` holds its notes on one project. A project is the folder a session
 //!   works in, and for a session in a worktree the folder of the repository
-//!   ([`crate::Session::origin`]), so every session of the agent in that folder shares them. The name
+//!   ([`crate::Session::project`]), so every session of the agent in that folder shares them. The name
 //!   is the folder's, for whoever looks; the hash is of its whole path ([`key`]), which is what tells
 //!   two projects apart. A session without a folder has no project. The path is taken as it is
 //!   written and never looked up, so a folder reached through a link is another project than the

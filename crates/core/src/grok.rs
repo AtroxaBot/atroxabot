@@ -48,8 +48,6 @@ pub(crate) const PRODUCT: Product = Product {
 
 /// What a session that needs a sign-in is told.
 pub(crate) const SIGN_IN: &str = "Grok Build is not signed in. Sign in under Settings, Providers.";
-/// Most that is told of a conversation Grok no longer has to the one started in its place, in bytes.
-const CATCH_UP: usize = 24_000;
 
 /// Where the user's Grok Build binary is, if it is installed.
 #[must_use]
@@ -112,8 +110,7 @@ fn home(connection: &Connection) -> Option<PathBuf> {
 /// The binary is not installed ([`sdk::Error::NotFound`]), could not be
 /// started, or did not answer.
 pub fn grok_info(connection: &Connection) -> Result<sdk::Info, sdk::Error> {
-    let options = sdk::Options { home: home(connection), ..sdk::Options::default() };
-    let listed = sdk::info(&options)?;
+    let listed = sdk::info(home(connection).as_deref())?;
     let Ok(file) = Config::dir().map(|dir| dir.join(PRODUCT.known)) else { return Ok(listed) };
     if !listed.signed_in {
         acp::keep_info(&file, &connection.id, None);
@@ -156,43 +153,6 @@ fn permission(autonomy: Autonomy) -> sdk::Permission {
     }
 }
 
-/// How Grok is started for `agent` on `connection` in `session`, with `prompt` for the agent's own
-/// instructions ([`Session::account_prompt`]).
-fn options(
-    agent: &Agent,
-    connection: &Connection,
-    session: &Session,
-    mcp: &[McpServer],
-    prompt: String,
-) -> sdk::Options {
-    let some = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-    let home = home(connection);
-    if let Some(home) = &home {
-        let _ = std::fs::create_dir_all(home);
-    }
-    let folder = session.folder();
-    let resume = some(&session.remote).filter(|_| session.account == connection.id);
-    sdk::Options {
-        cli_path: None,
-        env: Vec::new(),
-        cwd: Some(folder).filter(|folder| !folder.as_os_str().is_empty()),
-        home,
-        model: some(&agent.model),
-        effort: some(&agent.effort),
-        permission: permission(agent.autonomy),
-        // The agent's own instructions, as rules on top of Grok's own: who it is and how it works here.
-        instructions: Some(prompt),
-        // Another account keeps its own sessions: only the one that has this one can resume it.
-        resume: resume.clone(),
-        // Should Grok no longer have it, the one started in its place is told what was said.
-        catch_up: resume.and_then(|_| some(&session.digest_before_last(CATCH_UP))),
-        mcp_servers: acp::mcp_servers(mcp),
-        // Asked to use the sign-in it keeps, never to open a browser for one.
-        authenticate: true,
-        client_version: env!("CARGO_PKG_VERSION").to_owned(),
-    }
-}
-
 /// Starts Grok Build for `agent` on the account `connection`, in the folder of `session`, resuming the
 /// session's conversation when this account has it. `mcp` are the app's own MCP servers, which Grok is given
 /// for this run. `emit` is called on a reader thread with everything that happens.
@@ -206,12 +166,20 @@ pub fn connect_grok(
     mcp: &[McpServer],
     emit: impl FnMut(AgentEvent) + Send + 'static,
 ) -> Result<AcpAgent, sdk::Error> {
+    let (home, permission) = (home(connection), permission(agent.autonomy));
+    if let Some(home) = &home {
+        let _ = std::fs::create_dir_all(home);
+    }
     let (prompt, memory) = session.account_prompt(agent);
-    let options = options(agent, connection, session, mcp, prompt);
+    let options = sdk::Options {
+        // Asked to use the sign-in it keeps, never to open a browser for one.
+        authenticate: Some(sdk::CACHED_SIGN_IN.to_owned()),
+        ..acp::options(agent, connection, session, mcp, prompt)
+    };
     // On auto, Grok's own review is in force from the start: what it still asks is the user's.
-    let opening =
-        Opening { memory, resume: options.resume.is_some(), reviewed: options.permission == sdk::Permission::Auto };
-    acp::start(PRODUCT, agent, connection, session, opening, |handler| sdk::connect(&options, handler), emit)
+    let opening = Opening { memory, resume: options.resume.is_some(), reviewed: permission == sdk::Permission::Auto };
+    let launch = |handler| sdk::connect(home.as_deref(), permission, options, handler);
+    acp::start(PRODUCT, agent, connection, session, opening, launch, emit)
 }
 
 #[cfg(test)]
@@ -223,7 +191,7 @@ mod tests {
     #[test]
     #[ignore = "live: needs the Grok Build CLI installed (and, to list models, signed in)"]
     fn live_grok_says_what_it_offers() {
-        let info = sdk::info(&sdk::Options::default()).expect("Grok Build answers");
+        let info = sdk::info(None).expect("Grok Build answers");
         eprintln!("version {}, signed in: {}", info.version, info.signed_in);
         for model in &info.catalog.models {
             eprintln!("  {} ({})", model.id, model.name);
