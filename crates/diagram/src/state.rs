@@ -132,8 +132,8 @@ fn read(source: &mut Source) -> StateChart {
     let last = lines.last().map_or(1, |line| line.number);
     if let Some(note) = reader.note.take() {
         source.problem(note.line, "a note that is never ended with end note");
-        // Its words are kept as far as there is room for them: that it never ends is what is said.
-        let _ = text::add_line(note_of(&mut chart, note.state, note.side), &note.lines.join("\n"));
+        // That it never ends is what is said, not that there was no room for all of it.
+        let _ = note.keep(&mut chart);
     }
     if reader.open.iter().any(Option::is_some) {
         source.problem(last, "a composite state that is never closed with }");
@@ -151,6 +151,14 @@ struct OpenNote {
     side: Side,
     lines: Vec<String>,
     line: usize,
+}
+
+impl OpenNote {
+    /// Gives its state its words, as far as there is room for them.
+    fn keep(self, chart: &mut StateChart) -> Result<(), String> {
+        let words = note_of(chart, self.state, self.side);
+        self.lines.iter().try_for_each(|line| text::add_line(words, line))
+    }
 }
 
 /// What is known while a state diagram is read.
@@ -176,7 +184,7 @@ impl Reader {
         if let Some(note) = &mut self.note {
             if statement == "end note" {
                 if let Some(note) = self.note.take() {
-                    return text::add_line(note_of(chart, note.state, note.side), &note.lines.join("\n"));
+                    return note.keep(chart);
                 }
             } else {
                 note.lines.push(text::label(statement));
@@ -961,6 +969,11 @@ mod tests {
         let (chart, problems) = read_text("stateDiagram-v2\n A --> B\n note left of A\n words");
         assert_eq!(problems.len(), 1);
         assert_eq!(state(&chart, "A").notes[0], "words");
+        // Of one longer than there is room for, what there is room for is kept.
+        let long = format!("stateDiagram-v2\n note left of A\n{} end note", " some words\n".repeat(400));
+        let (chart, problems) = read_text(&long);
+        assert_eq!(problems.len(), 1);
+        assert!(state(&chart, "A").notes[0].lines().count() > 200);
     }
 
     #[test]
