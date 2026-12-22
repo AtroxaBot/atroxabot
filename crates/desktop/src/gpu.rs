@@ -258,8 +258,8 @@ impl Renderer {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                // Draw this one, reconfigure for the next.
-                self.surface.configure(&self.device, &self.config);
+                // Draw this one, and set the surface up again for the next: not while it is out.
+                self.resized = true;
                 frame
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
