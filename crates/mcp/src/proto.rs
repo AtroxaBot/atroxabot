@@ -1,8 +1,6 @@
 //! The wire format: JSON-RPC messages, the protocol versions, and reading what a server sends.
 
-use std::io::{self, BufRead};
-
-use atroxabot_cli::base64;
+use atroxabot_cli::{METHOD_NOT_FOUND, base64};
 use serde_json::{Map, Value, json};
 
 use crate::{Tool, error::Error};
@@ -103,7 +101,7 @@ pub(crate) fn classify(mut message: Value) -> Incoming {
         let reply = if method == "ping" {
             json!({ "jsonrpc": "2.0", "id": id, "result": {} })
         } else {
-            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Method not found" } })
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": METHOD_NOT_FOUND, "message": "Method not found" } })
         };
         return Incoming::Request { reply };
     }
@@ -292,53 +290,6 @@ pub(crate) fn header_value(text: &str) -> String {
     if plain { text.to_owned() } else { format!("=?base64?{}?=", base64(text.as_bytes())) }
 }
 
-/// What [`read_line`] found.
-pub(crate) enum Line {
-    /// A line is in the buffer.
-    Text,
-    /// A line longer than the limit was skipped to its end.
-    TooLong,
-    /// The stream ended.
-    End,
-}
-
-/// Reads one `\n`-terminated line into `line` (emptied first; the terminator and a `\r` before it are
-/// dropped) without ever holding more than `max` bytes: a longer line is read past and reported.
-pub(crate) fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>, max: usize) -> io::Result<Line> {
-    line.clear();
-    let mut too_long = false;
-    loop {
-        let chunk = match reader.fill_buf() {
-            Ok(chunk) => chunk,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        if chunk.is_empty() {
-            return Ok(match (too_long, line.is_empty()) {
-                (true, _) => Line::TooLong,
-                (false, true) => Line::End,
-                (false, false) => Line::Text,
-            });
-        }
-        let end = chunk.iter().position(|byte| *byte == b'\n');
-        let part = end.and_then(|end| chunk.get(..end)).unwrap_or(chunk);
-        if too_long || line.len() + part.len() > max {
-            too_long = true;
-            line.clear();
-        } else {
-            line.extend_from_slice(part);
-        }
-        let used = end.map_or(chunk.len(), |end| end + 1);
-        reader.consume(used);
-        if end.is_some() {
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            return Ok(if too_long { Line::TooLong } else { Line::Text });
-        }
-    }
-}
-
 /// Collects server-sent events line by line. Only `data` matters to MCP; event names, ids and comments are
 /// passed over.
 // ponytail: lines ending in a bare `\r` (allowed by the SSE standard, used by nobody) are not split.
@@ -348,9 +299,11 @@ pub(crate) struct Sse {
 }
 
 impl Sse {
-    /// Takes one line of the stream. Returns an event's data when the line (an empty one) completes an
+    /// Takes one line of the stream, with or without its line break. Returns an event's data when the line (an empty one) completes an
     /// event that has any, and an error once an event outgrows [`MAX_LINE`].
     pub(crate) fn feed(&mut self, line: &str) -> Result<Option<String>, Error> {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
             return Ok(Some(std::mem::take(&mut self.data)).filter(|data| !data.is_empty()));
         }
@@ -371,8 +324,6 @@ impl Sse {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
 
     fn response(text: &str) -> (u64, Result<Value, Error>) {
@@ -582,30 +533,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lines_are_bounded() {
-        let mut input = io::Cursor::new(b"one\r\n\ntwo-is-too-long\nthree\nlast".to_vec());
-        let mut reader = io::BufReader::with_capacity(4, &mut input);
-        let mut line = Vec::new();
-        let mut seen = Vec::new();
-        loop {
-            match read_line(&mut reader, &mut line, 8).unwrap() {
-                Line::Text => seen.push(String::from_utf8(line.clone()).unwrap()),
-                Line::TooLong => seen.push("<too long>".to_owned()),
-                Line::End => break,
-            }
-        }
-        assert_eq!(seen, ["one", "", "<too long>", "three", "last"]);
-        let mut endless = io::repeat(b'x').take(3 * 1024 * 1024);
-        let mut reader = io::BufReader::new(&mut endless);
-        assert!(matches!(read_line(&mut reader, &mut line, 1024).unwrap(), Line::TooLong));
-        assert!(line.is_empty(), "nothing of an oversized line is kept");
-        assert!(matches!(read_line(&mut reader, &mut line, 1024).unwrap(), Line::End));
-    }
-
     fn events(stream: &str) -> Vec<String> {
         let mut sse = Sse::default();
-        let mut events: Vec<String> = stream.lines().filter_map(|line| sse.feed(line).unwrap()).collect();
+        let mut events: Vec<String> = stream.split_inclusive('\n').filter_map(|line| sse.feed(line).unwrap()).collect();
         events.extend(sse.feed("").unwrap());
         events
     }
@@ -613,7 +543,9 @@ mod tests {
     #[test]
     fn server_sent_events_are_parsed() {
         let stream = ": keep-alive\n\nid: 1\ndata:\n\nevent: message\nid: 2\ndata: {\"a\":\ndata: 1}\nretry: 50\n\ndata:{\"b\":2}\n\nunknown\ndata: tail";
-        assert_eq!(events(stream), ["{\"a\":\n1}", "{\"b\":2}", "tail"]);
+        for stream in [stream.to_owned(), stream.replace('\n', "\r\n")] {
+            assert_eq!(events(&stream), ["{\"a\":\n1}", "{\"b\":2}", "tail"]);
+        }
         assert!(events("").is_empty() && events("\n\n\n: nothing\n\n").is_empty());
 
         let mut sse = Sse::default();

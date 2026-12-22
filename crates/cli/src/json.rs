@@ -32,6 +32,24 @@ pub fn flag(value: &Value, key: &str) -> bool {
     field(value, key).as_bool().unwrap_or(false)
 }
 
+/// The items of the array `key` of `value`; none when it is no array.
+#[must_use]
+pub fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    field(value, key).as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The strings of the array `key` of `value`; anything else in it is passed over.
+#[must_use]
+pub fn strings(value: &Value, key: &str) -> Vec<String> {
+    items(value, key).iter().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// The id of a JSON-RPC request as the key callers name it by.
+#[must_use]
+pub fn request_key(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
 /// Moves `key` out of `value`, leaving `null`.
 pub fn take(value: &mut Value, key: &str) -> Value {
     value.get_mut(key).map(Value::take).unwrap_or_default()

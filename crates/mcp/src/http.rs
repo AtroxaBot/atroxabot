@@ -12,13 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atroxabot_cli::{Line, read_line};
 use serde_json::Value;
 use ureq::http::{Response, Uri};
 
 use crate::{
     conn::{Stop, wait},
     error::Error,
-    proto::{self, Incoming, Line, MAX_LINE, Sse},
+    proto::{self, Incoming, MAX_LINE, Sse},
 };
 
 /// How many redirects (to the same origin) are followed.
@@ -203,14 +204,13 @@ impl Exchange {
     // revisions only) is not done.
     fn read_events(&mut self, response: Response<ureq::Body>, id: u64, abandoned: &AtomicBool) -> Result<Value, Error> {
         let mut reader = BufReader::new(response.into_body().into_reader());
-        let mut line = Vec::new();
         let mut sse = Sse::default();
         loop {
             if abandoned.load(Ordering::Relaxed) {
                 return Err(Error::Stopped);
             }
-            let data = match proto::read_line(&mut reader, &mut line, MAX_LINE).map_err(|error| read_error(&error))? {
-                Line::Text => sse.feed(&String::from_utf8_lossy(&line))?,
+            let data = match read_line(&mut reader, MAX_LINE).map_err(|error| read_error(&error))? {
+                Line::Text(line) => sse.feed(&line)?,
                 Line::TooLong => return Err(Error::Protocol("sent an event that is too large".to_owned())),
                 // The last event may lack its closing empty line.
                 Line::End => Some(sse.feed("")?.ok_or_else(|| Error::Protocol("ended its answer early".to_owned()))?),

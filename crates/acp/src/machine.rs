@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::mem;
 
-use atroxabot_cli::json::{field, text};
-use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
+use atroxabot_cli::json::{field, number, request_key, text};
+use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, INTERNAL_ERROR, METHOD_NOT_FOUND};
 use serde_json::{Value, json};
 
 use crate::parse::{self, Abilities, Asked, Choice, Incoming, Refusal, Settings, opt_text};
@@ -850,7 +850,8 @@ impl Machine {
         }
         let update = field(params, "update");
         // Grok says how full the context is with every update.
-        if let Some(used) = field(field(params, "_meta"), "totalTokens").as_u64().filter(|used| *used > 0) {
+        let used = number(field(params, "_meta"), "totalTokens");
+        if used > 0 {
             out.events.push(Event::Context { used, size: self.settings.window() });
         }
         match text(update, "sessionUpdate").as_str() {
@@ -899,8 +900,7 @@ impl Machine {
                 }
             }
             "usage_update" => {
-                let count = |key: &str| field(update, key).as_u64().unwrap_or_default();
-                let (used, size) = (count("used"), count("size"));
+                let (used, size) = (number(update, "used"), number(update, "size"));
                 if used > 0 || size > 0 {
                     out.events.push(Event::Context { used, size });
                 }
@@ -1005,7 +1005,10 @@ impl Machine {
         let outcome = if stop == "error" {
             let why = field(said, "agentResult").as_str().or_else(|| field(said, "agent_result").as_str());
             let why = why.filter(|why| !why.trim().is_empty()).map(str::to_owned);
-            Err(Refusal { code: -32603, message: why.unwrap_or_else(|| "the turn ended with an error".to_owned()) })
+            Err(Refusal {
+                code: INTERNAL_ERROR,
+                message: why.unwrap_or_else(|| "the turn ended with an error".to_owned()),
+            })
         } else {
             Ok(json!({"stopReason": stop}))
         };
@@ -1035,14 +1038,6 @@ impl Machine {
             commands.retain(|command| !IDLE_COMMANDS.contains(&command.name.as_str()));
         }
         commands
-    }
-}
-
-/// The key a request of the binary is known by to the caller.
-fn request_key(id: &Value) -> String {
-    match id {
-        Value::String(id) => id.clone(),
-        id => id.to_string(),
     }
 }
 
@@ -1365,7 +1360,7 @@ mod tests {
         let mut gone = super::Machine::new(&options, "/work".to_owned());
         gone.hello();
         answer(&mut gone, 1, CAN);
-        let out = refuse(&mut gone, 2, -32603, "session not found");
+        let out = refuse(&mut gone, 2, INTERNAL_ERROR, "session not found");
         assert!(matches!(out.events.as_slice(), [Event::Warning(warning)] if warning.contains("session not found")));
         assert_eq!(methods(&out), ["session/new"]);
         assert!(out.lines[0]["params"].get("sessionId").is_none());
@@ -1620,7 +1615,7 @@ mod tests {
         machine
             .command(Command::Steer(Message { parts: vec![Part::Text("wait".into())], client_id: Some("m2".into()) }));
         // The first is answered as broken off, in whatever way: the turn goes on under the second.
-        assert!(refuse(&mut machine, 3, -32603, "superseded").events.is_empty());
+        assert!(refuse(&mut machine, 3, INTERNAL_ERROR, "superseded").events.is_empty());
         let out = answer(&mut machine, 4, r#"{"stopReason":"end_turn"}"#);
         assert!(matches!(
             out.events.as_slice(),
@@ -1771,7 +1766,7 @@ mod tests {
     fn a_turn_fails_with_what_the_binary_says() {
         let mut machine = open(&Options::default());
         machine.command(say("go", "m1"));
-        let out = refuse(&mut machine, 3, -32603, "upstream unavailable");
+        let out = refuse(&mut machine, 3, INTERNAL_ERROR, "upstream unavailable");
         let failed = Event::TurnCompleted {
             status: TurnStatus::Failed,
             stop_reason: String::new(),
@@ -2082,7 +2077,7 @@ mod tests {
         // One it does not take is not reported: the caller sends it again.
         let steer = Command::Steer(Message { parts: vec![Part::Text("no".into())], client_id: Some("f2".into()) });
         machine.command(steer);
-        assert!(refuse(&mut machine, 5, -32603, "no turn").events.is_empty());
+        assert!(refuse(&mut machine, 5, INTERNAL_ERROR, "no turn").events.is_empty());
         // A message of its own waits for the end of the turn that runs.
         assert_eq!(machine.command(say("next", "m2")), Output::default());
         let out = answer(&mut machine, 3, r#"{"stopReason":"end_turn"}"#);

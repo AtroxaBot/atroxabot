@@ -3,7 +3,7 @@
 //! Nothing here trusts the input: missing or mistyped fields fall back to empty values, unknown messages pass
 //! through as [`Event::Other`], and `serde_json` bounds the nesting depth.
 
-use atroxabot_cli::json::{field, flag, number, opt_text, take, text};
+use atroxabot_cli::json::{field, flag, items, number, opt_text, strings, take, text};
 use atroxabot_cli::preview;
 use serde_json::Value;
 
@@ -70,16 +70,11 @@ impl Init {
     /// all of them loaded.
     #[must_use]
     pub fn plugin_errors(&self) -> Vec<(String, String)> {
-        field(&self.raw, "plugin_errors")
-            .as_array()
-            .map(|errors| {
-                errors
-                    .iter()
-                    .map(|error| (text(error, "plugin"), text(error, "message")))
-                    .filter(|(plugin, why)| !plugin.is_empty() || !why.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+        items(&self.raw, "plugin_errors")
+            .iter()
+            .map(|error| (text(error, "plugin"), text(error, "message")))
+            .filter(|(plugin, why)| !plugin.is_empty() || !why.is_empty())
+            .collect()
     }
 }
 
@@ -298,19 +293,17 @@ const MOST_DETAILS: usize = 512;
 /// lists, the memory files, the MCP tools that are loaded (by their server), and the kinds of messages.
 /// What takes nothing, or has no name, is left out.
 fn context_details(answer: &Value) -> Vec<ContextDetail> {
-    fn list(value: &Value) -> impl Iterator<Item = &Value> {
-        value.as_array().map(Vec::as_slice).unwrap_or_default().iter().take(MOST_DETAILS)
-    }
+    let list = |value, key| items(value, key).iter().take(MOST_DETAILS);
     let detail = |category: &str, name: String, tokens: u64| {
         (!name.is_empty() && tokens > 0).then(|| ContextDetail { category: category.to_owned(), name, tokens })
     };
     let mut details = Vec::new();
-    let skills = list(field(field(answer, "skills"), "skillFrontmatter"));
+    let skills = list(field(answer, "skills"), "skillFrontmatter");
     // A skill is listed even where its line takes next to nothing: its name is what is asked for.
     details.extend(skills.filter_map(|skill| detail("skills", text(skill, "name"), number(skill, "tokens").max(1))));
-    let files = list(field(answer, "memoryFiles"));
+    let files = list(answer, "memoryFiles");
     details.extend(files.filter_map(|file| detail("memory_files", text(file, "path"), number(file, "tokens"))));
-    let loaded = list(field(answer, "mcpTools")).filter(|tool| field(tool, "isLoaded").as_bool() != Some(false));
+    let loaded = list(answer, "mcpTools").filter(|tool| field(tool, "isLoaded").as_bool() != Some(false));
     details.extend(loaded.filter_map(|tool| detail("mcp_tools", text(tool, "serverName"), number(tool, "tokens"))));
     let messages = field(answer, "messageBreakdown");
     let kinds = [
@@ -336,7 +329,7 @@ fn mcp_server(server: &Value) -> Option<McpServerStatus> {
         status: text(server, "status"),
         source: opt_text(server, "source").unwrap_or_else(|| text(server, "scope")),
         error: text(server, "error"),
-        tools: field(server, "tools").as_array().map_or(0, Vec::len),
+        tools: items(server, "tools").len(),
     })
 }
 
@@ -351,7 +344,7 @@ fn info(answer: &Value) -> Info {
             resolved: text(model, "resolvedModel"),
             display_name: text(model, "displayName"),
             description: text(model, "description"),
-            efforts: strings(field(model, "supportedEffortLevels")),
+            efforts: strings(model, "supportedEffortLevels"),
         })
         .filter(|model| !model.value.is_empty())
         .collect();
@@ -360,15 +353,13 @@ fn info(answer: &Value) -> Info {
         models,
         account: Account { email: text(account, "email"), subscription: text(account, "subscriptionType") },
         version: text(answer, "claude_code_version"),
-        commands: commands(field(answer, "commands")),
+        commands: commands(answer),
     }
 }
 
 /// A list of slash commands, as `initialize` and `commands_changed` give it; one without a name is left out.
-fn commands(list: &Value) -> Vec<SlashCommand> {
-    list.as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+fn commands(message: &Value) -> Vec<SlashCommand> {
+    items(message, "commands")
         .iter()
         .take(1024)
         .map(|command| SlashCommand { name: text(command, "name"), description: text(command, "description") })
@@ -383,11 +374,11 @@ fn system(data: Value) -> Parsed {
             session_id: text(&data, "session_id"),
             model: text(&data, "model"),
             cwd: text(&data, "cwd"),
-            tools: strings(field(&data, "tools")),
-            mcp_servers: field(&data, "mcp_servers")
-                .as_array()
-                .map(|servers| servers.iter().map(|server| (text(server, "name"), text(server, "status"))).collect())
-                .unwrap_or_default(),
+            tools: strings(&data, "tools"),
+            mcp_servers: items(&data, "mcp_servers")
+                .iter()
+                .map(|server| (text(server, "name"), text(server, "status")))
+                .collect(),
             permission_mode: text(&data, "permissionMode"),
             api_key_source: text(&data, "apiKeySource"),
             claude_code_version: text(&data, "claude_code_version"),
@@ -437,7 +428,6 @@ fn system(data: Value) -> Parsed {
             })
         }
         "background_tasks_changed" => {
-            let tasks = field(&data, "tasks").as_array().map(Vec::as_slice).unwrap_or_default();
             let task = |entry: &Value| BackgroundTask {
                 task_id: text(entry, "task_id"),
                 task_type: text(entry, "task_type"),
@@ -445,7 +435,9 @@ fn system(data: Value) -> Parsed {
                 ambient: flag(entry, "ambient"),
             };
             // An entry that names no task can be told apart from no other: it is of no use.
-            Event::BackgroundTasks(tasks.iter().map(task).filter(|task| !task.task_id.is_empty()).collect())
+            Event::BackgroundTasks(
+                items(&data, "tasks").iter().map(task).filter(|task| !task.task_id.is_empty()).collect(),
+            )
         }
         // Sent to a host that set CLAUDE_CODE_SDK_READS_SESSION_STATE, as this crate does.
         "session_state_changed" => Event::SessionState(text(&data, "state")),
@@ -461,12 +453,10 @@ fn system(data: Value) -> Parsed {
             tool_name: text(&data, "tool_name"),
             reason: opt_text(&data, "decision_reason").filter(|reason| !reason.trim().is_empty()),
         },
-        "commands_changed" => Event::Commands(commands(field(&data, "commands"))),
+        "commands_changed" => Event::Commands(commands(&data)),
         "session_writes_lost" => Event::WritesLost {
             error_code: text(&data, "error_code"),
-            transcript: field(&data, "lost")
-                .as_array()
-                .is_some_and(|lost| lost.iter().any(|what| what.as_str() == Some("transcript"))),
+            transcript: items(&data, "lost").iter().any(|what| what.as_str() == Some("transcript")),
         },
         _ => Event::Other { kind: "system".into(), subtype, raw: data },
     })
@@ -505,7 +495,7 @@ fn control_request(data: &Value) -> Parsed {
     let request = field(data, "request");
     let subtype = text(request, "subtype");
     if subtype == "elicitation" {
-        let order = strings(field(request, "property_order")).into_iter().take(64).collect();
+        let order = strings(request, "property_order").into_iter().take(64).collect();
         let url = opt_text(request, "url").filter(|_| field(request, "mode").as_str() == Some("url"));
         return Parsed::Event(Event::Elicitation(Elicitation {
             request_id,
@@ -601,14 +591,6 @@ fn model_usage(value: &Value) -> Vec<ModelUsage> {
         .collect();
     used.sort_by(|a, b| a.model.cmp(&b.model));
     used
-}
-
-/// The strings of an array; anything else is skipped.
-fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default()
 }
 
 /// A message's `content`: plain text or a list of blocks.

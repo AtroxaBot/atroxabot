@@ -2,11 +2,9 @@
 //! the official SDK calls an SDK MCP server. The binary is told the server's name in `initialize` and then
 //! sends it MCP's own messages, each in a control request (`mcp_message`) that is answered with MCP's reply.
 
+use atroxabot_cli::METHOD_NOT_FOUND;
 use atroxabot_cli::json::{field, opt_text, text};
 use serde_json::{Value, json};
-
-/// JSON-RPC's code for a method the other side does not have.
-const METHOD_NOT_FOUND: i64 = -32601;
 
 /// The caller's own tools ([`Options::host`](crate::Options::host)).
 #[derive(Debug, Clone, Default, PartialEq)]

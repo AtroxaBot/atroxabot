@@ -143,7 +143,8 @@ pub fn read_line(reader: &mut impl BufRead, cap: usize) -> io::Result<Line> {
         return Ok(Line::End);
     }
     if line.len() <= cap || line.ends_with(b"\n") {
-        return Ok(Line::Text(String::from_utf8_lossy(&line).into_owned()));
+        let text = String::from_utf8(line);
+        return Ok(Line::Text(text.unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned())));
     }
     // The rest of the line goes by without being kept.
     reader.skip_until(b'\n')?;

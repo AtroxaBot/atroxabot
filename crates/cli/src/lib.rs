@@ -31,6 +31,8 @@ pub const CLIENT_NAME: &str = "atroxabot";
 pub const CLIENT_TITLE: &str = "AtroxaBot";
 /// JSON-RPC's code for a method the receiver does not have.
 pub const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC's code for a failure inside the receiver.
+pub const INTERNAL_ERROR: i64 = -32603;
 
 /// Why a binary could not be started, asked or written to.
 #[derive(Debug)]

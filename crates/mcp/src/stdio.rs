@@ -12,13 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atroxabot_cli::{lock, no_window};
+use atroxabot_cli::{Line, lock, no_window, read_line};
 use serde_json::Value;
 
 use crate::{
     conn::{Stop, wait},
     error::Error,
-    proto::{self, Line, MAX_LINE},
+    proto::{self, MAX_LINE},
 };
 
 /// What `cmd.exe` gives a meaning to, plus line breaks. No argument holding one is passed through it.
@@ -187,10 +187,9 @@ fn write_lines(mut stdin: ChildStdin, outgoing: &Receiver<Vec<u8>>) {
 /// chatters while nobody calls it must not fill the queue and block on its own output.
 fn read_messages(stdout: ChildStdout, incoming: &SyncSender<Option<Value>>) {
     let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
     loop {
-        let message = match proto::read_line(&mut reader, &mut line, MAX_LINE) {
-            Ok(Line::Text) => match serde_json::from_slice::<Value>(&line) {
+        let message = match read_line(&mut reader, MAX_LINE) {
+            Ok(Line::Text(line)) => match serde_json::from_str::<Value>(&line) {
                 Ok(message) if message.get("id").is_some_and(|id| !id.is_null()) => Some(message),
                 _ => continue,
             },

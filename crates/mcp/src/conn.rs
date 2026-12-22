@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atroxabot_cli::METHOD_NOT_FOUND;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -187,7 +188,7 @@ impl Conn {
             {
                 Ok(page) => page,
                 // A server without tools is a server with none.
-                Err(Error::Rpc { code: -32601, .. }) => break,
+                Err(Error::Rpc { code: METHOD_NOT_FOUND, .. }) => break,
                 Err(error) => return Err(error),
             };
             cursor = proto::read_tools(server, &page, http, &mut tools);

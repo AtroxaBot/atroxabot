@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::mem;
 
-use atroxabot_cli::json::{field, opt_text, text};
+use atroxabot_cli::json::{field, opt_text, request_key, text};
 use atroxabot_cli::{CLIENT_NAME, CLIENT_TITLE, METHOD_NOT_FOUND};
 use serde_json::{Map, Value, json};
 
@@ -661,7 +661,7 @@ impl Machine {
 
     /// The binary asks something: the caller is asked in turn, or the answer is given at once.
     fn requested(&mut self, id: Value, method: &str, params: Value, out: &mut Output) {
-        let key = parse::request_key(&id);
+        let key = request_key(&id);
         match parse::request(key.clone(), method, params) {
             Asked::Approval(request, reply) => {
                 self.asked.insert(key, (id, reply));
