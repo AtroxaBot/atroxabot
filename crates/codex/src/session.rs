@@ -82,10 +82,11 @@ impl Session {
     /// Starts the Codex binary and returns at once; the handshake and the opening of the thread happen on the
     /// reader thread, and end in an [`Event::Ready`].
     ///
-    /// `on_event` receives everything that arrives, on the reader threads (standard output and standard error;
-    /// never two calls at once), possibly before this function returns. The last event is [`Event::Closed`],
-    /// after which the callback is dropped. It should return quickly and not panic, since nothing else is read
-    /// meanwhile; sending from it is fine, [`Session::close`] would stall it for the grace period.
+    /// `on_event` receives everything that happens, never two calls at once, possibly before this function
+    /// returns: on the reader thread, and on the caller's own for what a call of its brings about. The last
+    /// event is [`Event::Closed`], after which the callback is dropped. It should return quickly and not
+    /// panic, since nothing else is read meanwhile. Answering a request from it is fine; any other call may
+    /// have an event of its own to report, and would wait for the callback it is made from.
     ///
     /// # Errors
     /// [`Error::NotFound`] when no binary is found, [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows,

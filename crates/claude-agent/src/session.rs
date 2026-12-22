@@ -119,10 +119,10 @@ fn leave_host_session(command: &mut std::process::Command, nested: bool) {
 impl Session {
     /// Starts the Claude Code binary and sends the `initialize` control request.
     ///
-    /// `on_event` receives everything that arrives, on the reader threads (standard output and standard error;
-    /// never two calls at once), possibly before this function returns. The last event is [`Event::Closed`],
-    /// after which the callback is dropped. It should return quickly and not panic, since nothing else is read
-    /// meanwhile; sending from it is fine, [`Session::close`] would stall it for the grace period.
+    /// `on_event` receives everything that arrives, on the thread that reads the output, possibly before this
+    /// function returns. The last event is [`Event::Closed`], after which the callback is dropped. It should
+    /// return quickly and not panic, since nothing else is read meanwhile; sending from it is fine,
+    /// [`Session::close`] would stall it for the grace period.
     ///
     /// # Errors
     /// [`Error::NotFound`] when no binary is found, [`Error::BatchScript`] for a `.cmd`/`.bat` path on Windows,

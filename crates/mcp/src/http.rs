@@ -71,7 +71,7 @@ impl Link {
 
     /// POSTs `message` and waits for the answer to request `id` (for a notification, `None`: that the
     /// server took it). The exchange runs on a thread of its own so the wait can end at `deadline` or when
-    /// `stop` asks; a thread left behind ends with its request, at `deadline` at the latest.
+    /// `stop` asks; a thread left behind ends with the POST it is on.
     pub(crate) fn request(
         &mut self,
         message: &Value,

@@ -183,7 +183,8 @@ pub(crate) fn abilities(answer: &Value) -> Abilities {
     }
 }
 
-/// How the session's model and level of thinking are set: the protocol has had more than one way.
+/// The session's model, level of thinking and mode, what each may be, and how it is set: the protocol has
+/// had more than one way.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// The models and levels on offer and in use.

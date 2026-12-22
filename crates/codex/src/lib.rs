@@ -746,7 +746,7 @@ pub enum Error {
     Io(std::io::Error),
     /// The session is closed.
     Closed,
-    /// [`Session::respond`] or [`Session::answer`] named a request that is not pending (unknown, already
+    /// [`Session::respond`], [`Session::answer`] or [`Session::host_answer`] named a request that is not pending (unknown, already
     /// answered, or settled elsewhere) or that takes the other kind of answer.
     UnknownRequest(String),
     /// The binary did not say what it offers; the text says what happened.
