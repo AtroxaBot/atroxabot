@@ -113,7 +113,7 @@ fn read(source: &mut Source, title: &mut String) -> XyChart {
         match word {
             "horizontal" => chart.horizontal = true,
             "vertical" => chart.horizontal = false,
-            _ => source.problem(1, format!("{} is no way to lay a chart", text::clip(word))),
+            _ => source.problem(source.number, format!("{} is no way to lay a chart", text::clip(word))),
         }
     }
     let lines = std::mem::take(&mut source.lines);
@@ -125,6 +125,13 @@ fn read(source: &mut Source, title: &mut String) -> XyChart {
         for problem in said {
             source.problem(line.number, problem);
         }
+    }
+    let longest = chart.series.iter().map(|series| series.values.len()).max().unwrap_or(0);
+    if let Across::Named(names) = &chart.across
+        && names.len() < longest
+    {
+        let last = lines.last().map_or(source.number, |line| line.number);
+        source.problem(last, format!("only the first {} values have a category", names.len()));
     }
     chart
 }
@@ -188,17 +195,21 @@ fn statement(line: &str, chart: &mut XyChart, title: &mut String, said: &mut Vec
     Ok(())
 }
 
-/// `name [inside]`: what stands before the brackets and what stands in them. `None` when there
-/// are no brackets, they are never closed, or something follows them.
-fn bracketed(text: &str) -> Option<(&str, &str)> {
-    // A bracket inside a quoted name is part of the name.
+/// Where the first bracket opens that is not inside a quoted name.
+fn opening(text: &str) -> Option<usize> {
     let mut quoted = false;
-    let open = text.char_indices().find_map(|(at, c)| {
+    text.char_indices().find_map(|(at, c)| {
         if c == '"' {
             quoted = !quoted;
         }
         (c == '[' && !quoted).then_some(at)
-    })?;
+    })
+}
+
+/// `name [inside]`: what stands before the brackets and what stands in them. `None` when there
+/// are no brackets, they are never closed, or something follows them.
+fn bracketed(text: &str) -> Option<(&str, &str)> {
+    let open = opening(text)?;
     let close = text.rfind(']').filter(|close| *close > open)?;
     text[close + 1..].trim().is_empty().then(|| (&text[..open], &text[open + 1..close]))
 }
@@ -206,7 +217,7 @@ fn bracketed(text: &str) -> Option<(&str, &str)> {
 /// An axis: its name, then perhaps categories in brackets (if `named` ones may stand there) or
 /// a range `low --> high`.
 fn axis(rest: &str, named: bool) -> Result<(String, Option<Across>), String> {
-    if rest.contains('[') {
+    if opening(rest).is_some() {
         if !named {
             return Err("only the axis across has categories".to_owned());
         }
@@ -594,7 +605,10 @@ impl XyChart {
                 // Spread over the values as Mermaid does: the first at the low end, the last at the high.
                 let step = (high - low) / (longest.max(2) - 1) as f64;
                 let scale = Scale { low: *low, high: *high, step, ticks: vec![*low, *high] };
-                let numbers = Numbers::of(&scale);
+                // Two places, and more only where that leaves two alike.
+                let mut numbers = Numbers::of(&scale);
+                let places = (1.0 - (step / numbers.unit).log10().floor()).clamp(2.0, 6.0) as usize;
+                numbers.decimals = numbers.decimals.min(places);
                 (0..longest).map(|n| numbers.write(low + step * n as f64)).collect()
             }
         }
@@ -1040,6 +1054,17 @@ mod tests {
         assert_eq!(problems, []);
         assert_eq!((chart.x_name.as_str(), chart.y_name.as_str(), chart.y_range), ("Year", "Count", None));
         assert_eq!(chart.names(), ["2000", "2010", "2020", "2030"]);
+        let (chart, ..) = parsed("xychart\n x-axis 0 --> 100\n line [1, 2, 3, 4]");
+        assert_eq!(chart.names(), ["0", "33.33", "66.67", "100"]);
+        let (chart, ..) = parsed("xychart\n x-axis 0 --> 0.01\n line [1, 2, 3, 4]");
+        assert_eq!(chart.names(), ["0", "0.0033", "0.0067", "0.01"]);
+        // A bracket in a quoted name is the name's.
+        let (chart, _, problems) =
+            parsed("xychart\n x-axis \"Month [2024]\" 1 --> 12\n y-axis \"Revenue [k$]\" 0 --> 100\n bar [1, 2]");
+        assert_eq!((problems, chart.x_name.as_str()), (Vec::new(), "Month [2024]"));
+        assert_eq!((chart.y_name.as_str(), chart.y_range), ("Revenue [k$]", Some((0.0, 100.0))));
+        let (_, _, problems) = parsed("\nxychart sideways\n x-axis [a, b]\n bar [1, 2, 3]");
+        assert_eq!(problems.iter().map(|problem| problem.line).collect::<Vec<_>>(), [2, 4]);
         let (chart, _, _) = parsed("xychart-beta\n horizontal\n y-axis 10 --> 0\n bar [1, 2]");
         assert!(chart.horizontal && chart.names() == ["1", "2"] && chart.y_range == Some((0.0, 10.0)));
     }

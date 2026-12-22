@@ -148,7 +148,8 @@ fn ends(text: &str) -> (String, String) {
 
 /// A point: `Name:::class: [x, y] radius: 10, color: #f00`.
 fn spot(line: &str) -> Result<Spot, String> {
-    let open = line.find('[').ok_or_else(|| format!("did not understand \"{}\"", text::clip(line)))?;
+    // The last: a quoted name may hold one.
+    let open = line.rfind('[').ok_or_else(|| format!("did not understand \"{}\"", text::clip(line)))?;
     let close = line[open..].find(']').map(|end| open + end).ok_or("a point's place is never closed")?;
     let named = line[..open].trim_end().strip_suffix(':').ok_or("a point needs a colon before its place")?;
     let mut parts = named.split(":::");
@@ -443,7 +444,7 @@ mod tests {
             "quadrantChart\n title Reach and engagement\n x-axis Low Reach --> High Reach\n y-axis Low Engagement\n \
              quadrant-1 We should expand\n quadrant-2 Need to promote\n quadrant-3 Re-evaluate\n quadrant-4 May be improved\n \
              Campaign A: [0.3, 0.6]\n Point B:::hot: [0.9, 0.0] radius: 12, color: #ff3300\n \
-             \"Point: C\": [0.7, 0.2] stroke-color: #10f0f0, stroke-width: 5px\n classDef hot color: #109060, radius : 20, stroke-color: #310085",
+             \"Point: C [new]\": [0.7, 0.2] stroke-color: #10f0f0, stroke-width: 5px\n classDef hot color: #109060, radius : 20, stroke-color: #310085",
         );
         assert_eq!(problems, []);
         assert_eq!(title, "Reach and engagement");
@@ -452,7 +453,7 @@ mod tests {
         assert_eq!(chart.quarters[0], "We should expand");
         assert_eq!(chart.quarters[3], "May be improved");
         let names: Vec<(&str, (f32, f32))> = chart.spots.iter().map(|spot| (spot.name.as_str(), spot.at)).collect();
-        assert_eq!(names, [("Campaign A", (0.3, 0.6)), ("Point B", (0.9, 0.0)), ("Point: C", (0.7, 0.2))]);
+        assert_eq!(names, [("Campaign A", (0.3, 0.6)), ("Point B", (0.9, 0.0)), ("Point: C [new]", (0.7, 0.2))]);
         // Its own look wins over its class's; what it does not say comes from the class.
         let b = &chart.spots[1].look;
         assert_eq!(
