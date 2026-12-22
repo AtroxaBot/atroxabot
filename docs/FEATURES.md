@@ -348,7 +348,11 @@ page lists every worktree on disk, with what it holds and how much room it takes
   or press an option's number to pick it, or type an answer of your own. The line for your own answer has
   the number after the last option: press it, or click the line, and the caret is there, where a digit is
   written like any letter (an answer can start with one) and the options' numbers fade, since they are no
-  keys there; Backspace in the empty line goes back to picking. It wraps and grows with a longer answer, six
+  keys there. The line is an option like the others: it is your answer from the moment you go there or speak
+  to it. ↑ and ↓ go through the options and the line (where several may be picked, Space picks), and ↑ on its
+  first line, a click on an option or Backspace in the empty line goes back to picking. Nothing is lost on
+  the way: your words stay in the line, faint, until you come back to them, and a line left empty gives the
+  answer back to what you had picked. It wraps and grows with a longer answer, six
   lines and then it scrolls; Shift+Enter starts a new one. Your dictation keys speak to it. Enter goes on,
   and sends once every question is answered; Tab moves between questions; Esc dismisses. A question's words show as a
   reply's do: what they emphasise, their code, and as links the pages and the files they name (see *Files
@@ -911,6 +915,7 @@ Ctrl on Windows and Linux, Cmd on macOS.
 | 1, 2, 3 … on a question | Pick that option; the number after the last one writes an answer of your own |
 | Ctrl + / Ctrl - | Zoom |
 | Ctrl+Shift+H | Streamer mode on / off, whatever is open |
+| ↑ / ↓ on a question | Through its options and the line for your own answer; where several may be picked, Space picks |
 | Shift+Enter in your own answer to a question | A new line |
 | Enter / Esc while you speak to a text box of the app | Finish and send (or go on) / forget what was said |
 | The keys you chose in Settings, Dictation | In any program: hold to dictate there, a short press to keep listening; Esc forgets it. With AtroxaBot in front they speak to the text box you are in |

@@ -25,6 +25,7 @@ use super::agent_form::AgentForm;
 use super::call::CallView;
 use super::menu::Menu;
 use super::panel::DiffView;
+use super::question::QuestionForm;
 use super::settings::{Adding, Settings, Tab};
 use super::skills::Fetched;
 use super::speech::Engine;
@@ -484,7 +485,8 @@ fn draw_scenes() {
         });
         // The same question with an answer of the user's own being written: it starts with a
         // digit, and the options' numbers, which are no keys in that line, are not shown.
-        let mut own = server(Ask {
+        let tabs = || {
+            Ask {
             id: "q3".into(),
             tool: "AskUserQuestion".into(),
             input: serde_json::json!({ "questions": [
@@ -495,13 +497,28 @@ fn draw_scenes() {
             ]})
             .to_string(),
             ..Ask::default()
-        });
-        if let Some((session, ask)) = own.facing_ask()
-            && own.asks_question(&session, &ask)
-            && let Some(form) = &mut own.question
-        {
-            form.insert("2, as the style guide says");
         }
+        };
+        let answered = |answer: &dyn Fn(&mut QuestionForm)| {
+            let mut shell = server(tabs());
+            if let Some((session, ask)) = shell.facing_ask()
+                && shell.asks_question(&session, &ask)
+                && let Some(form) = &mut shell.question
+            {
+                answer(form);
+            }
+            shell
+        };
+        let own = answered(&|form| form.insert("2, as the style guide says"));
+        // Back at an option, with the words kept; and in the line with nothing written yet, an option picked before.
+        let back = answered(&|form| {
+            form.insert("2, as the style guide says");
+            form.arrow(true);
+        });
+        let line = answered(&|form| {
+            form.arrow(false);
+            form.enter_line();
+        });
         let server_page = server(Ask {
             id: "e2".into(),
             tool: "a page".into(),
@@ -1352,6 +1369,8 @@ fn draw_scenes() {
             ("question", asked),
             ("question-names", names),
             ("question-own", own),
+            ("question-back", back),
+            ("question-line", line),
             ("server-form", server_form),
             ("server-page", server_page),
             ("slash", slash),
