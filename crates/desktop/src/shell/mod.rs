@@ -695,9 +695,9 @@ impl Shell {
         self.current.as_deref() == Some(session)
     }
 
-    /// Whether an agent works in any session, or a call is on.
+    /// Whether an agent works in any session (or subagents it sent do), or a call is on.
     pub fn is_busy(&self) -> bool {
-        self.call.is_some() || self.threads.values().any(|thread| thread.busy)
+        self.call.is_some() || self.threads.values().any(Thread::works)
     }
 
     fn selected_agent(&self) -> Option<&Agent> {
@@ -1646,6 +1646,19 @@ impl Shell {
     fn stop(&mut self, actions: &mut Vec<Action>) {
         if let Some(session) = self.current.clone() {
             self.stop_session(&session, actions);
+        }
+    }
+
+    /// The square of the message box: stops the open session's turn, or between turns the subagents that go
+    /// on. Esc never stops those: their work is not lost to a key that puts so much else away.
+    fn stop_what_works(&mut self, actions: &mut Vec<Action>) {
+        match self.thread() {
+            Some(thread) if !thread.busy => {
+                for helper in thread.helpers() {
+                    self.stop_task(&helper.id, actions);
+                }
+            }
+            _ => self.stop(actions),
         }
     }
 
@@ -4108,6 +4121,48 @@ mod tests {
         assert!(matches!(entries.last(), Some(Entry::Reply(reply)) if reply.blocks.is_empty()));
         shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
         assert!(!shell.is_busy());
+    }
+
+    #[test]
+    fn subagents_that_go_on_after_the_turn_show_as_work_and_can_be_stopped() {
+        let mut shell = Shell::new(Config::default(), vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        shell.start(&mut actions);
+        signed_in(&mut shell);
+        shell.send("Have two helpers look", false, Vec::new(), &mut actions);
+        let session = shell.current.clone().unwrap();
+        let helpers = |ids: &[&str]| AgentEvent::Subagents(ids.iter().map(|&id| id.to_owned()).collect());
+        shell.agent_event(&session, AgentEvent::Text("They are on it.".into()), &mut actions);
+        shell.agent_event(&session, helpers(&["a", "b"]), &mut actions);
+        // While its own turn runs, that is what stops, and they go on.
+        actions.clear();
+        shell.stop_what_works(&mut actions);
+        assert!(matches!(actions[..], [Action::Stop(_)]));
+        shell.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut actions);
+        let works = |shell: &Shell| (shell.threads[&session].works(), shell.is_busy());
+        assert_eq!(works(&shell), (true, true), "the square stays, and the computer awake");
+        // Esc is no way to lose them; the square stops each.
+        actions.clear();
+        shell.stop(&mut actions);
+        assert!(actions.is_empty());
+        shell.stop_what_works(&mut actions);
+        let stopped: Vec<&str> = actions
+            .iter()
+            .map(|action| match action {
+                Action::StopTask { call, .. } => call.as_str(),
+                _ => panic!("nothing else"),
+            })
+            .collect();
+        assert_eq!(stopped, ["a", "b"]);
+        shell.agent_event(&session, helpers(&["b"]), &mut actions);
+        assert_eq!(works(&shell), (true, true));
+        shell.agent_event(&session, helpers(&[]), &mut actions);
+        assert_eq!(works(&shell), (false, false));
+        // A command left running, a server say, is there and no work.
+        let server = AgentEvent::Background { id: "c".into(), what: "pnpm dev".into(), ended: false };
+        shell.agent_event(&session, server, &mut actions);
+        assert!(shell.threads[&session].at_work());
+        assert_eq!(works(&shell), (false, false));
     }
 
     #[test]

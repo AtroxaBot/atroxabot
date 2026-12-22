@@ -14,6 +14,7 @@ use winit::window::CursorIcon;
 use super::agent_form::AgentForm;
 use super::lead_page::LeadRow;
 use super::settings::{Settings, Tab};
+use super::thread::Thread;
 use super::widgets::veiled;
 use super::{Modal, Shell, ago};
 use crate::app::Action;
@@ -351,7 +352,7 @@ impl Shell {
             let hovered = ui.hovered(row) && list.contains(ui.mouse) && !self.dragging();
             let hover = ui.anim(id(("agent", &agent.id)), f32::from(u8::from(hovered)));
             p.rect(row, fade(t.hover, hover * (1.0 - 0.45 * share)), theme::CANVAS_RADIUS);
-            let busy = self.threads.values().any(|thread| thread.busy && thread.session.agent == agent.id);
+            let busy = self.threads.values().any(|thread| thread.works() && thread.session.agent == agent.id);
             let mood = if busy { Mood::Thinking } else { Mood::Idle };
             let face = (row.x + MARKS, row.y + row.h * 0.5);
             orb::agent(p, &agent.portrait, face, 32.0, Self::color_of(agent), mood, ui.motion());
@@ -558,10 +559,9 @@ impl Shell {
         }
         let confirming = self.confirm_delete.as_deref() == Some(session.id.as_str());
         let thread = self.threads.get(&session.id);
-        let working = thread.is_some_and(|thread| thread.busy);
-        // Something runs in the background between its turns (a command, a subagent): a still dot, as that
-        // may take an hour.
-        let waiting = thread.is_some_and(|thread| !thread.busy && thread.at_work());
+        let working = thread.is_some_and(Thread::works);
+        // A command runs in the background between its turns: a still dot, as that may take all day.
+        let waiting = !working && thread.is_some_and(Thread::at_work);
         // Under the face: a pulse while it works, a dot while it waits. One the lead steers has its mark
         // there, which pulses as the dot does.
         let steered = session.led.as_ref().is_some_and(|by| !by.held && lead == Some(by.by.as_str()));

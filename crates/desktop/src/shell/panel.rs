@@ -1020,7 +1020,7 @@ impl Shell {
     }
 
     /// Stops the task the call `call` of the open session started.
-    fn stop_task(&self, call: &str, actions: &mut Vec<Action>) {
+    pub(super) fn stop_task(&self, call: &str, actions: &mut Vec<Action>) {
         if let Some(thread) = self.thread() {
             actions.push(Action::StopTask { session: thread.session.id.clone(), call: call.to_owned() });
         }

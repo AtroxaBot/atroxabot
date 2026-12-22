@@ -255,6 +255,24 @@ fn at_work(call: &ToolUse) -> bool {
     !ended && (call.output.is_none() || !call.activity.is_empty())
 }
 
+/// Three dots that move one after the other, and what they stand for. Returns where they end.
+fn draw_alive(p: &mut Painter, ui: &Ui, (x, y, width): (f32, f32, f32), color: Color, label: &str) -> f32 {
+    let t = p.theme;
+    for dot in 0..3u8 {
+        // Still for less motion: three dots in a row, half lit.
+        let lift = ui.motion().map_or(0.0, |time| {
+            let phase = (time * 1.6 - f32::from(dot) * 0.18).rem_euclid(1.0);
+            (phase * std::f32::consts::PI).sin().max(0.0)
+        });
+        let at = Rect::new(x + f32::from(dot) * 11.0, y + 7.0 - 3.0 * lift, 6.0, 6.0);
+        p.rect(at, mix(t.text_faint, color, if ui.still { 0.5 } else { lift }), 3.0);
+    }
+    let mut label = p.layout(label, theme::SMALL, None);
+    label.truncate(p.fonts, width - 42.0);
+    p.text(&label, x + 42.0, y + 1.0, t.text_faint);
+    y + 30.0
+}
+
 /// A subagent its Claude Code says is at work outside a turn's wait (sent to
 /// the background, or taken up again by a message to it), from whichever
 /// turn started it. It goes with the process: nothing of it is saved.
@@ -766,12 +784,23 @@ impl Thread {
     /// ends or is stopped), which Claude Code answers in a turn of its own
     /// once it ends. Its process is not closed by itself meanwhile.
     pub fn at_work(&self) -> bool {
-        self.busy
-            || !self.background.is_empty()
-            || match &self.working {
-                Some(working) => !working.is_empty(),
-                None => self.live && turn_agents(&self.session.entries, None).into_iter().any(at_work),
-            }
+        !self.background.is_empty()
+            || self.works()
+            || (self.working.is_none()
+                && self.live
+                && turn_agents(&self.session.entries, None).into_iter().any(at_work))
+    }
+
+    /// The subagents its process says are at work outside a turn's wait: after the turn that sent them ended,
+    /// they are all of it that still works.
+    pub fn helpers(&self) -> &[Working] {
+        self.working.as_deref().unwrap_or_default()
+    }
+
+    /// Whether it shows as working: in a turn, or with subagents that go on after one. A command left
+    /// running, which may take all day, only shows as there ([`Thread::at_work`]).
+    pub fn works(&self) -> bool {
+        self.busy || !self.helpers().is_empty()
     }
 
     /// Whether the subagent `call` started is at work. Where its process
@@ -1621,7 +1650,7 @@ impl Thread {
         let live = self.running(call, self.busy);
         y = self.draw_blocks(p, ui, ((base, None), &call.sub, live), (x, y, width), agent, actions);
         if live && call.sub.is_empty() {
-            y = self.draw_working(p, ui, (x, y), agent.color);
+            y = self.draw_working(p, ui, (x, y, width), agent.color);
         }
         if !call.activity.is_empty() {
             let ink = if call.is_error { t.danger } else { t.text_faint };
@@ -1793,11 +1822,21 @@ impl Thread {
         if self.busy && !matches!(entries.last(), Some(Entry::Reply(reply)) if !reply.blocks.is_empty()) {
             // Between two steps of a run that is folded, it is what stands under its line.
             if self.steps.goes_on() {
-                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0), agent.color);
+                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0, width - steps::INDENT), agent.color);
                 y += steps::LINE + steps::AFTER;
             } else {
-                y = self.draw_working(p, ui, (x, y), agent.color);
+                y = self.draw_working(p, ui, (x, y, width), agent.color);
             }
+        } else if !self.busy
+            && let [first, more @ ..] = self.helpers()
+        {
+            // Its last words are not the end of it: who goes on is said under them.
+            let label = match (more.len(), first.label.as_str()) {
+                (0, "") => "A subagent is working".to_owned(),
+                (0, what) => format!("A subagent is working: {what}"),
+                (more, _) => format!("{} subagents are working", more + 1),
+            };
+            y = draw_alive(p, ui, (x, y, width), agent.color, &label);
         }
 
         if let Some(clip) = hidden {
@@ -2031,17 +2070,7 @@ impl Thread {
     }
 
     /// The pulse shown while the agent has not written anything yet.
-    fn draw_working(&mut self, p: &mut Painter, ui: &mut Ui, (x, y): (f32, f32), color: Color) -> f32 {
-        let t = p.theme;
-        for dot in 0..3u8 {
-            // Still for less motion: three dots in a row, half lit.
-            let lift = ui.motion().map_or(0.0, |time| {
-                let phase = (time * 1.6 - f32::from(dot) * 0.18).rem_euclid(1.0);
-                (phase * std::f32::consts::PI).sin().max(0.0)
-            });
-            let at = Rect::new(x + f32::from(dot) * 11.0, y + 7.0 - 3.0 * lift, 6.0, 6.0);
-            p.rect(at, mix(t.text_faint, color, if ui.still { 0.5 } else { lift }), 3.0);
-        }
+    fn draw_working(&self, p: &mut Painter, ui: &Ui, at: (f32, f32, f32), color: Color) -> f32 {
         let seconds = self.started.map_or(0, |started| started.elapsed().as_secs());
         // What the engine says it is doing, else the task in hand, else how long it has been.
         let label = match (self.status.as_str(), self.doing.as_str()) {
@@ -2049,8 +2078,7 @@ impl Thread {
             ("", doing) => doing.to_owned(),
             (status, _) => status.to_owned(),
         };
-        p.label(&label, theme::SMALL, x + 42.0, y + 1.0, t.text_faint);
-        y + 30.0
+        draw_alive(p, ui, at, color, &label)
     }
 
     /// One response of the agent. Returns where it ends.
@@ -2282,10 +2310,10 @@ impl Thread {
             // Between a tool's result and the agent's next words; in a run that is folded, under its line,
             // in the place of the step it was on.
             if before.is_some() && self.steps.goes_on() {
-                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0), agent.color);
+                self.draw_working(p, ui, (x + steps::INDENT, y + 1.0, width - steps::INDENT), agent.color);
                 y += steps::LINE;
             } else {
-                y = self.draw_working(p, ui, (x, y + 2.0), agent.color);
+                y = self.draw_working(p, ui, (x, y + 2.0, width), agent.color);
             }
         }
         y

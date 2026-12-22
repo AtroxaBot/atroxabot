@@ -270,6 +270,8 @@ page lists every worktree on disk, with what it holds and how much room it takes
   - Stop (Esc) stops the turn and puts what waits back in the message box. On a Claude account a
     subagent or a command sent to the background goes on: each is stopped on its own, from its row in
     the side panel.
+  - Subagents that go on after the turn ended still show as work: a line under the reply says who, the
+    message box keeps its square, and a click on it stops them (Esc does not).
   - Stop always ends a turn: one that has not stopped a few seconds later is ended by Stop pressed
     again. The app then lets go of whatever runs it and no longer hears it; an account's process is
     closed, with all it ran in the background, and the next message starts another that takes the
@@ -678,7 +680,7 @@ server-side compaction on its own API, by a request of the app's elsewhere.
   - What Claude Code runs in the background (a command, a monitor), while it runs; its row shows a stop
     under the mouse. The session's Claude Code process stays up for it (and for a subagent still at
     work, whichever turn started it) when you open another session (the sidebar shows a still dot by the
-    session), so it can finish and the agent can answer it. Should the process end anyway (it
+    session, or the moving one while a subagent works), so it can finish and the agent can answer it. Should the process end anyway (it
     stopped, or the session's next message goes with another account), a line in the conversation says
     which task or subagent was stopped with it, and that subagent's card says it was. What a subagent runs in the background is the subagent's: it shows in
     the subagent, not as lines in your conversation. Nothing of it outlives the app.
