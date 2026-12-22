@@ -2,8 +2,7 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use crate::{Error, Options, SystemPrompt};
 
@@ -35,11 +34,6 @@ pub fn find_cli() -> Option<PathBuf> {
     }
     // Relative PATH entries are skipped: they would probe whatever directory the process happens to be in.
     candidates.into_iter().find(|path| path.is_absolute() && path.is_file())
-}
-
-/// A `Command` for the binary at `path`, run directly and without a console window.
-pub(crate) fn command(path: &Path) -> Result<Command, Error> {
-    atroxabot_cli::command(path).map_err(Error::from_cli)
 }
 
 /// Whether `value` holds characters `cmd.exe` interprets. Refused in values that often come from outside

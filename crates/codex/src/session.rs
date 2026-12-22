@@ -13,7 +13,7 @@ use atroxabot_cli::json::{field, text};
 use atroxabot_cli::{Line, dismiss, exit_error, keep_said, lock, read_line, reap, send, stop, strip_ansi, write_line};
 use serde_json::{Value, json};
 
-use crate::cli::{build_args, command};
+use crate::cli::build_args;
 use crate::machine::{Command, Machine, Message, initialize_params, request_line};
 use crate::parse::{self, Incoming, Refusal};
 use crate::{Decision, Error, Event, Info, Input, Model, Options, find_cli};
@@ -64,7 +64,7 @@ fn launch(options: &Options, stderr: Stdio) -> Result<Child, Error> {
         Some(path) => path.clone(),
         None => find_cli().ok_or(Error::NotFound)?,
     };
-    let mut command = command(&path)?;
+    let mut command = atroxabot_cli::command(&path).map_err(Error::from_cli)?;
     command.args(build_args(options)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     // The environment is inherited as it is: the binary signs in from what it finds there and in its own
     // folder, which is none of this crate's business.

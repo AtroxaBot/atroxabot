@@ -103,7 +103,7 @@ pub fn reap(child: &Mutex<Child>, broken: bool) -> Option<i32> {
         // Without its output the process is of no use, and it may never exit by itself.
         let _ = lock(child).kill();
     }
-    while !wait_exit(child, Duration::MAX) {}
+    wait_exit(child, Duration::MAX);
     lock(child).try_wait().ok().flatten().and_then(|status| status.code())
 }
 

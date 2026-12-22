@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use atroxabot_cli::{Line, exit_error, keep_said, lock, read_line, reap, send, stop};
 use serde_json::{Map, Value, json};
 
-use crate::cli::{build_args, command};
-use crate::host::{HostTools, Said, called, response};
+use crate::cli::build_args;
+use crate::host::{HostTools, Said, called, response, success};
 use crate::parse::{Parsed, answer, is_refusal, parse_line};
 use crate::{ElicitationAnswer, Error, Event, Info, McpServerStatus, Options, PlanUsage, find_cli, initialize_request};
 
@@ -130,7 +130,7 @@ impl Session {
     /// [`Error::Io`] when the first write or a reader thread fails.
     pub fn connect(options: &Options, on_event: impl FnMut(Event) + Send + 'static) -> Result<Self, Error> {
         let path = find_cli().ok_or(Error::NotFound)?;
-        let mut command = command(&path)?;
+        let mut command = atroxabot_cli::command(&path).map_err(Error::from_cli)?;
         command.args(build_args(options)?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // The environment is inherited, but for what a Claude Code session the app was started from would hand on.
         leave_host_session(&mut command, std::env::var_os("CLAUDECODE").is_some());
@@ -634,10 +634,7 @@ fn decision_response(request_id: &str, decision: Decision, original_input: Value
             }
         }
     }
-    json!({
-        "type": "control_response",
-        "response": {"subtype": "success", "request_id": request_id, "response": response},
-    })
+    success(request_id, &Value::Object(response))
 }
 
 /// The line that gives the binary a user message.
@@ -665,10 +662,7 @@ fn elicitation_response(request_id: &str, answer: ElicitationAnswer) -> Value {
         ElicitationAnswer::Decline => json!({"action": "decline"}),
         ElicitationAnswer::Cancel => json!({"action": "cancel"}),
     };
-    json!({
-        "type": "control_response",
-        "response": {"subtype": "success", "request_id": request_id, "response": response},
-    })
+    success(request_id, &response)
 }
 
 #[cfg(test)]

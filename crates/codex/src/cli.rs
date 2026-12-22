@@ -4,7 +4,6 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use atroxabot_cli::under;
 
@@ -120,11 +119,6 @@ fn vendored(package: &Path, windows: bool, targets: &[Target]) -> Option<PathBuf
             .map(|root| root.join("vendor").join(triple).join("bin").join(name))
             .find(|path| path.is_file())
     })
-}
-
-/// A `Command` for the binary at `path`, run directly and without a console window.
-pub(crate) fn command(path: &Path) -> Result<Command, Error> {
-    atroxabot_cli::command(path).map_err(Error::from_cli)
 }
 
 /// The binary's arguments for `options`: the `app-server` subcommand (which talks over its standard streams

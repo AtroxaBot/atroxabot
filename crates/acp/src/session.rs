@@ -497,11 +497,10 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
         listen_for_links(stderr, &links);
     });
     spawned.map_err(Error::Io)?;
-    let mut opened = None;
-    let info = probe.ask_all(options, &cwd, &mut opened).map_err(Error::NoInfo)?;
+    let answers = probe.ask_all(options, &cwd).map_err(Error::NoInfo)?;
     // The process is ended before the caller hears of the session: what it kept of it is written by then.
     drop(probe);
-    Ok((info, opened))
+    Ok(answers)
 }
 
 /// Tells `heard` of every sign-in link in what the binary writes to its standard error, until that ends.
@@ -544,8 +543,8 @@ struct Probe {
 }
 
 impl Probe {
-    /// The questions of [`info`], in order.
-    fn ask_all(&mut self, options: &Options, cwd: &str, opened_as: &mut Option<String>) -> Result<Info, String> {
+    /// The questions of [`info`], in order, and the id of the session they were asked in.
+    fn ask_all(&mut self, options: &Options, cwd: &str) -> Result<(Info, Option<String>), String> {
         let said = |refusal: Refusal| refusal.message;
         let can = parse::abilities(&self.ask("initialize", initialize_params(options)).map_err(said)?);
         let open = json!({"cwd": cwd, "mcpServers": []});
@@ -560,13 +559,11 @@ impl Probe {
         let opened = match opened {
             Ok(opened) => opened,
             Err(refusal) if refusal.needs_sign_in() => {
-                return Ok(Info { version: can.version, ..Info::default() });
+                return Ok((Info { version: can.version, ..Info::default() }, None));
             }
             Err(refusal) => return Err(said(refusal)),
         };
         let session = opt_text(&opened, "sessionId").ok_or("it opened a session without naming it")?;
-        // Nothing is said in it: the caller may take it out of the account's history.
-        *opened_as = Some(session.clone());
         let mut settings = Settings::of(&opened);
         let catalog = settings.catalog.clone();
         let mut efforts: Vec<(String, Vec<Effort>)> = Vec::new();
@@ -594,13 +591,8 @@ impl Probe {
                 }
             }
         }
-        Ok(Info {
-            version: can.version,
-            signed_in: true,
-            catalog,
-            efforts,
-            commands: std::mem::take(&mut self.commands),
-        })
+        let commands = std::mem::take(&mut self.commands);
+        Ok((Info { version: can.version, signed_in: true, catalog, efforts, commands }, Some(session)))
     }
 
     fn write(&mut self, message: &Value) -> Result<(), String> {

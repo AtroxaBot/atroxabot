@@ -94,9 +94,14 @@ pub(crate) fn called(id: &Value, said: &str, failed: bool) -> Value {
 
 /// The `control_response` that carries MCP's `reply` to the control request `request_id`.
 pub(crate) fn response(request_id: &str, reply: &Value) -> Value {
+    success(request_id, &json!({"mcp_response": reply}))
+}
+
+/// The `control_response` that answers the control request `request_id` with `response`.
+pub(crate) fn success(request_id: &str, response: &Value) -> Value {
     json!({
         "type": "control_response",
-        "response": {"subtype": "success", "request_id": request_id, "response": {"mcp_response": reply}},
+        "response": {"subtype": "success", "request_id": request_id, "response": response},
     })
 }
 

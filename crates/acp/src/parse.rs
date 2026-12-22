@@ -87,11 +87,10 @@ pub(crate) enum Incoming {
 
 /// Reads one line of the binary's output.
 pub(crate) fn parse_line(line: &str) -> Incoming {
-    let line = line.trim();
-    if line.starts_with(SIGN_IN_LINK) {
+    if is_sign_in_link(line) {
         return Incoming::SignInLink;
     }
-    let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(line) else { return Incoming::Nothing };
+    let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(line.trim()) else { return Incoming::Nothing };
     let id = message.remove("id").filter(|id| !id.is_null());
     let method = match message.remove("method") {
         Some(Value::String(method)) => Some(method),
@@ -113,7 +112,7 @@ pub(crate) fn parse_line(line: &str) -> Incoming {
     }
 }
 
-/// Whether a line of the binary's standard error says that it waits for a sign-in in the browser.
+/// Whether a line of the binary's output, of either kind, says that it waits for a sign-in in the browser.
 pub(crate) fn is_sign_in_link(line: &str) -> bool {
     line.trim_start().starts_with(SIGN_IN_LINK)
 }
