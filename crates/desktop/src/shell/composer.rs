@@ -461,12 +461,8 @@ impl Shell {
         }
         // The input method's text is underlined until committed.
         if let Some(range) = preedit.as_ref().filter(|_| live.is_none()) {
-            for (start, end, y) in layout.line_spans() {
-                let (from, to) = (range.start.max(start), range.end.min(end));
-                if from < to {
-                    let (x0, x1) = (layout.caret(from).0, layout.caret(to).0);
-                    p.rect(Rect::new(origin.0 + x0, origin.1 + y + line_h - 5.0, x1 - x0, 1.5), t.mark, 0.0);
-                }
+            for (x0, x1, y) in layout.selection_spans(range.start, range.end, false) {
+                p.rect(Rect::new(origin.0 + x0, origin.1 + y + line_h - 5.0, x1 - x0, 1.5), t.mark, 0.0);
             }
         }
         if ui.caret_visible() && (selection.is_empty() || preedit.is_some()) && typing {
