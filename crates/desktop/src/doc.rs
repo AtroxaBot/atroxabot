@@ -1295,17 +1295,17 @@ pub fn local_file(src: &str, folder: &Path) -> Option<PathBuf> {
         None if src.contains("://") || src.starts_with("mailto:") => return None,
         None => src,
     };
-    if named.is_empty()
-        || named.starts_with('#')
-        || named.starts_with("\\\\")
-        || named.starts_with("//")
-        || named.starts_with("\\/")
-        || named.starts_with("/\\")
-    {
+    if named.is_empty() || named.starts_with('#') {
         return None;
     }
+    let on_network = |name: &str| name.len() > 1 && name.bytes().take(2).all(|b| matches!(b, b'/' | b'\\'));
     let found = |name: &str| -> Option<PathBuf> {
-        let path = match name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
+        let at_home = name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\"));
+        // Joined to a folder, a path on the network takes its place.
+        if on_network(at_home.unwrap_or(name)) {
+            return None;
+        }
+        let path = match at_home {
             Some(rest) => std::env::home_dir().map(|home| home.join(rest)),
             None if Path::new(name).is_absolute() => Some(PathBuf::from(name)),
             None if folder.as_os_str().is_empty() => None,
@@ -1953,6 +1953,13 @@ mod tests {
             "icon/256.png",
         ] {
             assert_eq!(on_disk(elsewhere, Path::new("")), None, "{elsewhere}");
+        }
+        // One that is there, written as a path on the network is: not looked for, however it is spelled.
+        let there = if cfg!(windows) { format!(r"\\?\{absolute}") } else { format!("/{absolute}") };
+        assert!(Path::new(&there).exists(), "{there}");
+        let encoded = there.replace('\\', "%5C").replace('/', "%2F");
+        for spelled in [there.clone(), encoded.clone(), format!("~/{there}"), format!("~/{encoded}")] {
+            assert_eq!(on_disk(&spelled, Path::new("")), None, "{spelled}");
         }
         // Only pictures: not another file, nor a folder.
         assert_eq!(on_disk("../Cargo.toml", &assets), None);
