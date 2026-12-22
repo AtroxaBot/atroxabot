@@ -2167,7 +2167,8 @@ impl App {
     /// When the window or the shell next has something due, if ever.
     fn window_due(&self) -> Option<Instant> {
         // Unseen, nothing on screen is due: the caret, a tooltip and the next frame wait until it is seen.
-        let seen = !self.unseen() && !self.covered;
+        let away = self.unseen() || self.put_away();
+        let seen = !away && !self.covered;
         let blink = (seen && self.ui.focused)
             .then(|| self.last_frame + Duration::from_secs_f32(self.ui.next_blink().max(0.01)));
         // A tooltip shows once the mouse has rested a moment, with nothing else moving.
@@ -2183,7 +2184,9 @@ impl App {
         // While a frame is put off, waking for the screen any sooner would only spin.
         let screen = blink.into_iter().chain(tip).chain(next_frame).min();
         let screen = screen.map(|at| self.hold.map_or(at, |hold| at.max(hold)));
-        screen.into_iter().chain(self.gpu_retry).chain(self.look_at).chain(due).min()
+        // These are done as a frame is, and one put away gets none: past due, they would only spin.
+        let looks = self.gpu_retry.into_iter().chain(self.look_at).filter(|_| !away);
+        screen.into_iter().chain(looks).chain(due).min()
     }
 
     /// A timer fired: does what the shell has due, and redraws for the caret.
