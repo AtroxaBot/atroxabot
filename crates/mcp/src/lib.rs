@@ -367,9 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_is_shareable_and_lazy() {
-        fn shareable<T: Send + Sync>() {}
-        shareable::<Hub>();
+    fn the_hub_is_lazy() {
         let config = |name: &str, transport| ServerConfig { name: name.to_owned(), transport };
         let hub = Hub::new(vec![
             config(

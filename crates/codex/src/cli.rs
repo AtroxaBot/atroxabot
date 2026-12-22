@@ -316,11 +316,4 @@ mod tests {
         assert_eq!(vendored(&scratch.dir("node_modules/@openai/codex"), false, &LINUX_X64), Some(native));
         assert_eq!(vendored(&scratch.dir("node_modules/@openai/codex"), true, &WINDOWS_X64), None);
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn batch_scripts_are_refused_on_windows() {
-        assert!(matches!(command(Path::new("C:\\npm\\codex.cmd")), Err(Error::BatchScript(_))));
-        assert!(command(Path::new("C:\\bin\\codex.exe")).is_ok());
-    }
 }

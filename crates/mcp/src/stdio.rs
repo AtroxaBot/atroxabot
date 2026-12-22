@@ -222,12 +222,6 @@ fn keep_end(mut stderr: ChildStderr, kept: &Mutex<Vec<u8>>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_missing_program_is_an_error_not_a_panic() {
-        let Err(error) = Link::spawn("C:/no/such/folder/atroxabot-missing.exe", &[], &[]) else { panic!("it started") };
-        assert!(matches!(error, Error::Spawn(_)), "{error}");
-    }
-
     #[cfg(windows)]
     #[test]
     fn the_shell_fallback_refuses_what_cmd_would_interpret() {

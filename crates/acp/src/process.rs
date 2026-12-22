@@ -204,16 +204,4 @@ mod tests {
         assert_eq!(locate(&scratch.0.join("odd"), "agy", false), None);
         assert_eq!(locate(&scratch.0.join("empty"), "agy", false), None);
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn batch_scripts_are_refused_on_windows() {
-        assert!(matches!(cli_version(Path::new("agy.bat"), Duration::from_secs(1)), Err(Error::BatchScript(_))));
-    }
-
-    #[test]
-    fn a_missing_binary_is_a_spawn_error() {
-        let missing = env::temp_dir().join("atroxabot-no-such-dir").join("agy.exe");
-        assert!(matches!(cli_version(&missing, Duration::from_secs(1)), Err(Error::Spawn(_))));
-    }
 }

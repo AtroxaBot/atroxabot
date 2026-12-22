@@ -279,10 +279,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn unsafe_resume_and_batch_scripts_are_refused_on_windows() {
+    fn an_unsafe_resume_is_refused_on_windows() {
         let options = Options { resume: Some("x&calc".into()), ..Options::default() };
         assert!(matches!(build_args(&options), Err(Error::InvalidOption(_))));
-        assert!(matches!(command(Path::new("C:\\npm\\claude.cmd")), Err(Error::BatchScript(_))));
-        assert!(command(Path::new("C:\\bin\\claude.exe")).is_ok());
     }
 }

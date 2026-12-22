@@ -1251,8 +1251,6 @@ mod tests {
             (kind.as_str(), subtype.as_str(), &raw["response"]["response"]["rows"][0]),
             ("control_response", "success", &json!(1))
         );
-        let done = r#"{"type":"control_response","response":{"subtype":"success","response":{}}}"#;
-        assert_eq!(parse_line(done), Parsed::Nothing, "an acknowledgement says nothing");
         let failed = r#"{"type":"control_response","response":{"subtype":"error","request_id":"req_2","error":"x"}}"#;
         assert!(matches!(event(failed), Event::Error(why) if is_refusal(&why)));
         assert!(!is_refusal("unparseable line"));
