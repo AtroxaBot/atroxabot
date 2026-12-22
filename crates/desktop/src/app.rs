@@ -2346,7 +2346,7 @@ fn attachable(picked: Vec<PathBuf>) -> Vec<String> {
     picked.into_iter().map(|path| sent(path).display().to_string()).collect()
 }
 
-/// The files the latest prompt of `session` sends along.
+/// The files the latest prompt of `session` sends along, and who wrote it.
 fn sent_along(session: &Session) -> (Vec<String>, Sender) {
     match session.entries.last() {
         Some(atroxabot_core::Entry::User { files, by, .. }) => (files.clone(), *by),

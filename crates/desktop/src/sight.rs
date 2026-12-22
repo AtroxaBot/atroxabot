@@ -1,5 +1,5 @@
 //! Whether anyone can see the window while it does not have the keyboard, so that what nobody sees is not
-//! drawn. macOS and Wayland say when a window is covered (`WindowEvent::Occluded`); Windows does not, and
+//! drawn. macOS and X11 say when a window is covered (`WindowEvent::Occluded`); Windows does not, and
 //! goes on composing a window that lies under others, so there the windows above it are measured here.
 
 use winit::window::Window;

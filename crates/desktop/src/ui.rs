@@ -212,7 +212,7 @@ impl Ui {
         self.springs.insert(id, (Spring { at, speed: 0.0 }, self.frame));
     }
 
-    /// The colour stored under `id`, blending to `target` as the other one's is asked for.
+    /// The colour stored under `id`, blending to `target` whenever that changes.
     pub fn blend(&mut self, id: u64, target: Color) -> Color {
         std::array::from_fn(|at| self.pull(id.wrapping_add(at as u64), (target[at], target[at]), 0.002).clamp(0.0, 1.0))
     }

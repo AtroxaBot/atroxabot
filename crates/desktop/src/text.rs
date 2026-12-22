@@ -479,8 +479,7 @@ impl TextLayout {
         self.runs[usize::from(glyph.run)].link.checked_sub(1)
     }
 
-    /// The source byte range of each visual line, with its top `y` in
-    /// logical pixels. Used to draw selections.
+    /// The source byte range of each visual line, with its top `y` in logical pixels.
     pub fn line_spans(&self) -> impl Iterator<Item = (usize, usize, f32)> + '_ {
         self.lines
             .iter()

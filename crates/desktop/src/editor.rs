@@ -2,8 +2,6 @@
 //! one-line field is kept here, so that the text stays where it is from one frame to the next.
 //!
 //! Positions are byte offsets that always sit on `char` boundaries.
-//! ponytail: movement is per `char`, not per grapheme cluster; combined
-//! emoji or accents need two presses. Add `unicode-segmentation` if it matters.
 
 use std::ops::Range;
 
