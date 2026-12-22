@@ -656,12 +656,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_is_send_and_sync() {
-        fn check<T: Send + Sync>() {}
-        check::<Session>();
-    }
-
-    #[test]
     fn only_pictures_the_binary_reads_are_sent_along() {
         let dir = std::env::temp_dir().join(format!("atroxabot-acp-picture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

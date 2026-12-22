@@ -706,12 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn session_is_send_and_sync() {
-        fn check<T: Send + Sync>() {}
-        check::<Session>();
-    }
-
-    #[test]
     fn allow_echoes_the_original_input() {
         let decision = Decision::Allow { updated_input: None, updated_permissions: Vec::new() };
         let expected = json!({

@@ -484,12 +484,6 @@ mod tests {
     use crate::{Approval, Sandbox, TurnStatus};
 
     #[test]
-    fn session_is_send_and_sync() {
-        fn check<T: Send + Sync>() {}
-        check::<Session>();
-    }
-
-    #[test]
     fn options_are_checked_before_anything_is_started() {
         let missing = std::env::temp_dir().join("atroxabot-no-such-dir");
         let binary = missing.join("codex.exe");

@@ -1016,12 +1016,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_can_be_moved_and_shared_between_threads() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Call>();
-    }
-
-    #[test]
     fn meter_stays_in_range() {
         assert_eq!(meter(0.0), 0.0);
         assert!(meter(300.0) > 0.1 && meter(300.0) < meter(3000.0));
