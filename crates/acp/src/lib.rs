@@ -31,7 +31,7 @@ use std::path::PathBuf;
 pub use atroxabot_cli::under;
 pub use process::{cli_version, find_binary, run};
 pub use serde_json::Value;
-pub use session::{Session, info};
+pub use session::{Answered, Session, command, info};
 
 /// Which agent is on the other end: each speaks the protocol with an accent of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

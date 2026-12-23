@@ -3,7 +3,8 @@
 //! asking Claude Code (its own `/usage`, through `atroxabot_core::claude_usage`)
 //! gives every window at once: a model's week while another model is used,
 //! and a limit reset on claude.ai. A Codex account is asked by reading it
-//! anew, which brings its limits along.
+//! anew, which brings its limits along. An Antigravity account's replies say
+//! nothing of them: its own `/usage` is all there is.
 //!
 //! The app asks only about an account whose limits are on screen, and
 //! seldom: when the side panel shows them while the window has the user's
@@ -14,13 +15,21 @@
 //! answers from what it fetched in the last minute, so asking sooner gains
 //! nothing.
 //!
-//! Anthropic calls the request experimental. A check that fails leaves the
-//! numbers as the replies last reported them (and they say since when, once
-//! they are old). One Claude Code refuses, or answers in a shape not known
+//! Antigravity is asked more seldom still ([`Shell::show_limits`]): Google's
+//! people had its `/usage` be for a user who looks and not for a timer, and
+//! every question starts the binary. So limits that stay on screen are not
+//! asked about again, however long a turn runs: only when they come on
+//! screen, when the user comes back to the window or opens the statistics
+//! (each at most every ten minutes), and by the refresh icon.
+//!
+//! Anthropic calls the request experimental, and Google documents the
+//! command but not the words of its answer. A check that fails leaves the
+//! numbers as they were last reported (and they say since when, once
+//! they are old). One the tool refuses, or answers in a shape not known
 //! here, is said under them and not made again by itself until the app
-//! starts again: the app needs an update then.
+//! starts again: the app needs an update then, or the tool does.
 
-use atroxabot_core::{Agent, ClaudeError, Connection, ConnectionKind, Limits, PlanCheck, unix_now};
+use atroxabot_core::{Agent, Connection, ConnectionKind, Limits, PlanCheck, PlanError, unix_now};
 
 use super::limits::OutOfLimits;
 use super::{Shell, order_windows};
@@ -33,9 +42,30 @@ pub(super) const RECHECK: u64 = 10 * 60;
 /// statistics: Claude Code answers from what it fetched in the last minute.
 pub(super) const SOON: u64 = 60;
 
-/// What is said under the limits once Claude Code no longer answers the
-/// check as expected.
-pub(super) const CHANGED: &str = "Not checked: Claude Code's /usage has changed.";
+/// Why an account is not asked by itself any more, until the app starts
+/// again or the user asks by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Halted {
+    /// What is said of it under the limits.
+    pub said: &'static str,
+    /// What the tool answered.
+    pub why: String,
+}
+
+impl Halted {
+    /// What `error` means for an account of `kind`; `None` for one that may be gone the next time.
+    fn by(error: PlanError, kind: Option<ConnectionKind>) -> Option<Self> {
+        let antigravity = kind == Some(ConnectionKind::Antigravity);
+        let (said, why) = match error {
+            PlanError::Unknown(why) if antigravity => ("Not checked: Antigravity's /usage has changed.", why),
+            PlanError::Unknown(why) => ("Not checked: Claude Code's /usage has changed.", why),
+            PlanError::Outdated(why) => ("Update Antigravity to see its limits.", why),
+            // It could not be started or did not answer (the app logs why): asked again later.
+            PlanError::Failed(_) => return None,
+        };
+        Some(Self { said, why })
+    }
+}
 
 /// How asking about one account's plan limits goes.
 #[derive(Debug, Clone, Default)]
@@ -45,17 +75,17 @@ pub(super) struct Check {
     asked: u64,
     /// An answer is awaited.
     running: bool,
-    /// Why Claude Code's answer was not one the app knows: only a click
+    /// Why its tool's answer was not one the app knows: only a click
     /// asks it again.
-    changed: Option<String>,
+    halted: Option<Halted>,
 }
 
 impl Check {
     /// Whether to ask again at `now`, the last time being at least `every`
     /// seconds ago (0: whenever). A check the user asks for `by_hand` is
-    /// made even when Claude Code's answer was not understood last time.
+    /// made even when the answer was not understood last time.
     fn due(&self, now: u64, every: u64, by_hand: bool) -> bool {
-        !self.running && (by_hand || self.changed.is_none()) && now.saturating_sub(self.asked) >= every
+        !self.running && (by_hand || self.halted.is_none()) && now.saturating_sub(self.asked) >= every
     }
 }
 
@@ -63,8 +93,9 @@ impl Shell {
     /// Asks where the plan limits of the account `account` stand, when they
     /// were last asked about `every` seconds ago or more (0: at once). Not
     /// while an answer is awaited, of an account that cannot answer (not
-    /// signed in, an API provider), or (unless asked `by_hand`) once Claude
-    /// Code's answer was not understood.
+    /// signed in, an API provider), or (unless asked `by_hand`) once its
+    /// tool's answer was not understood. Antigravity is asked `by_hand` or
+    /// not again within [`RECHECK`].
     pub(super) fn check_limits(&mut self, account: &str, every: u64, by_hand: bool, actions: &mut Vec<Action>) {
         let now = unix_now();
         // Looked at on every frame the panel draws: the cheap part first.
@@ -75,6 +106,9 @@ impl Shell {
             return;
         };
         let check = self.checks.entry(account.to_owned()).or_default();
+        if connection.kind == ConnectionKind::Antigravity && !by_hand && !check.due(now, every.max(RECHECK), false) {
+            return;
+        }
         (check.running, check.asked) = (true, now);
         actions.push(match connection.kind {
             ConnectionKind::Codex => Action::ProbeCodex(Box::new(connection)),
@@ -82,12 +116,34 @@ impl Shell {
         });
     }
 
-    /// Whether the plan limits of `connection` can be asked about: it is a
-    /// Claude or Codex account that is signed in. Antigravity and Grok say nothing
-    /// of an account's limits to a client, and reading them the way its own
+    /// The side panel shows the limits of `connection` while the window has
+    /// the user's attention (called on every such frame): they are asked
+    /// about when they are due. Antigravity's are only as they come on
+    /// screen: ones that stay there are no reason to ask again.
+    pub(super) fn show_limits(&mut self, connection: &Connection, actions: &mut Vec<Action>) {
+        if connection.kind == ConnectionKind::Antigravity {
+            // One not known to be signed in yet did not come on screen: it is asked once it is.
+            if self.limits_shown.as_ref() == Some(&connection.id) || !self.can_check(connection) {
+                return;
+            }
+            self.limits_shown = Some(connection.id.clone());
+        } else {
+            self.limits_shown = None;
+        }
+        self.check_limits(&connection.id, RECHECK, false, actions);
+    }
+
+    /// Whether a tool tells an app the plan limits of an account of `kind`.
+    /// Grok says nothing of them to a client, and reading them the way its own
     /// app does would take its sign-in, which is never the app's to touch.
+    pub(super) fn tells_limits(kind: ConnectionKind) -> bool {
+        matches!(kind, ConnectionKind::ClaudeAgent | ConnectionKind::Codex | ConnectionKind::Antigravity)
+    }
+
+    /// Whether the plan limits of `connection` can be asked about: it is an
+    /// account whose tool tells them, and it is signed in.
     pub(super) fn can_check(&self, connection: &Connection) -> bool {
-        matches!(connection.kind, ConnectionKind::ClaudeAgent | ConnectionKind::Codex) && self.signed_in(connection)
+        Self::tells_limits(connection.kind) && self.signed_in(connection)
     }
 
     /// The window has the user's attention again: limits on screen that may
@@ -115,27 +171,30 @@ impl Shell {
         self.checks.get(account).is_some_and(|check| check.running)
     }
 
-    /// Why Claude Code's answer about the limits of `account` was not
-    /// understood, if it was not.
-    pub(super) fn check_changed(&self, account: &str) -> Option<&str> {
-        self.checks.get(account).and_then(|check| check.changed.as_deref())
+    /// Why the limits of `account` are not asked about by themselves any
+    /// more, if they are not.
+    pub(super) fn check_halted(&self, account: &str) -> Option<&Halted> {
+        self.checks.get(account).and_then(|check| check.halted.as_ref())
     }
 
-    /// Claude Code answered (or could not) where the plan limits of the
-    /// Claude account `account` stand.
-    pub fn limits_checked(&mut self, account: &str, result: Result<PlanCheck, ClaudeError>, actions: &mut Vec<Action>) {
+    /// Claude Code or Antigravity answered (or could not) where the plan
+    /// limits of the account `account` stand.
+    pub fn limits_checked(&mut self, account: &str, result: Result<PlanCheck, PlanError>, actions: &mut Vec<Action>) {
+        let kind = self.config.connection(account).map(|connection| connection.kind);
         let check = self.checks.entry(account.to_owned()).or_default();
         check.running = false;
         match result {
             Ok(PlanCheck::Limits { limits, complete }) => {
-                check.changed = None;
+                check.halted = None;
                 self.take_limits(account, limits, complete, actions);
             }
             // Answered as expected, with nothing to show: asked again later.
-            Ok(PlanCheck::NoPlan | PlanCheck::Unavailable) => check.changed = None,
-            Err(ClaudeError::Unsupported(why)) => check.changed = Some(why),
-            // It could not be started or did not answer (the app logs why): asked again later.
-            Err(_) => {}
+            Ok(PlanCheck::NoPlan | PlanCheck::Unavailable) => check.halted = None,
+            Err(error) => {
+                if let Some(halted) = Halted::by(error, kind) {
+                    check.halted = Some(halted);
+                }
+            }
         }
     }
 
@@ -209,7 +268,7 @@ fn take_check(known: &mut Limits, new: Limits, complete: bool, now: u64) {
 
 #[cfg(test)]
 mod tests {
-    use atroxabot_core::{Agent, AgentEvent, ClaudeInfo, Config, LimitWindow};
+    use atroxabot_core::{AcpInfo, AgentEvent, ClaudeInfo, Config, LimitWindow};
 
     use super::*;
     use crate::shell::limits::Resume;
@@ -271,8 +330,8 @@ mod tests {
         assert!(check.due(100, 0, false), "a click asks at once");
         let running = Check { running: true, ..Check::default() };
         assert!(!running.due(10_000, 0, true), "one at a time");
-        let changed = Check { changed: Some("refused".into()), ..Check::default() };
-        assert!(!changed.due(10_000, RECHECK, false) && changed.due(10_000, 0, true), "only a click asks again");
+        let halted = Check { halted: Halted::by(PlanError::Unknown("refused".into()), None), ..Check::default() };
+        assert!(!halted.due(10_000, RECHECK, false) && halted.due(10_000, 0, true), "only a click asks again");
     }
 
     #[test]
@@ -333,14 +392,73 @@ mod tests {
         assert_eq!(shell.limits[account].windows[1].label, "Fable");
 
         // Claude Code no longer answers as expected: said once, and asked again only by hand.
-        shell.limits_checked(account, Err(ClaudeError::Unsupported("refused".into())), &mut actions);
-        assert_eq!(shell.check_changed(account), Some("refused"));
+        shell.limits_checked(account, Err(PlanError::Unknown("refused".into())), &mut actions);
+        let halted = shell.check_halted(account).expect("said");
+        assert_eq!((halted.said, halted.why.as_str()), ("Not checked: Claude Code's /usage has changed.", "refused"));
         actions.clear();
         shell.check_limits(account, 0, false, &mut actions);
         assert!(actions.is_empty());
         shell.check_limits(account, 0, true, &mut actions);
         assert!(matches!(&actions[..], [Action::CheckLimits(_)]));
         shell.limits_checked(account, Ok(PlanCheck::Unavailable), &mut actions);
-        assert_eq!(shell.check_changed(account), None, "answered as expected again");
+        assert_eq!(shell.check_halted(account), None, "answered as expected again");
+    }
+
+    /// The Antigravity account, as often as `actions` ask about it.
+    fn asked<'a>(actions: &'a [Action]) -> Vec<&'a str> {
+        let account = |action: &'a Action| match action {
+            Action::CheckLimits(connection) => Some(connection.id.as_str()),
+            _ => None,
+        };
+        actions.iter().filter_map(account).filter(|account| *account == "agy").collect()
+    }
+
+    #[test]
+    fn antigravity_is_asked_when_the_user_looks_and_never_by_the_clock() {
+        let mut config = Config::default();
+        let agy = Connection { id: "agy".into(), ..Connection::antigravity("Antigravity") };
+        config.connections.push(agy.clone());
+        let mut shell = Shell::new(config, vec![Agent::new("Scout")], Vec::new());
+        let mut actions = Vec::new();
+        // Not known to be signed in: nothing to ask, and it did not come on screen yet.
+        shell.show_limits(&agy, &mut actions);
+        assert!(asked(&actions).is_empty());
+        let info = AcpInfo { version: "1.6.3".into(), signed_in: true, ..AcpInfo::default() };
+        shell.acp_info("agy", Ok(info));
+        shell.show_limits(&agy, &mut actions);
+        assert_eq!(asked(&actions), ["agy"]);
+        actions.clear();
+        let limits = Limits { at: 5, windows: vec![window("five_hour_gemini", 0.4, 0)], ..Limits::default() };
+        shell.limits_checked("agy", Ok(PlanCheck::Limits { limits, complete: true }), &mut actions);
+        assert_eq!(names(&shell.limits["agy"]), [("five_hour_gemini", 0.4)]);
+
+        // Hours later they still stand on the screen: that alone is no reason to ask.
+        let long_ago = |shell: &mut Shell| shell.checks.get_mut("agy").unwrap().asked -= 3 * 3_600;
+        long_ago(&mut shell);
+        actions.clear();
+        shell.show_limits(&agy, &mut actions);
+        assert!(asked(&actions).is_empty(), "nothing by the clock");
+        // They come on screen again, after another account's: that is a look.
+        shell.show_limits(&Connection::claude_agent(), &mut actions);
+        shell.show_limits(&agy, &mut actions);
+        assert_eq!(asked(&actions), ["agy"]);
+        shell.limits_checked("agy", Err(PlanError::Failed("it did not answer in time".into())), &mut actions);
+        assert_eq!(shell.check_halted("agy"), None, "asked again another time");
+
+        // Coming back to the window soon after asks Claude Code, and not Antigravity.
+        shell.checks.get_mut("agy").unwrap().asked -= SOON + 5;
+        actions.clear();
+        shell.check_limits("agy", SOON, false, &mut actions);
+        assert!(asked(&actions).is_empty(), "each question starts the binary");
+        shell.check_limits("agy", 0, true, &mut actions);
+        assert_eq!(asked(&actions), ["agy"], "the refresh icon asks at once");
+
+        // One too old to say: what helps is said, and it is not asked again by itself.
+        shell.limits_checked("agy", Err(PlanError::Outdated("This one is 1.5.20.".into())), &mut actions);
+        assert_eq!(shell.check_halted("agy").map(|halted| halted.said), Some("Update Antigravity to see its limits."));
+        long_ago(&mut shell);
+        actions.clear();
+        shell.check_limits("agy", RECHECK, false, &mut actions);
+        assert!(asked(&actions).is_empty());
     }
 }

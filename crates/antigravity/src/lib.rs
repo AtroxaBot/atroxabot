@@ -14,13 +14,15 @@
 //! Blocking I/O and std threads only.
 
 mod cli;
+mod usage;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use atroxabot_acp::Dialect;
-pub use atroxabot_acp::{Error, Event, Info, Options, Session};
+pub use atroxabot_acp::{Answered, Error, Event, Info, Options, Session};
 pub use cli::{find_cli, login_args, profile_env, update_args};
+pub use usage::{Limit, Quota, Window, read_quota};
 
 /// `options` with what is Antigravity's own filled in: the binary (`program`), its arguments, and the folder
 /// of the account.
@@ -66,6 +68,27 @@ pub fn info(profile: Option<&Path>, options: Options, timeout: Duration) -> Resu
         cli::forget_conversation(profile, &session);
     }
     Ok(info)
+}
+
+/// What Antigravity's own `/usage` answers for the account whose folder is `profile` (`None`: the user's own):
+/// where its quota stands, for [`read_quota`]. The binary asks Google with its own sign-in and no model takes a
+/// turn, so nothing of the quota is used. It is asked in a session opened for it alone, which is removed again
+/// like that of [`info`]; a binary that does not offer the command is not sent it ([`Answered::text`] is `None`).
+/// Waits at most `timeout` in all.
+///
+/// # Errors
+/// As [`info`]. An account that is not signed in is no error: [`Answered::signed_in`] says so.
+pub fn usage(profile: Option<&Path>, options: Options, timeout: Duration) -> Result<Answered, Error> {
+    let mut options = launch(find_cli().ok_or(Error::NotFound)?, profile, options);
+    // It writes times by the computer's clock: in UTC they can be told anywhere. Windows has no such setting.
+    if !cfg!(windows) {
+        options.env.push(("TZ".to_owned(), "UTC".to_owned()));
+    }
+    let (answered, opened) = atroxabot_acp::command(&options, "usage", timeout)?;
+    if let Some(session) = opened {
+        cli::forget_conversation(profile, &session);
+    }
+    Ok(answered)
 }
 
 #[cfg(test)]

@@ -231,9 +231,9 @@ the terms name suspension of the account as what a breach costs.**
 - AtroxaBot **starts the Antigravity binary you installed, as published** (`agy acp`, which speaks the
   Agent Client Protocol over its standard input and output), found on your `PATH` or where Google's
   installer puts it (`%LOCALAPPDATA%\agy\bin` on Windows, `~/.local/bin` elsewhere). Only the native
-  binary is run, never a `.cmd` launcher. It tells Antigravity it is AtroxaBot, nothing else. Google
-  offers other makers' models only to the editors it lists (JetBrains' IDEs, Android Studio, Zed, Xcode);
-  the app does not say it is one of them, so it is offered what any client is: the Gemini models.
+  binary is run, never a `.cmd` launcher. It tells Antigravity it is AtroxaBot, nothing else. The
+  models are the ones Antigravity offers any client: Google's own, and since late 2026 (seen with 1.6.3)
+  Claude's as well, which it used to keep for the editors it lists.
 - **Installing** is Google's own installer (`irm https://antigravity.google/cli/install.ps1 | iex` on
   Windows, `curl -fsSL https://antigravity.google/cli/install.sh | bash` elsewhere), started by *Install*
   in a terminal you see. The app never downloads or places Antigravity itself. **Updating** is
@@ -249,10 +249,17 @@ the terms name suspension of the account as what a breach costs.**
   Settings asks that only of an account you added, which cannot open a browser; your first account is
   never asked there, so that looking at the settings opens no page you did not ask for. The sign-in
   itself never leaves Antigravity: the app never reads, copies, stores or sends it.
-- **No plan limits.** Antigravity tells a client none. Other apps show them by taking the sign-in out of
-  Antigravity's files and asking Google with it, which Google's terms forbid, so the app does not. What
-  Google allows is asking Antigravity's own `/usage` when you look, never on a timer; the app does not
-  do that yet.
+- **Plan limits.** The side panel and the statistics show where the account's quota stands: five hours and a
+  week for Google's own models, and the same for the Claude and GPT models it offers. The app asks
+  Antigravity's own `/usage` over `agy acp`, which offers it since version 1.5.31 and answers it
+  [without a turn of the model](https://antigravity.google/docs/cli/acp/), so asking uses nothing. Antigravity
+  asks Google with the sign-in it keeps; the app sees only the answer. It is asked **only when you look**:
+  when the limits come on screen, when you come back to the window or open the statistics (each at most every
+  ten minutes), and when you click the refresh icon by them; never on a timer. Each time, Antigravity is
+  started for it in a folder of no project, and the empty conversation that leaves is removed again. Google
+  documents the command, not the words of its answer: should they change, the panel says so. Other apps read
+  the limits by taking the sign-in out of Antigravity's files, which Google's terms forbid, or run
+  `agy usage --json`, which knows only the first account: for another one, its sign-in would have to be copied.
 - **Several accounts**: the first is whoever `agy` is signed in as in your terminal, with its settings
   (`~/.gemini`). Each account you add is a folder of its own (`--gemini-dir`, under
   `~/.atroxabot/antigravity/<id>/`), with its own sign-in, settings and conversations. Antigravity keeps
@@ -300,34 +307,40 @@ the terms name suspension of the account as what a breach costs.**
   Settings, Providers asks anew.
 - **When an account's quota is used up** Antigravity refuses the turn, and the session stops there and
   says so, whatever *When an account runs out* is set to. It neither tries again later nor moves to
-  another account by itself: Google's terms want a person to send every message and forbid changing
-  accounts automatically. You send it on, or move it to another provider, yourself.
+  another account by itself: a person drives every Antigravity session here, and changing accounts to get around a
+  quota is not what an account is for. You send it on, or move it to another provider, yourself.
 
 ### What Google's terms allow
 
-Read on 2026-11-20; they change, so read them again before you rely on this. Nobody at Google has
+Read on 2026-12-23; they change, so read them again before you rely on this. Nobody at Google has
 looked at AtroxaBot or approved it.
 
-**What is written.**
+**What is written.** The terms were rewritten around 1 December 2026, and say now what was argued about before.
 
-- [Antigravity's Additional Terms](https://antigravity.google/terms), section 6, forbid "using the
-  Service in connection with products not provided by us", and say: "Using third party software, tools,
-  or services to access the Service (e.g. using OpenClaw with Antigravity OAuth) is a breach of this
-  Agreement", for which an Antigravity or Gemini CLI account may be suspended or ended. The terms do not
-  mention `agy acp`, editors or the Agent Client Protocol.
-- [Antigravity's FAQ](https://antigravity.google/docs/faq) says the same of other coding agents used
-  with an Antigravity login, says that wrapping `agy` inside another coding agent or app and switching
-  accounts automatically are not supported on consumer plans, and names an API key (Google AI Studio or
-  Gemini Enterprise) as the way to use Gemini from another maker's agent.
+- [Antigravity's Additional Terms](https://antigravity.google/terms), section 6, still forbid using
+  "entitlements or credentials (such as OAuth tokens)" of the service outside it, "modifying or bypassing the
+  Antigravity runtime", making it "a raw model proxy", and "sharing, pooling, or reselling individual
+  entitlements across multiple users". They now say that "running the unmodified Antigravity harness through
+  its supported interfaces" is permitted, and give as examples "wrapping it with a third-party user interface
+  (e.g., via agent client protocol)", calling it as a tool or subagent from another harness, and "using the
+  Antigravity CLI in headless mode". A breach may cost the Antigravity access, with a way to appeal, and not
+  the Google account.
+- [Antigravity's FAQ](https://antigravity.google/docs/faq) says the same: a third-party interface over the
+  Agent Client Protocol and `agy -p` are permitted, the sign-in inside other software is not. What it said
+  before of changing accounts automatically is no longer there, and nothing else allows it.
 - Google's page on [`agy acp`](https://antigravity.google/docs/ide/extensions/acp/) says "Any ACP client
   can launch Antigravity CLI", that it uses the sign-in you made with `agy` or `agy acp --login`, and
   that without one "the client can ask you to sign in" with `oauth-personal` (a Google account in the
-  browser), a Gemini API key (`GEMINI_API_KEY`) and others. It lists the flags the app passes, and the
-  editors that are offered other makers' models. See also
-  [the CLI's page](https://antigravity.google/docs/cli/acp/).
+  browser), a Gemini API key (`GEMINI_API_KEY`) and others. It lists the flags the app passes, and names
+  `/usage` among the commands, "to view session token usage, context usage, and account quota without
+  consuming a model turn". See also [the CLI's page](https://antigravity.google/docs/cli/acp/).
 
-**How these have been explained.** Read to the letter, section 6 forbids every app that is not
-Google's; the page on `agy acp` invites any client. People answering for the project on
+**What the app holds itself to is stricter**, and stays so until its owner decides otherwise: a person drives
+every session, and no account is changed by itself. The table below was made under the older terms, and says
+where the new ones differ.
+
+**How the older terms were explained.** Read to the letter, they forbade every app that is not
+Google's, while the page on `agy acp` invited any client. People answering for the project on
 [its issue tracker](https://github.com/google-antigravity/antigravity-cli/issues/1493) and on
 [Google's developer forum](https://discuss.ai.google.dev/t/personal-app-using-the-official-agy-acp-binary-with-google-ai-pro-permitted/198889)
 ([more](https://discuss.ai.google.dev/t/is-a-desktop-app-that-runs-the-official-agy-acp-for-several-supervised-coding-tasks-allowed-on-a-personal-plan/199703),
@@ -352,12 +365,13 @@ way, or only for those named, was asked there twice and not answered.
 | --- | --- | --- |
 | One person's own app starting the unmodified `agy acp` and talking to it, with that person driving each session | Allowed; no approval or listing needed | This is what it does |
 | The sign-in: `agy acp --login`, or the client asking for `oauth-personal` | Allowed | Both, see *Signing in* above |
-| Reading Antigravity's stored sign-in, or using it outside the binary (how other apps read plan limits) | Forbidden | Never |
-| Asking Antigravity's own `/usage` | Allowed when the user looks, not on a timer | Not done yet |
+| Reading Antigravity's stored sign-in, or using it outside the binary (how other apps read plan limits) | Forbidden, then and now | Never |
+| Asking `/usage` over `agy acp` | A supported interface, so permitted; Google's page describes it. On a timer: not said | When the user looks, never on a timer, see *Plan limits* |
+| Running `agy -p "/usage"` for the limits | [Not supported](https://discuss.ai.google.dev/t/tos-clarification-read-only-agy-p-usage-credits-from-acp-clients-or-native-quota-surface/203283) in November; the new terms permit headless mode, and [asked about it](https://discuss.ai.google.dev/t/third-party-acp-chat-integration-and-quota-reporting-under-revised-section-6/208377) nobody has answered | Not done |
 | Several sessions at once, each started by the user | Allowed; they share one quota | Yes |
-| Messages nobody sent: a session that goes on by itself, a loop, something that runs unattended | Forbidden with a Google account sign-in | An Antigravity session never goes on by itself, see *When an account's quota is used up* |
-| Changing accounts automatically | Forbidden | Never: you choose the account |
-| Antigravity as the engine behind another coding agent | Forbidden | Nothing in the app does this |
+| Messages nobody sent: a session that goes on by itself, a loop, something that runs unattended | Forbidden with a Google account sign-in; the new terms permit headless mode | An Antigravity session never goes on by itself, see *When an account's quota is used up* |
+| Changing accounts automatically | Forbidden; the new terms do not mention it | Never: you choose the account |
+| Antigravity as the engine behind another coding agent | Forbidden; the new terms permit calling it as a tool or subagent, not as a raw model proxy | Nothing in the app does this |
 | An agent that works without asking each time (auto mode, permission rules) | Allowed in a session of your own | The agent's autonomy, see *Approvals* |
 | A commercial plugin for another kind of program that downloads `agy` and uses it as its engine | Forbidden, also with the binary unmodified | The app is free and open source, installs nothing itself, and is for the same work `agy` is: but it is not a code editor, which is what `agy acp` was said to be for |
 | Instructions of the app's added to Antigravity's system prompt | Asked, not answered | The agent's own instructions are added |
@@ -370,8 +384,8 @@ your own risk. The way Google names for apps that are not its own carries none: 
 provider, with a key from Google AI Studio.
 
 `crates/antigravity` is the transport. It is written from the Agent Client Protocol, from Google's pages
-above and from how other clients drive `agy acp`, and **has not been run against the real binary yet**:
-expect rough edges.
+above and from how other clients drive `agy acp`. What an account offers and where its quota stands were asked
+of the real binary (1.6.3); **a whole session has not been run against it yet**: expect rough edges.
 
 ## Grok Build accounts
 

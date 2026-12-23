@@ -42,6 +42,7 @@ pub mod notes;
 mod openai;
 mod pattern;
 pub mod picture;
+mod plan;
 pub mod process;
 pub mod pull;
 mod responses;
@@ -68,8 +69,8 @@ pub use atroxabot_codex::{
     Account as CodexAccount, Error as CodexError, Info as CodexInfo, Model as CodexModel, RateLimits as CodexLimits,
 };
 pub use claude::{
-    ClaudeAgent, PlanCheck, SYNTHETIC, TerminalCommand, claude_connectors, claude_info, claude_install, claude_login,
-    claude_update, claude_usage, find_claude,
+    ClaudeAgent, SYNTHETIC, TerminalCommand, claude_connectors, claude_info, claude_install, claude_login,
+    claude_update, find_claude,
 };
 pub use client::{Amount, Balance, Client, Model};
 pub use codex::{CodexAgent, codex_info, codex_install, codex_limits, codex_login, codex_update, find_codex};
@@ -79,6 +80,7 @@ pub use error::{Error, Result};
 pub use grok::{connect_grok, find_grok, grok_install, grok_update};
 pub use known::{KnownModel, KnownModels, load_models, save_models};
 pub use mcp::{McpHub, claude_mcp_config};
+pub use plan::{PlanCheck, PlanError, plan_usage};
 pub use responses::{Usage, Wire};
 pub use session::{
     Block, Choice, ContextPart, Entry, Fork, Kept, Lead, Led, Reply, SearchHit, Sender, Session, SessionStore,

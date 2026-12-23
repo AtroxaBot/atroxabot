@@ -470,8 +470,8 @@ Each session has its own provider, model and effort.
   A model's own week (Fable's, say) stops only that model: an account whose Fable week is full still has
   usage for Opus, so a session on Opus neither waits for it nor passes it over.
 
-  An Antigravity account's session always stops, whatever is chosen here: Google's terms want a person
-  to send every message, and forbid changing accounts automatically (see
+  An Antigravity account's session always stops, whatever is chosen here: a person sends
+  every message there, and no account is changed by itself (see
   [Antigravity accounts](ACCOUNTS.md#antigravity-accounts)). A Grok Build account's does too, until xAI says
   otherwise (see [Grok Build accounts](ACCOUNTS.md#grok-build-accounts)).
 
@@ -502,9 +502,12 @@ Each session has its own provider, model and effort.
   it starts again. A used-up window says *Limit reached* and when it starts over. A session that runs
   into a limit says so in its conversation, and in the row above its message box when it waits; no notice
   is put over the session for it. A Codex account's limits show the same way, as Codex reports
-  them (when the app starts, with each turn, and when they are asked about as above). An Antigravity or
-  Grok Build account shows none (see [Antigravity accounts](ACCOUNTS.md#antigravity-accounts) and
-  [Grok Build accounts](ACCOUNTS.md#grok-build-accounts)).
+  them (when the app starts, with each turn, and when they are asked about as above). An Antigravity
+  account shows two groups, Gemini's models and the Claude and GPT ones, each with its 5 hours and its week,
+  from Antigravity's own `/usage` (version 1.5.31 or newer), which uses nothing either. Its replies say nothing
+  of them, and every question starts Antigravity, so it is asked only as the limits come on screen, when you
+  come back to the window or open the statistics (at most every ten minutes), and by the refresh icon. A Grok
+  Build account shows none (see [Grok Build accounts](ACCOUNTS.md#grok-build-accounts)).
 - **Balance.** A provider that sells from a balance paid in advance and says what is left of it
   (DeepSeek's own API) shows it in the side panel, under what the session used, for the provider the top
   bar names: the amount in the account's own currency, as the provider gave it, with what was paid in and

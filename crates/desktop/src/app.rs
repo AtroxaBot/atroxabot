@@ -24,8 +24,8 @@ use atroxabot_core::worktree;
 use atroxabot_core::{
     AcpAgent, AcpError, AcpInfo, Agent, AgentEvent, ApiEngine, Balance, ClaudeAgent, ClaudeError, ClaudeInfo,
     ClaudeMcpServer, Client, CodexAgent, CodexError, CodexInfo, Config, Connection, ConnectionKind, Control, Error,
-    FollowUp, Kept, KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, Records, SearchHit, Sender, Session,
-    SessionStore, SessionSummary, Verdict,
+    FollowUp, Kept, KnownModels, Limits, McpHub, McpServer, Model, PlanCheck, PlanError, Records, SearchHit, Sender,
+    Session, SessionStore, SessionSummary, Verdict,
 };
 use atroxabot_voice::{Call, CallEvent, CallOptions, DictationEvent, VoiceConfig};
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -154,12 +154,12 @@ pub enum WorkerEvent {
         /// Its models and whether it is signed in, or why it could not be asked.
         result: Result<AcpInfo, AcpError>,
     },
-    /// Claude Code said (or could not say) where a Claude account's plan limits stand.
+    /// Claude Code or Antigravity said (or could not say) where an account's plan limits stand.
     LimitsChecked {
         /// The account's connection id.
         connection: String,
         /// Its plan's windows, or why it could not say.
-        result: Result<PlanCheck, ClaudeError>,
+        result: Result<PlanCheck, PlanError>,
     },
     /// An API provider said (or could not say) what its account has left to spend.
     BalanceChecked {
@@ -1235,7 +1235,7 @@ impl App {
             }
             WorkerEvent::LimitsChecked { connection, result } => {
                 match &result {
-                    Err(e) => log::error(format!("Claude Code could not say where a plan's limits stand: {e}")),
+                    Err(e) => log::error(format!("An account could not say where its plan's limits stand: {e}")),
                     Ok(PlanCheck::Unavailable) => {
                         log::error("Claude Code could not get a plan's limits from Anthropic");
                     }
@@ -1461,7 +1461,7 @@ impl App {
                 connection: connection.id.clone(),
             }),
             Action::CheckLimits(connection) => self.spawn(move || WorkerEvent::LimitsChecked {
-                result: atroxabot_core::claude_usage(&connection),
+                result: atroxabot_core::plan_usage(&connection, platform::from_local),
                 connection: connection.id.clone(),
             }),
             Action::CheckBalance(connection) => self.spawn(move || WorkerEvent::BalanceChecked {

@@ -23,6 +23,7 @@ use crate::config::Connection;
 use crate::elicit::Form;
 use crate::engine::{AgentEvent, Ask, FollowUp, LimitWindow, Limits, QUESTION_TOOL, Verdict, headline};
 use crate::lead;
+use crate::plan::PlanCheck;
 use crate::responses::Usage;
 #[cfg(test)]
 use crate::session::TodoState;
@@ -73,25 +74,6 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// not one of them.
 const TURN_WINDOWS: [&str; 4] = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"];
 
-/// What asking Claude Code where an account's plan limits stand came to.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PlanCheck {
-    /// Where they stand now.
-    Limits {
-        /// The windows, named as the replies name them; no status is said.
-        limits: Limits,
-        /// Whether every window is in them. Otherwise Claude Code answered
-        /// from what it kept, which says nothing of the models' own weeks.
-        complete: bool,
-    },
-    /// Plan limits do not apply to how Claude Code signs in to the account:
-    /// an API key or a cloud provider.
-    NoPlan,
-    /// Claude Code could not get them just now: Anthropic's usage page did
-    /// not answer, or asked it to wait.
-    Unavailable,
-}
-
 /// Where the plan limits of the Claude account `connection` stand, as
 /// Claude Code's own `/usage` shows them: Claude Code asks Anthropic with its
 /// own sign-in, and no message is sent, so nothing is used. It is started in
@@ -104,7 +86,7 @@ pub enum PlanCheck {
 /// (Anthropic calls it experimental) or answers it in a shape not known
 /// here; otherwise it is not installed, could not be started, or did not
 /// answer in time.
-pub fn claude_usage(connection: &Connection) -> Result<PlanCheck, sdk::Error> {
+pub(crate) fn claude_usage(connection: &Connection) -> Result<PlanCheck, sdk::Error> {
     /// Held while Claude Code is asked: checks of several accounts (the
     /// statistics ask every one) start one Claude Code after another, not all at once.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
