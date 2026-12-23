@@ -974,6 +974,51 @@ fn open_terminal(terminals: &[(&str, &[&str])], line: &str) -> io::Result<()> {
     Err(last)
 }
 
+/// The moment this computer's clock shows (or will, or did) `written`, a local time written as Unix seconds as if
+/// it were UTC, in real Unix seconds: summer time counts as it does on that day. `None` where that cannot be
+/// told; elsewhere than on Windows nothing asks, as a tool there can be told to write its times in UTC.
+#[cfg(target_os = "windows")]
+pub fn from_local(written: u64) -> Option<u64> {
+    use std::ffi::c_void;
+
+    /// 100-nanosecond steps since 1601.
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    /// `SYSTEMTIME`: a date and a time of day, in eight numbers.
+    type SystemTime = [u16; 8];
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(time: *const FileTime, out: *mut SystemTime) -> i32;
+        fn TzSpecificLocalTimeToSystemTime(zone: *const c_void, local: *const SystemTime, out: *mut SystemTime) -> i32;
+        fn SystemTimeToFileTime(time: *const SystemTime, out: *mut FileTime) -> i32;
+    }
+    /// The seconds from 1601 to 1970.
+    const EPOCH: u64 = 11_644_473_600;
+    const STEPS: u64 = 10_000_000;
+
+    let steps = written.checked_add(EPOCH)?.checked_mul(STEPS)?;
+    let from = FileTime { low: steps as u32, high: (steps >> 32) as u32 };
+    let (mut local, mut utc, mut to) = (SystemTime::default(), SystemTime::default(), FileTime::default());
+    // SAFETY: every pointer is to a live value of the layout the call takes; a null zone is the one in use.
+    let told = unsafe {
+        FileTimeToSystemTime(&raw const from, &raw mut local) != 0
+            && TzSpecificLocalTimeToSystemTime(std::ptr::null(), &raw const local, &raw mut utc) != 0
+            && SystemTimeToFileTime(&raw const utc, &raw mut to) != 0
+    };
+    let steps = (u64::from(to.high) << 32) | u64::from(to.low);
+    if told { (steps / STEPS).checked_sub(EPOCH) } else { None }
+}
+
+/// See the one for Windows.
+#[cfg(not(target_os = "windows"))]
+pub fn from_local(_written: u64) -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod telling {
     use super::*;
@@ -1133,6 +1178,23 @@ mod terminal {
         let _ = std::fs::remove_dir_all(&dir);
         opened.expect("the first one that is there is started");
         assert!(!left, "it ended and nothing waited for it");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod clock {
+    use super::from_local;
+
+    #[test]
+    fn a_local_time_is_told_as_its_own_day_has_it() {
+        // Noon on a day in winter and on one in summer, wherever this computer is: no zone is further from UTC
+        // than 14 hours, and all are off it by whole quarters of an hour.
+        for noon in [1_798_027_200_u64, 1_782_302_400] {
+            let real = from_local(noon).expect("told");
+            assert!(real.abs_diff(noon) <= 14 * 3_600 && real.abs_diff(noon).is_multiple_of(900), "{noon}: {real}");
+            assert_eq!(from_local(noon + 60), Some(real + 60));
+        }
+        assert_eq!(from_local(u64::MAX), None);
     }
 }
 

@@ -94,7 +94,7 @@ impl Shell {
     }
 
     /// Whether a person has to send every message of a session on the
-    /// provider `connection`: an Antigravity account, by Google's terms
+    /// provider `connection`: an Antigravity account, by the app's reading of Google's terms
     /// ("What Google's terms allow" in `docs/ACCOUNTS.md`), and a Grok Build
     /// account, held to the same until xAI's terms say otherwise ("What xAI's
     /// terms allow" there). Such a session never goes on by itself after a usage limit,
@@ -529,29 +529,33 @@ impl Shell {
     }
 }
 
-/// The model a window of a plan's limits counts alone, by the word its
-/// family goes by in a model's name (`opus`, `fable`); `None` for a window of
+/// The models a window of a plan's limits counts alone, by the word each
+/// family goes by in a model's name (`opus`, `fable`; `claude` and `gpt` for
+/// Antigravity's "Claude and GPT"); none for a window of
 /// the whole plan. Claude Code's own `/usage` calls
 /// `seven_day_overage_included` the week of Fable, as the side panel does.
-fn window_model(window: &LimitWindow) -> Option<String> {
-    let scoped = if !window.label.is_empty() && window.name.starts_with("seven_day") {
+fn window_models(window: &LimitWindow) -> Vec<String> {
+    let named = ["seven_day", "five_hour"].iter().any(|length| window.name.starts_with(length));
+    let scoped = if !window.label.is_empty() && named {
         window.label.as_str()
     } else {
         match window.name.as_str() {
             "seven_day_overage_included" => "fable",
             // Not a model's: what apps signed in with the account use.
-            "seven_day_oauth_apps" => return None,
-            name => name.strip_prefix("seven_day_")?,
+            "seven_day_oauth_apps" => "",
+            name => name.strip_prefix("seven_day_").unwrap_or_default(),
         }
     };
-    scoped.split(|c: char| !c.is_alphanumeric()).find(|word| !word.is_empty()).map(str::to_lowercase)
+    let family = |name: &str| name.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).map(str::to_lowercase);
+    scoped.split(" and ").filter_map(family).collect()
 }
 
 /// Whether `window` stops `model`, a full model name in lowercase: one of
-/// the whole plan stops every model, a model's own week only that model.
+/// the whole plan stops every model, one of some models only those.
 /// Every window stops a model that is not known (empty).
 fn stops(window: &LimitWindow, model: &str) -> bool {
-    window_model(window).is_none_or(|family| model.is_empty() || model.contains(&family))
+    let models = window_models(window);
+    models.is_empty() || model.is_empty() || models.iter().any(|family| model.contains(family))
 }
 
 /// Until when an account whose limits are `limits` is out of usage for
@@ -955,7 +959,7 @@ mod tests {
     fn a_window_stops_the_models_it_counts() {
         let now = 1_000;
         let named = |name: &str, label: &str| LimitWindow { label: label.into(), ..window(name, 1.0, now + 500) };
-        let family = |name: &str, label: &str| window_model(&named(name, label));
+        let family = |name: &str, label: &str| window_models(&named(name, label)).into_iter().next();
         assert_eq!(family("five_hour", ""), None);
         assert_eq!(family("seven_day", ""), None);
         assert_eq!(family("seven_day_oauth_apps", ""), None);
@@ -964,6 +968,12 @@ mod tests {
         assert_eq!(family("seven_day_overage_included", "Fable 2").as_deref(), Some("fable"));
         assert_eq!(family("seven_day_fable_2", "").as_deref(), Some("fable"));
         assert_eq!(family("monthly_cap", "Credits"), None, "a cap with a label is the whole plan's");
+
+        // Antigravity's groups of models: a full one leaves the other's models going.
+        let (gemini, others) =
+            (named("five_hour_gemini", "Gemini"), named("five_hour_claude_and_gpt", "Claude and GPT"));
+        let stopped = |window: &LimitWindow| ["gemini-4-neon", "claude-opus-5-5", "gpt-6"].map(|m| stops(window, m));
+        assert_eq!((stopped(&gemini), stopped(&others)), ([true, false, false], [false, true, true]));
 
         let refused = |kind: &str, windows: Vec<LimitWindow>| Limits {
             at: now,

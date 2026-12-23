@@ -17,8 +17,8 @@ use atroxabot_core::worktree;
 use atroxabot_core::{
     AcpCatalog, AcpEffort, AcpError, AcpInfo, AcpModel, Agent, AgentEvent, Amount, Ask, Autonomy, Balance, Block,
     ClaudeError, ClaudeInfo, ClaudeMcpServer, ClaudeModel, CodexAccount, CodexError, CodexInfo, CodexModel, Config,
-    Connection, ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, Reply, Session,
-    Spent, ToolUse, Usage, VoiceSettings, Worktree, unix_now,
+    Connection, ConnectionKind, ContextPart, Entry, LimitWindow, Limits, McpServer, Model, PlanCheck, PlanError, Reply,
+    Session, Spent, ToolUse, Usage, VoiceSettings, Worktree, unix_now,
 };
 use atroxabot_voice::CallState;
 
@@ -423,7 +423,32 @@ fn draw_scenes() {
         let account = Connection::CLAUDE_AGENT;
         changed.limits_checked(account, Ok(PlanCheck::Limits { limits: checked, complete: true }), &mut Vec::new());
         let refused = "control request req_2 failed: Unsupported control request subtype: get_usage";
-        changed.limits_checked(account, Err(ClaudeError::Unsupported(refused.into())), &mut Vec::new());
+        changed.limits_checked(account, Err(PlanError::Unknown(refused.into())), &mut Vec::new());
+        // A session on Antigravity, whose groups of models have limits of their own; not asked yet; and one too
+        // old to say.
+        let on_antigravity = |check: Option<Result<Vec<LimitWindow>, PlanError>>| {
+            let mut on = delegate(None);
+            on.swap_provider("agy", &mut Vec::new());
+            let limits = |windows| Limits { at: unix_now() - 60, windows, ..Limits::default() };
+            if let Some(check) = check {
+                let check = check.map(|windows| PlanCheck::Limits { limits: limits(windows), complete: true });
+                on.limits_checked("agy", check, &mut Vec::new());
+            }
+            on
+        };
+        let short = |name: &str, used: f64, label: &str, resets: u64| LimitWindow {
+            resets: if resets == 0 { 0 } else { unix_now() + resets },
+            ..week(name, used, label)
+        };
+        let quota = on_antigravity(Some(Ok(vec![
+            week("seven_day_gemini", 0.46, "Gemini"),
+            short("five_hour_gemini", 0.71, "Gemini", STARTS_OVER.0),
+            short("seven_day_claude_and_gpt", 0.0, "Claude and GPT", 0),
+            short("five_hour_claude_and_gpt", 0.0, "Claude and GPT", 0),
+        ])));
+        let unasked = on_antigravity(None);
+        let old = "Antigravity tells an app its limits since version 1.5.31. This one is 1.5.12.";
+        let outdated = on_antigravity(Some(Err(PlanError::Outdated(old.into()))));
         // The agent asks: one question of two, the first answered.
         let mut asked = shell();
         if let Some(thread) = asked.thread_mut() {
@@ -1405,6 +1430,9 @@ fn draw_scenes() {
             ("subagents", delegating),
             ("subagents-earlier", helping),
             ("plan-changed", changed),
+            ("plan-antigravity", quota),
+            ("plan-antigravity-unasked", unasked),
+            ("plan-antigravity-old", outdated),
             ("subagent-open", inside),
             ("question", asked),
             ("question-names", names),

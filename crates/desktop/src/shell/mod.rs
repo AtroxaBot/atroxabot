@@ -285,13 +285,15 @@ pub struct Shell {
     renaming: Option<Editor>,
     /// The user's own pictures of providers, by the name each is filed under.
     icons: HashMap<String, String>,
-    /// Where each Claude account's plan limits stand, as last reported, by connection id.
+    /// Where each account's plan limits stand, as last reported, by connection id.
     limits: HashMap<String, Limits>,
     /// The models each account offered the last time it said so, by connection id: what a session's
     /// model is called until its account answers.
     known_models: KnownModels,
     /// How asking each account where its plan limits stand goes, by connection id (`plan.rs`).
     checks: HashMap<String, plan::Check>,
+    /// The Antigravity account whose limits the side panel shows, once they were asked about for that.
+    limits_shown: Option<String>,
     /// What each API provider that tells said its account has left, by connection id (`balance.rs`).
     balances: HashMap<String, balance::Standing>,
     /// The time a test's scene is drawn at, where what it shows goes by the hour of the week (a
@@ -404,6 +406,7 @@ impl Shell {
             limits: HashMap::new(),
             known_models: KnownModels::new(),
             checks: HashMap::new(),
+            limits_shown: None,
             balances: HashMap::new(),
             #[cfg(test)]
             clock: None,
@@ -2451,6 +2454,10 @@ impl Shell {
             self.draw_chat(p, ui, canvas, actions);
         }
         p.set_clip(clip);
+        if side <= 0.0 && floating.is_none() {
+            // Opened again, it shows what it shows anew.
+            self.limits_shown = None;
+        }
         if side > 0.0 {
             let panel = Rect::new(canvas.right() + theme::GAP, canvas.y, panel::WIDTH, canvas.h);
             self.draw_panel(p, ui, panel, actions);
@@ -3441,9 +3448,14 @@ fn merge_limits(known: &mut Limits, new: Limits) {
 }
 
 /// Puts a plan's windows in the order they are shown: the short window
-/// first, then the week, then the week's per-model ones.
+/// first, then the week, then those of some models only, a group's together and the short one first
+/// (Antigravity has both for each of its groups, its own models' first).
 fn order_windows(windows: &mut [LimitWindow]) {
-    windows.sort_by_key(|window| (window.name != "five_hour", window.name != "seven_day", window.name.clone()));
+    windows.sort_by_cached_key(|window| {
+        let name = window.name.as_str();
+        let models = ["five_hour_", "seven_day_"].iter().find_map(|length| name.strip_prefix(length)).unwrap_or(name);
+        (name != "five_hour", name != "seven_day", models != "gemini", models.to_owned(), name.to_owned())
+    });
 }
 
 /// When `then` is, seen from `now`: "now", "in 12m", "in 3h 12m", "in 2d 4h".
@@ -3519,6 +3531,16 @@ mod tests {
         let shown: Vec<(&str, f64)> = known.windows.iter().map(|w| (w.name.as_str(), w.used)).collect();
         assert_eq!(shown, [("five_hour", 0.3), ("seven_day", 0.61), ("seven_day_overage_included", 0.42)]);
         assert_eq!((known.status.as_str(), known.at), ("allowed_warning", 2));
+        // Antigravity's groups of models stay together, its own first.
+        let mut groups =
+            ["seven_day_claude_and_gpt", "seven_day_gemini", "five_hour_claude_and_gpt", "five_hour_gemini"]
+                .map(|name| window(name, 0.1));
+        order_windows(&mut groups);
+        let order = groups.each_ref().map(|window| window.name.as_str());
+        assert_eq!(
+            order,
+            ["five_hour_gemini", "seven_day_gemini", "five_hour_claude_and_gpt", "seven_day_claude_and_gpt"]
+        );
         let times = [until(100, 90), until(0, 720), until(0, 11_520), until(0, 187_200)];
         assert_eq!(times, ["now", "in 12m", "in 3h 12m", "in 2d 4h"]);
         assert_eq!((folder_label(""), folder_label("C:\\code\\parser")), ("Home", "parser"));
@@ -6504,8 +6526,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(sent, Some((String::new(), "high".into(), ConnectionKind::Antigravity)));
-        // Its limits are not the app's to ask about: Antigravity says nothing of them to a client.
-        assert!(!shell.can_check(&account));
+        // Its limits are asked of its own `/usage`, now that it is signed in.
+        assert!(shell.can_check(&account));
         // The session that opens says what the account offers now: what is kept of it is read again,
         // which starts nothing.
         let session = shell.current.clone().unwrap();

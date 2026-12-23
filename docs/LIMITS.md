@@ -6,9 +6,9 @@ Deliberate, for now.
   [Codex accounts](ACCOUNTS.md#codex-accounts)). `/compact` is not sent to Codex (it summarises by itself), the context's breakdown and a reply's cost
   are not known for it, and its sign-in status is read when the app starts and when you come back to the
   settings.
-- **Antigravity accounts**: not run against the real binary yet, and what Google's terms allow an app
-  like this one is not settled (see [Antigravity accounts](ACCOUNTS.md#antigravity-accounts)). Its plan limits, who
-  is signed in, a reply's cost and the context's breakdown are not known for it; its sub-agents show as
+- **Antigravity accounts**: no whole session was run against the real binary yet; Google's terms permit an app
+  like this one since December 2026 (see [Antigravity accounts](ACCOUNTS.md#antigravity-accounts)). Its plan limits
+  are as old as the last time you looked: its replies do not report them. Who is signed in, a reply's cost and the context's breakdown are not known for it; its sub-agents show as
   one call with what they returned; the skill library is not given to it; it takes up to a minute to
   start; and a session a used-up quota stopped never goes on by itself. Whether it is signed in is read
   when you come back to the settings or choose *Check again* behind the account's dots, and for your first account
@@ -89,8 +89,8 @@ Deliberate, for now.
   Repositories are not looked at by themselves: those your skills came from are read once when the Skills
   page first opens, to find updates.
 - **Per provider**: questions, subagents, the task list and `/compact` are Claude accounts' and API
-  agents' (Codex, Antigravity and Grok Build have their own), and the plan's limits are Claude and Codex
-  accounts' (skills work on every provider but Antigravity and Grok Build).
+  agents' (Codex, Antigravity and Grok Build have their own), and the plan's limits are Claude, Codex and
+  Antigravity accounts' (skills work on every provider but Antigravity and Grok Build).
 - **Messages while it works** are read after the tool calls in progress: one long call (a test run, a
   subagent) keeps a message waiting until it is done, unless you use *Send now*, which stops that call. A
   Claude Code older than about 2.1.219 cannot drop a message it was handed when you press Stop: it answers

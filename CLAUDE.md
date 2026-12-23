@@ -56,8 +56,9 @@ cargo fmt --all --check
   changed by itself (`Shell::hands_on`: a session a quota stopped stops there, whatever the settings
   say), and Antigravity is never made the engine of another agent or of anything that runs unattended.
   **The sign-in never leaves the binary**: never read, copy, store or forward its tokens, and never call
-  Google with them, which is why its plan limits are not shown (asking its own `/usage` when the user
-  looks is the allowed way, never on a timer). Asking the binary to use the sign-in it has is fine
+  Google with them. Its plan limits are asked of its own `/usage` over `agy acp` (`antigravity_usage`), only when
+  the user looks (`Shell::show_limits`), never on a timer and never with `agy usage`, which would need an added
+  account's sign-in copied; and only of a binary that offers the command, as to another it is a message. Asking the binary to use the sign-in it has is fine
   (`authenticate` with `oauth-personal`): a session does when it is told it needs one, and the
   settings' check does only for an added account, never where it could open a browser the user did not
   ask for. Signing in is `agy acp --login`, started in a terminal the user sees, and installing is

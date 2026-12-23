@@ -19,6 +19,12 @@
 //! user's own instructions for every Antigravity ([`share_rules`]), and the
 //! empty conversation its own question about the account left.
 //!
+//! Where an account's quota stands is asked of the binary too, with its own
+//! `/usage` over the protocol ([`antigravity_usage`]): it asks Google with the
+//! sign-in it has, no model takes a turn, and the app asks only when the user
+//! looks. (`agy usage --json` would be easier to read, but knows only the
+//! user's own account: for another one its sign-in would have to be copied.)
+//!
 //! The session runs on the engine every agent of the protocol shares
 //! (`acp.rs`), whose policy answers what the agent's autonomy settles. An agent
 //! on auto works in Antigravity's own `auto` mode where the session offers
@@ -43,7 +49,8 @@ use crate::acp::{self, AUTO_MODE, AcpAgent, Opening, Product};
 use crate::agent::{Agent, Autonomy};
 use crate::claude::TerminalCommand;
 use crate::config::{Config, Connection, McpServer, write_private};
-use crate::engine::AgentEvent;
+use crate::engine::{AgentEvent, LimitWindow, Limits};
+use crate::plan::{PlanCheck, PlanError};
 use crate::session::Session;
 
 /// What the engine says and keeps of Antigravity.
@@ -57,6 +64,10 @@ pub(crate) const PRODUCT: Product = Product {
 
 /// How long Antigravity gets to say what it offers: it unpacks itself first, and each model is asked in turn.
 const INFO_TIMEOUT: Duration = Duration::from_secs(150);
+/// How long it gets to say where an account's quota stands, after it unpacked itself.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Held while the binary is asked about an account: several start one Antigravity after another.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// Its name for the mode in which it asks before it acts.
 const ASKING_MODE: &str = "default";
 /// What a session that needs a sign-in is told.
@@ -189,8 +200,6 @@ fn share_rules(own: &Path, profile: &Path) {
 /// The binary is not installed ([`sdk::Error::NotFound`]), could not be
 /// started, or did not answer.
 pub fn antigravity_info(connection: &Connection, fresh: bool) -> Result<sdk::Info, sdk::Error> {
-    /// Held while the binary is asked: several accounts start one Antigravity after another.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     if sdk::find_cli().is_none() {
         return Err(sdk::Error::NotFound);
     }
@@ -199,25 +208,88 @@ pub fn antigravity_info(connection: &Connection, fresh: bool) -> Result<sdk::Inf
     if !fresh && let Some(info) = known.as_deref().and_then(|file| acp::known_info(file, &connection.id)) {
         return Ok(info);
     }
-    // It leaves folders of its own where it is started: not in a project of the user's.
-    let scratch = std::env::temp_dir().join("atroxabot-antigravity");
-    let _ = std::fs::create_dir_all(&scratch);
     let profile = profile(connection);
-    let options = sdk::Options {
-        cwd: Some(scratch),
-        // An account of the app's is asked to use the sign-in it has: started as it is, Antigravity shows no
-        // sign-in of its own for that. The user's own is not asked here: with no sign-in to use it would open
-        // Google's page in the browser, which only something the user sent may bring about (a session does).
-        authenticate: profile.as_ref().map(|_| SIGN_IN_METHOD.to_owned()),
-        temp: temp_root(),
-        ..sdk::Options::default()
-    };
-    let info = sdk::info(profile.as_deref(), options, INFO_TIMEOUT)?;
+    let info = sdk::info(profile.as_deref(), asking(profile.as_deref()), INFO_TIMEOUT)?;
     if let Some(file) = &known {
         // An account that is signed out is asked again the next time.
         acp::keep_info(file, &connection.id, Some(&info).filter(|info| info.signed_in));
     }
     Ok(info)
+}
+
+/// How the binary is started only to be asked about the account whose folder is `profile`.
+fn asking(profile: Option<&Path>) -> sdk::Options {
+    // It leaves folders of its own where it is started: not in a project of the user's.
+    let scratch = std::env::temp_dir().join("atroxabot-antigravity");
+    let _ = std::fs::create_dir_all(&scratch);
+    sdk::Options {
+        cwd: Some(scratch),
+        // An account of the app's is asked to use the sign-in it has: started as it is, Antigravity shows no
+        // sign-in of its own for that. The user's own is not asked here: with no sign-in to use it would open
+        // Google's page in the browser, which only something the user sent may bring about (a session does).
+        authenticate: profile.map(|_| SIGN_IN_METHOD.to_owned()),
+        temp: temp_root(),
+        ..sdk::Options::default()
+    }
+}
+
+/// Where the quota of the Antigravity account `connection` stands, as
+/// Antigravity's own `/usage` says over the protocol. No model takes a turn,
+/// so nothing of it is used, and the sign-in stays the binary's. It starts the
+/// binary (some seconds, more where it unpacks slowly), one at a time. For
+/// `local` see [`plan_usage`](crate::plan_usage). Call it off the UI thread, and only for a user
+/// who looks: never on a timer.
+///
+/// # Errors
+/// [`PlanError::Outdated`] when this Antigravity has no `/usage` for a
+/// client (before 1.5.31), [`PlanError::Unknown`] when its answer is not
+/// understood; otherwise it is not installed or signed in, or did not answer.
+pub(crate) fn antigravity_usage(
+    connection: &Connection,
+    local: impl Fn(u64) -> Option<u64>,
+) -> Result<PlanCheck, PlanError> {
+    let _turn = lock(&ONE_AT_A_TIME);
+    let profile = profile(connection);
+    let answered = sdk::usage(profile.as_deref(), asking(profile.as_deref()), USAGE_TIMEOUT)
+        .map_err(|error| PlanError::Failed(error.to_string()))?;
+    if !answered.signed_in {
+        return Err(PlanError::Failed(SIGN_IN.to_owned()));
+    }
+    let Some(text) = answered.text else {
+        return Err(PlanError::Outdated(format!(
+            "Antigravity tells an app its limits since version 1.5.31. This one is {}.",
+            answered.version
+        )));
+    };
+    match sdk::read_quota(&text, local) {
+        sdk::Quota::Limits(limits) => {
+            let limits = quota_limits(limits, crate::session::unix_now());
+            Ok(PlanCheck::Limits { limits, complete: true })
+        }
+        sdk::Quota::None => Ok(PlanCheck::NoPlan),
+        sdk::Quota::Unread => Err(PlanError::Unknown(format!("Antigravity {} answered: {text}", answered.version))),
+    }
+}
+
+/// An account's quota at `now` as the app keeps every plan's limits: named after how long each window is and
+/// the models it counts, which it is shown by (`seven_day_gemini`, "Gemini").
+fn quota_limits(limits: Vec<sdk::Limit>, now: u64) -> Limits {
+    let slug = |name: &str| {
+        let words = name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+        words.map(str::to_lowercase).collect::<Vec<_>>().join("_")
+    };
+    let window = |limit: sdk::Limit| {
+        let models = slug(&limit.models);
+        let (length, label) = match limit.window {
+            sdk::Window::FiveHours => ("five_hour".to_owned(), limit.models),
+            sdk::Window::Week => ("seven_day".to_owned(), limit.models),
+            sdk::Window::Other(name) if models.is_empty() => (slug(&name), name),
+            sdk::Window::Other(name) => (slug(&name), format!("{name}, {}", limit.models)),
+        };
+        let name = if models.is_empty() { length } else { format!("{length}_{models}") };
+        LimitWindow { name, used: 1.0 - limit.left, resets: limit.resets.unwrap_or(0), label }
+    };
+    Limits { at: now, windows: limits.into_iter().map(window).collect(), ..Limits::default() }
 }
 
 /// Starts Antigravity for `agent` on the account `connection`, in the folder of `session`, resuming the
@@ -279,9 +351,6 @@ mod tests {
         }
         let commands: Vec<&str> = info.commands.iter().map(|command| command.name.as_str()).collect();
         eprintln!("commands: {commands:?}");
-        // Asking Antigravity's own `/usage` when the user looks is what Google allows for plan limits.
-        let usage = commands.iter().any(|command| command.trim_start_matches('/') == "usage");
-        eprintln!("`/usage` over ACP: {}", if usage { "offered" } else { "NOT OFFERED" });
         assert!(!info.version.is_empty(), "the handshake names a version");
         assert!(!info.signed_in || !info.catalog.models.is_empty(), "a signed-in account has models");
         if info.signed_in {
@@ -303,6 +372,54 @@ mod tests {
         if info.signed_in {
             eprintln!("VERDICT: agy needs `authenticate` to use the sign-in it has: the check must send it too.");
         }
+    }
+
+    /// Asks the Antigravity installed here where the quota of the user's own account stands, and prints it. No
+    /// model takes a turn, so nothing of it is used, and the session it was asked in is gone afterwards.
+    #[test]
+    #[ignore = "live: needs the Antigravity CLI installed and signed in"]
+    fn live_antigravity_says_where_the_quota_stands() {
+        let started = std::time::Instant::now();
+        let check = antigravity_usage(&Connection::antigravity("Antigravity"), Some).expect("Antigravity answers");
+        eprintln!("answered in {:.1?}", started.elapsed());
+        let PlanCheck::Limits { limits, complete } = check else { panic!("no quota: {check:?}") };
+        for window in &limits.windows {
+            eprintln!(
+                "  {} ({}): {:.1}% used, resets {}",
+                window.name,
+                window.label,
+                window.used * 100.0,
+                window.resets
+            );
+        }
+        assert!(complete && limits.windows.iter().any(|window| window.name == "five_hour_gemini"));
+        assert!(limits.windows.iter().any(|window| window.name == "seven_day_gemini" && window.resets > limits.at));
+    }
+
+    #[test]
+    fn a_quota_is_kept_by_its_window_and_its_models() {
+        let limit = |models: &str, window, left| sdk::Limit { models: models.into(), window, left, resets: Some(9) };
+        let kept = quota_limits(
+            vec![
+                limit("Gemini", sdk::Window::Week, 0.25),
+                limit("Claude and GPT", sdk::Window::FiveHours, 1.0),
+                limit("", sdk::Window::FiveHours, 1.0),
+                limit("Gemini", sdk::Window::Other("Monthly Limit".into()), 0.0),
+            ],
+            5,
+        );
+        let windows: Vec<_> =
+            kept.windows.iter().map(|w| (w.name.as_str(), w.label.as_str(), w.used, w.resets)).collect();
+        assert_eq!(
+            windows,
+            [
+                ("seven_day_gemini", "Gemini", 0.75, 9),
+                ("five_hour_claude_and_gpt", "Claude and GPT", 0.0, 9),
+                ("five_hour", "", 0.0, 9),
+                ("monthly_limit_gemini", "Monthly Limit, Gemini", 1.0, 9),
+            ]
+        );
+        assert_eq!((kept.at, kept.status.as_str()), (5, ""));
     }
 
     #[test]

@@ -32,6 +32,10 @@ const UNTELLING: [&str; 3] = ["at ", "File \"", "goroutine "];
 const MAX_PICTURE: u64 = 10 * 1024 * 1024;
 /// The models [`info`] asks for their levels of thinking, at most.
 const MAX_MODELS: usize = 64;
+/// How long [`command`] waits for the binary to name its slash commands, which it does just after a session opened.
+const NAMING: Duration = Duration::from_secs(10);
+/// The most of an answer to a [`command`] that is kept, in bytes.
+const MAX_SAID: usize = 64 * 1024;
 
 type Callback = Box<dyn FnMut(Event) + Send>;
 
@@ -456,15 +460,42 @@ fn picture(path: &Path) -> Option<(&'static str, String)> {
 /// [`Error::Spawn`], [`Error::Io`]), or ended first, refused or did not answer in time ([`Error::NoInfo`]). An
 /// account that is not signed in is no error: [`Info::signed_in`] says so.
 pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String>), Error> {
+    let (mut probe, cwd) = Probe::start(options, timeout)?;
+    // The process is ended (the probe dropped) before the caller hears of the session: what it kept of it is
+    // written by then.
+    probe.ask_all(options, &cwd).map_err(Error::NoInfo)
+}
+
+/// What an agent answered to one of its slash commands ([`command`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answered {
+    /// The binary's version, e.g. `1.6.3`.
+    pub version: String,
+    /// Whether the binary is signed in. When it is not, nothing was asked.
+    pub signed_in: bool,
+    /// What it answered; `None` when it does not offer the command, which was not sent then: the words would
+    /// have been a message to the model.
+    pub text: Option<String>,
+}
+
+/// Asks an agent one of its own slash commands (`name`, without the slash), one it answers by itself without a
+/// turn of the model, in a session opened for it as [`info`] opens one, and returns what it wrote and the id of
+/// that session. The command is sent only to a binary that offers it. Waits at most `timeout` in all.
+///
+/// # Errors
+/// As [`info`]. An account that is not signed in is no error: [`Answered::signed_in`] says so.
+pub fn command(options: &Options, name: &str, timeout: Duration) -> Result<(Answered, Option<String>), Error> {
+    let (mut probe, cwd) = Probe::start(options, timeout)?;
+    probe.ask_command(options, &cwd, name).map_err(Error::NoInfo)
+}
+
+/// Starts the binary `options` name for a [`Probe`] and the threads that read it.
+fn listen(options: &Options) -> Result<(Child, String, Option<PathBuf>, mpsc::Receiver<Heard>), Error> {
     let (mut child, cwd, temp) = launch(options, Stdio::piped())?;
-    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (sender, heard) = mpsc::channel();
     let links = sender.clone();
-    let deadline = Instant::now().checked_add(timeout);
-    // Ends the process when dropped, however this function returns.
-    let mut probe =
-        Probe { child, stdin, heard, next_id: 1, deadline, commands: Vec::new(), temp, dialect: options.dialect };
-    let spawned = thread::Builder::new().name("acp-info".into()).spawn(move || {
+    let reading = thread::Builder::new().name("acp-info".into()).spawn(move || {
         let Some(stdout) = stdout else { return };
         let mut reader = BufReader::new(stdout);
         while let Ok(line) = read_line(&mut reader, MAX_LINE) {
@@ -474,10 +505,14 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
                     Incoming::SignInLink => Heard::SignInLink,
                     Incoming::Notification { method, params } if method == "session/update" => {
                         let update = field(&params, "update");
-                        if text(update, "sessionUpdate") != "available_commands_update" {
-                            continue;
+                        match text(update, "sessionUpdate").as_str() {
+                            "available_commands_update" => Heard::Commands(parse::commands(update)),
+                            "agent_message_chunk" => match parse::block_text(field(update, "content")) {
+                                Some(text) => Heard::Said(text),
+                                None => continue,
+                            },
+                            _ => continue,
                         }
-                        Heard::Commands(parse::commands(update))
                     }
                     // Requests of the binary get no answer here: none is expected without a message.
                     _ => continue,
@@ -491,16 +526,21 @@ pub fn info(options: &Options, timeout: Duration) -> Result<(Info, Option<String
         }
         let _ = sender.send(Heard::Ended);
     });
-    spawned.map_err(Error::Io)?;
-    let spawned = thread::Builder::new().name("acp-info-errors".into()).spawn(move || {
-        let Some(stderr) = stderr else { return };
-        listen_for_links(stderr, &links);
+    let reading = reading.and_then(|_| {
+        thread::Builder::new().name("acp-info-errors".into()).spawn(move || {
+            let Some(stderr) = stderr else { return };
+            listen_for_links(stderr, &links);
+        })
     });
-    spawned.map_err(Error::Io)?;
-    let answers = probe.ask_all(options, &cwd).map_err(Error::NoInfo)?;
-    // The process is ended before the caller hears of the session: what it kept of it is written by then.
-    drop(probe);
-    Ok(answers)
+    if let Err(error) = reading {
+        let mut stdin = child.stdin.take();
+        dismiss(&mut child, &mut stdin);
+        if let Some(temp) = temp {
+            reclaim(&temp);
+        }
+        return Err(Error::Io(error));
+    }
+    Ok((child, cwd, temp, heard))
 }
 
 /// Tells `heard` of every sign-in link in what the binary writes to its standard error, until that ends.
@@ -513,12 +553,14 @@ fn listen_for_links(stderr: impl Read, heard: &mpsc::Sender<Heard>) {
     }
 }
 
-/// What the reader threads of [`info`] pass on.
+/// What the reader threads of a [`Probe`] pass on.
 enum Heard {
     /// The answer to a request, by its id.
     Answer(u64, Result<Value, Refusal>),
     /// The slash commands the binary takes.
     Commands(Vec<SlashCommand>),
+    /// The agent's words.
+    Said(String),
     /// The binary waits for a sign-in in a browser.
     SignInLink,
     /// The binary's output ended.
@@ -536,15 +578,31 @@ struct Probe {
     deadline: Option<Instant>,
     /// The slash commands the binary said it takes.
     commands: Vec<SlashCommand>,
+    /// What the agent said since it was last asked something, up to [`MAX_SAID`].
+    said: String,
     /// The process's own temporary folder, removed once it has ended.
     temp: Option<PathBuf>,
     /// Which agent it is.
     dialect: Dialect,
 }
 
+/// What a session opened by a [`Probe`] is like: what the binary can do, and the answer that opened it (`None`:
+/// the binary is not signed in).
+type Opened = (parse::Abilities, Option<Value>);
+
 impl Probe {
-    /// The questions of [`info`], in order, and the id of the session they were asked in.
-    fn ask_all(&mut self, options: &Options, cwd: &str) -> Result<(Info, Option<String>), String> {
+    /// Starts the binary `options` name; what is asked of it has `timeout` in all. Returns the folder its
+    /// session works in too. The process is ended when the probe is dropped.
+    fn start(options: &Options, timeout: Duration) -> Result<(Self, String), Error> {
+        let deadline = Instant::now().checked_add(timeout);
+        let (mut child, cwd, temp, heard) = listen(options)?;
+        let stdin = child.stdin.take();
+        let (commands, said, dialect) = (Vec::new(), String::new(), options.dialect);
+        Ok((Self { child, stdin, heard, next_id: 1, deadline, commands, said, temp, dialect }, cwd))
+    }
+
+    /// Opens a session in `cwd`.
+    fn open(&mut self, options: &Options, cwd: &str) -> Result<Opened, String> {
         let said = |refusal: Refusal| refusal.message;
         let can = parse::abilities(&self.ask("initialize", initialize_params(options)).map_err(said)?);
         let open = json!({"cwd": cwd, "mcpServers": []});
@@ -556,12 +614,56 @@ impl Probe {
         {
             opened = self.ask("authenticate", json!({"methodId": method})).and_then(|_| self.ask("session/new", open));
         }
-        let opened = match opened {
-            Ok(opened) => opened,
-            Err(refusal) if refusal.needs_sign_in() => {
-                return Ok((Info { version: can.version, ..Info::default() }, None));
+        match opened {
+            Ok(opened) => Ok((can, Some(opened))),
+            Err(refusal) if refusal.needs_sign_in() => Ok((can, None)),
+            Err(refusal) => Err(said(refusal)),
+        }
+    }
+
+    /// The question of [`command`], and the id of the session it was asked in.
+    fn ask_command(&mut self, options: &Options, cwd: &str, name: &str) -> Result<(Answered, Option<String>), String> {
+        let (can, opened) = self.open(options, cwd)?;
+        let version = can.version;
+        let Some(opened) = opened else {
+            return Ok((Answered { version, ..Answered::default() }, None));
+        };
+        let session = opt_text(&opened, "sessionId").ok_or("it opened a session without naming it")?;
+        self.hear_commands();
+        if !self.commands.iter().any(|command| command.name == name) {
+            return Ok((Answered { version, signed_in: true, text: None }, Some(session)));
+        }
+        self.said.clear();
+        let prompt = json!([{"type": "text", "text": format!("/{name}")}]);
+        self.ask("session/prompt", json!({"sessionId": session, "prompt": prompt})).map_err(|no| no.message)?;
+        let text = Some(std::mem::take(&mut self.said));
+        Ok((Answered { version, signed_in: true, text }, Some(session)))
+    }
+
+    /// Waits a moment for the binary to name its slash commands, unless it did.
+    fn hear_commands(&mut self) {
+        let naming = Instant::now().checked_add(NAMING);
+        let until = match (self.deadline, naming) {
+            (Some(deadline), Some(naming)) => deadline.min(naming),
+            (deadline, naming) => match deadline.or(naming) {
+                Some(until) => until,
+                None => return,
+            },
+        };
+        while self.commands.is_empty() {
+            match self.heard.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Heard::Commands(commands)) => self.commands = commands,
+                Ok(Heard::Answer(..) | Heard::Said(_) | Heard::SignInLink) => {}
+                Ok(Heard::Ended) | Err(_) => return,
             }
-            Err(refusal) => return Err(said(refusal)),
+        }
+    }
+
+    /// The questions of [`info`], in order, and the id of the session they were asked in.
+    fn ask_all(&mut self, options: &Options, cwd: &str) -> Result<(Info, Option<String>), String> {
+        let (can, opened) = self.open(options, cwd)?;
+        let Some(opened) = opened else {
+            return Ok((Info { version: can.version, ..Info::default() }, None));
         };
         let session = opt_text(&opened, "sessionId").ok_or("it opened a session without naming it")?;
         let mut settings = Settings::of(&opened);
@@ -619,6 +721,11 @@ impl Probe {
                 }
                 Ok(Heard::Answer(..)) => {}
                 Ok(Heard::Commands(commands)) => self.commands = commands,
+                Ok(Heard::Said(text)) => {
+                    if self.said.len() + text.len() <= MAX_SAID {
+                        self.said.push_str(&text);
+                    }
+                }
                 Ok(Heard::SignInLink) => {
                     return Err(Refusal { code: AUTH_REQUIRED, message: not_signed_in(self.dialect) });
                 }

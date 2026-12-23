@@ -335,7 +335,11 @@ pub(super) struct DiffView {
 fn window_name(window: &LimitWindow) -> String {
     let name = window.name.as_str();
     if !window.label.is_empty() {
-        return if name.starts_with("seven_day") { format!("Weekly, {}", window.label) } else { window.label.clone() };
+        return match name {
+            _ if name.starts_with("seven_day") => format!("Weekly, {}", window.label),
+            _ if name.starts_with("five_hour") => format!("5-hour, {}", window.label),
+            _ => window.label.clone(),
+        };
     }
     match name {
         "five_hour" => "5-hour limit".to_owned(),
@@ -1102,7 +1106,7 @@ impl Shell {
     /// that is a while), or a line saying when they are known. They are
     /// asked about by themselves now and then while the window has the
     /// user's attention, and at once with the refresh icon by them
-    /// (`plan.rs`); a line under them says when Claude Code's answer is no
+    /// (`plan.rs`); a line under them says when the answer is no
     /// longer understood. Who is signed in to the account is not put on
     /// screen here. Returns where they end (`y` itself for an API provider).
     /// `provider` is the one the top bar names ([`Shell::provider_in_use`]).
@@ -1115,16 +1119,19 @@ impl Shell {
         actions: &mut Vec<Action>,
     ) -> f32 {
         let t = p.theme;
-        // Antigravity and Grok tell a client nothing of an account's limits: there is nothing to wait for.
-        let tells = |provider: &&Connection| provider.kind.is_account() && !provider.kind.is_acp();
-        let Some(account) = provider.filter(tells).map(|provider| provider.id.as_str()) else { return y };
+        // One whose tool tells nothing of them has nothing to wait for.
+        let Some(provider) = provider.filter(|provider| Self::tells_limits(provider.kind)) else {
+            self.limits_shown = None;
+            return y;
+        };
+        let account = provider.id.as_str();
         if ui.focused {
-            self.check_limits(account, plan::RECHECK, false, actions);
+            self.show_limits(provider, actions);
         }
         y += OVER;
         field_label(p, "Plan usage", x, y);
         let checking = self.checking(account);
-        if self.config.connection(account).is_some_and(|connection| self.can_check(&connection))
+        if self.can_check(provider)
             && icon_button(p, ui, Rect::new(x + w - 26.0, y - 6.0, 26.0, 26.0), icon::REFRESH, !checking)
         {
             self.check_limits(account, 0, true, actions);
@@ -1134,9 +1141,10 @@ impl Shell {
         if let Some(limits) = known {
             y = limit_bars(p, ui, limits, (x, y, w));
         }
-        // Claude Code no longer answers as the app expects: said, with what it answered on the line's tooltip.
-        if let Some(why) = self.check_changed(account) {
-            let line = p.layout(plan::CHANGED, theme::TINY, Some(w));
+        // Its tool does not answer as the app expects: said, with what it answered on the line's tooltip.
+        let halted = self.check_halted(account);
+        if let Some(plan::Halted { said, why }) = halted {
+            let line = p.layout(said, theme::TINY, Some(w));
             p.text(&line, x, y, t.text_faint);
             ui.tip(id(("limits-changed", account)), Rect::new(x, y, w, line.height()), || Tip::text(why));
             y += line.height() + 8.0;
@@ -1148,7 +1156,14 @@ impl Shell {
             }
             return y;
         }
-        let note = if checking { "Checking…" } else { "Known after this account's next reply." };
+        let note = match provider.kind {
+            _ if checking => "Checking…",
+            // Its replies say nothing of them, and what helps is said already.
+            ConnectionKind::Antigravity if halted.is_some() => return y,
+            ConnectionKind::Antigravity if !self.can_check(provider) => "Known once it is signed in.",
+            ConnectionKind::Antigravity => "Not known yet.",
+            _ => "Known after this account's next reply.",
+        };
         let note = p.layout(note, theme::SMALL, Some(w));
         p.text(&note, x, y, t.text_faint);
         y + note.height() + 8.0
@@ -1900,8 +1915,10 @@ mod tests {
             let mut p = Painter::new(&fonts, (&mut atlas, &mut images), &mut instances, 1.0, view, palette);
             shell.draw_limits(&mut p, &mut ui, (0.0, 0.0, 300.0), Some(&account), &mut Vec::new())
         };
-        assert!(tall(ConnectionKind::ClaudeAgent) > 0.0 && tall(ConnectionKind::Codex) > 0.0);
-        for silent in [ConnectionKind::Antigravity, ConnectionKind::Grok, ConnectionKind::ClaudeApi] {
+        for telling in [ConnectionKind::ClaudeAgent, ConnectionKind::Codex, ConnectionKind::Antigravity] {
+            assert!(tall(telling) > 0.0, "{telling:?} tells them");
+        }
+        for silent in [ConnectionKind::Grok, ConnectionKind::ClaudeApi] {
             assert!(tall(silent).abs() < f32::EPSILON, "{silent:?} never tells any");
         }
     }
@@ -2154,6 +2171,7 @@ mod tests {
         assert_eq!(plain, ["5-hour limit", "Weekly limit", "Weekly, Fable", "Weekly, Opus", "monthly cap"]);
         // A check names the model of a week of its own: it may be another one day.
         assert_eq!(shown("seven_day_overage_included", "Fable 2"), "Weekly, Fable 2");
+        assert_eq!(shown("five_hour_gemini", "Gemini"), "5-hour, Gemini");
         assert_eq!(shown("monthly_cap", "Credits"), "Credits");
     }
 
