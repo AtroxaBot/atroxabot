@@ -1,4 +1,4 @@
-//! Processes that are to outlive the app.
+//! Processes: those that run for an agent ([`spawn`], [`on_start`]), and those that are to outlive the app.
 //!
 //! On Windows the desktop app puts itself in a job that ends every process
 //! it started when it ends, crashed or not (`platform::tie_children`): an
@@ -10,7 +10,7 @@
 use std::io;
 use std::process::{Child, Command};
 
-pub use atroxabot_cli::no_window;
+pub use atroxabot_cli::{no_window, on_start, spawn};
 
 /// Starts `command` so that it keeps running after the app ends, with the
 /// Windows creation `flags` it needs besides (ignored elsewhere, where a

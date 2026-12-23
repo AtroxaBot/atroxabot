@@ -75,7 +75,7 @@ fn launch(options: &Options, stderr: Stdio) -> Result<Child, Error> {
         }
         command.current_dir(cwd);
     }
-    command.spawn().map_err(Error::Spawn)
+    atroxabot_cli::spawn(&mut command).map_err(Error::Spawn)
 }
 
 impl Session {

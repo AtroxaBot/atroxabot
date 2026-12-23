@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[cfg(windows)]
-use crate::win32::{GetCurrentProcess, wide};
+use crate::win32::{GetCurrentProcess, Handle, wide};
 
 pub use atroxabot_core::process::no_window;
 
@@ -245,6 +245,52 @@ pub fn mark_running() {
 pub fn tie_children() -> io::Result<()> {
     use std::ffi::c_void;
 
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    }
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    // Its handle is kept open on purpose: Windows closes it as the process ends, which ends the job.
+    let job = new_job()?;
+    limit_job(job, KILL_ON_JOB_CLOSE | BREAKAWAY_OK, 0)?;
+    // SAFETY: both handles are valid; the current process' is a pseudo-handle that needs no closing.
+    if unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The limit of a job that lets a process start another outside it (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`).
+#[cfg(target_os = "windows")]
+pub const BREAKAWAY_OK: u32 = 0x0800;
+
+/// A job without a name and without limits.
+///
+/// # Errors
+/// Windows made none.
+#[cfg(target_os = "windows")]
+pub fn new_job() -> io::Result<Handle> {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+    }
+    // SAFETY: null attributes and name are allowed.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() { Err(io::Error::last_os_error()) } else { Ok(job) }
+}
+
+/// Gives the open `job` the limits `flags`, instead of those it had, with `processors` for the one that says
+/// on which its processes run.
+///
+/// # Errors
+/// Windows refused them; the job keeps what it had.
+#[cfg(target_os = "windows")]
+pub fn limit_job(job: Handle, flags: u32, processors: usize) -> io::Result<()> {
+    use std::ffi::c_void;
+
     #[repr(C)]
     #[derive(Default)]
     struct BasicLimits {
@@ -271,29 +317,15 @@ pub fn tie_children() -> io::Result<()> {
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
         fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, length: u32) -> i32;
-        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     }
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
-    const BREAKAWAY_OK: u32 = 0x0800;
-    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
 
-    // SAFETY: null attributes and name are allowed. The handle is kept open on
-    // purpose: Windows closes it as the process ends, which ends the job.
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        return Err(io::Error::last_os_error());
-    }
     let mut limits = ExtendedLimits::default();
-    limits.basic.flags = KILL_ON_JOB_CLOSE | BREAKAWAY_OK;
+    (limits.basic.flags, limits.basic.affinity) = (flags, processors);
     let size = u32::try_from(size_of::<ExtendedLimits>()).unwrap_or(u32::MAX);
     // SAFETY: the pointer is to a live `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` of `size` bytes.
     if unsafe { SetInformationJobObject(job, EXTENDED_LIMIT_INFORMATION, (&raw const limits).cast(), size) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: both handles are valid; the current process' is a pseudo-handle that needs no closing.
-    if unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -1236,7 +1268,9 @@ mod tests {
         // The pids go through a file: the children hold on to whatever pipe the test's output is.
         if let Some(file) = std::env::var_os("ATROXABOT_JOB_TEST") {
             tie_children().expect("the job");
-            let tied = no_window(&mut wait()).spawn().expect("a child");
+            // Started as what runs for an agent is, so in the job of `cores` inside the app's.
+            crate::cores::start();
+            let tied = atroxabot_core::process::spawn(no_window(&mut wait())).expect("a child");
             let lasting =
                 atroxabot_core::process::spawn_lasting(&mut wait(), CREATE_NO_WINDOW).expect("a lasting child");
             std::fs::write(file, format!("tied={} lasting={}", tied.id(), lasting.id())).expect("the pids");

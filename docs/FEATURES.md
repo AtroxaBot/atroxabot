@@ -895,6 +895,13 @@ your voice stays here and hearing costs nothing, while the agent's voice still c
   you can still put it to sleep yourself. It ends with the last turn, and with the app however it
   ends. Windows is asked directly (`SetThreadExecutionState`); macOS runs `caffeinate`, Linux
   `gnome-session-inhibit` on GNOME and `systemd-inhibit` elsewhere.
+- **Keeping cores free** (Settings, General; off unless you choose a number; Windows and Linux). An agent's
+  builds, renders and tests can take the whole processor, and everything else on the computer stands still.
+  Choose how many of the computer's cores they leave alone: *2 of 8* keeps two for your other programs, and
+  agents may use the other six in full. It holds for all that runs for an agent (its own process, its
+  commands, its MCP servers and what those start), also what is running when you choose it, and *Off* gives
+  every core back. The app itself, dictation and what you open from the app are not held to it. What an agent
+  runs takes longer for it when it would have used every core.
 - **Streamer mode** (Settings, General; Ctrl+Shift+H from anywhere, or the spotlight). For
   streaming or sharing your screen. While it is on, the sidebar's foot says so, and a click there ends it.
   - Wherever the app shows text (replies, code, diffs, tool calls, tooltips, the message box), six dots stand

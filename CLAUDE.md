@@ -117,6 +117,9 @@ cargo fmt --all --check
   removes its worktree, and nothing is removed while a `worktree::Lease` is held or while it has
   uncommitted changes the user was not told of. A new way to make or drop a worktree gets a test against
   real git there.
+- **What runs for an agent is started in one place** (`atroxabot_cli::spawn`), so that the cores the user keeps
+  free are free of all of it (`desktop/src/cores.rs`, whose module comment is the rule book; off until chosen). The
+  app, the speech engine and what is opened for the user are never held to it.
 - **Notes go with what they belong to** (`core/src/notes.rs`, whose module comment is the rule book). An
   agent keeps its own notes and one file per project (the folder a session was given). A session is told
   of its own project's only, at most 12 KB of notes ride along, and nothing is removed by itself: an

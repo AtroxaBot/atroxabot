@@ -16,6 +16,7 @@ use super::settings::{Settings, Tab};
 use super::widgets::{Scroll, chip, toggle, veiled};
 use super::{Account, AcpAccount, Cli, CodexAccount, INSTALLING, Modal, Models, Shell, folder_label};
 use crate::app::Action;
+use crate::cores;
 use crate::editor::Editor;
 use crate::image::Lookup;
 use crate::logo::{Logo, Picture};
@@ -53,6 +54,8 @@ pub(super) enum Menu {
     OutOfLimits,
     /// How many sessions a lead has at work at once, in the settings.
     LeadAtOnce,
+    /// How many cores what agents run leaves alone, in the settings.
+    CoresFree,
     /// When the system shows a notification, in the settings.
     NotifyWhen,
     /// Which turns are too short for a notification, in the settings.
@@ -896,6 +899,16 @@ impl Shell {
                 };
                 (1..=super::lead::MOST_AT_ONCE).map(choice).collect()
             }
+            Menu::CoresFree => {
+                let current = self.cores_free();
+                let choice = |free: usize| Item {
+                    value: free.to_string(),
+                    label: self.cores_label(free),
+                    selected: free == current,
+                    ..Item::default()
+                };
+                [0].into_iter().chain(cores::choices(self.cores)).map(choice).collect()
+            }
             Menu::NotifyLonger => {
                 let current = self.config.notifications.longer_than;
                 let choice = |&(seconds, label): &(u32, &str)| Item {
@@ -1110,6 +1123,14 @@ impl Shell {
                     actions.push(Action::SaveConfig);
                 }
             }
+            Menu::CoresFree => {
+                if let Ok(free) = value.parse::<u32>()
+                    && self.config.cores_free != free
+                {
+                    self.config.cores_free = free;
+                    actions.push(Action::SaveConfig);
+                }
+            }
             Menu::NotifyLonger => {
                 if let Ok(seconds) = value.parse::<u32>()
                     && self.config.notifications.longer_than != seconds
@@ -1280,6 +1301,7 @@ impl Shell {
                 | Menu::WorktreeIdle
                 | Menu::OutOfLimits
                 | Menu::LeadAtOnce
+                | Menu::CoresFree
                 | Menu::NotifyWhen
                 | Menu::NotifyLonger
                 | Menu::SpeechLanguage
@@ -1584,6 +1606,27 @@ mod tests {
         let left = Rect::new(60.0, 100.0, 280.0, 300.0);
         assert!(heading_to(from, left, (360.0, 200.0)));
         assert!(!heading_to(from, left, (420.0, 200.0)));
+    }
+
+    #[test]
+    fn cores_are_kept_free_only_when_chosen_and_never_all_of_them() {
+        let mut shell = Shell::new(Config::default(), Vec::new(), Vec::new());
+        let mut actions = Vec::new();
+        shell.cores = 8;
+        let labels = |shell: &Shell| {
+            let items = shell.menu_items(Menu::CoresFree, "");
+            let chosen = items.iter().find(|item| item.selected).map(|item| item.label.clone());
+            (items.len(), chosen.unwrap_or_default())
+        };
+        assert_eq!((shell.cores_free(), labels(&shell)), (0, (8, "Off".to_owned())));
+        shell.choose(Menu::CoresFree, "2", &mut actions);
+        assert_eq!((shell.cores_free(), labels(&shell)), (2, (8, "2 of 8".to_owned())));
+        assert!(matches!(actions[..], [Action::SaveConfig]));
+        // The settings of a bigger computer, and a system that cannot do it.
+        shell.config.cores_free = u32::MAX;
+        assert_eq!((shell.cores_free(), labels(&shell)), (7, (8, "7 of 8".to_owned())));
+        shell.cores = 0;
+        assert_eq!(shell.cores_free(), 0);
     }
 
     #[test]

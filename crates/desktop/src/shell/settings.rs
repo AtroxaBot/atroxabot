@@ -590,6 +590,13 @@ impl Settings {
             shell.config.keep_awake = !shell.config.keep_awake;
             actions.push(Action::SaveConfig);
         }
+        // Not where the system cannot do it, nor on a computer with nothing to divide.
+        if shell.cores > 1 {
+            let free =
+                ("Keep cores free", "What agents run, such as builds and renders, leaves them to other programs.");
+            let label = shell.cores_label(shell.cores_free());
+            group.choice(p, ui, shell, free, (&label, Menu::CoresFree));
+        }
         // For streaming or sharing the screen: what is private shows nowhere.
         let streamer = ("Streamer mode", "Hides names, email addresses, keys and paths while others see your screen.");
         if group.switch(p, ui, streamer, shell.config.streamer) {

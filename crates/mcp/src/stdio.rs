@@ -134,7 +134,7 @@ fn worker(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
 /// words with spaces, which both parsers read the same way. `/D` keeps registry `AutoRun` commands out.
 fn start(command: &str, args: &[String], env: &[(String, String)]) -> Result<Child, Error> {
     let bare = !command.contains(['/', '\\', ':', '.']);
-    match prepare(Command::new(command), args, env).spawn() {
+    match atroxabot_cli::spawn(&mut prepare(Command::new(command), args, env)) {
         Err(error) if cfg!(windows) && bare && error.kind() == io::ErrorKind::NotFound => {
             let special = |text: &str| text.contains(SHELL_SPECIAL);
             if special(command) || command.contains(char::is_whitespace) || args.iter().any(|arg| special(arg)) {
@@ -145,7 +145,7 @@ fn start(command: &str, args: &[String], env: &[(String, String)]) -> Result<Chi
             }
             let mut shell = Command::new("cmd.exe");
             shell.args(["/D", "/C", command]);
-            prepare(shell, args, env).spawn().map_err(Error::Spawn)
+            atroxabot_cli::spawn(&mut prepare(shell, args, env)).map_err(Error::Spawn)
         }
         started => started.map_err(Error::Spawn),
     }

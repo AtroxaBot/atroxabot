@@ -54,7 +54,7 @@ in it, and what starting the renderer takes. What a save writes is measured by
 
 | Crate | Purpose |
 |---|---|
-| `crates/cli` (`atroxabot-cli`) | What the transports below share, whatever their protocol: starting a binary as published, never a `.cmd`/`.bat` (`launch.rs`); writing to a running one, reading its lines and ending it (`process.rs`); the end of its stderr, to say why it stopped (`stderr.rs`); reading JSON that may lack a field or hold another kind (`json.rs`). Dependency: `serde_json`. |
+| `crates/cli` (`atroxabot-cli`) | What the transports below share, whatever their protocol: starting a binary as published, never a `.cmd`/`.bat` (`launch.rs`); the one place where all that runs for an agent is started (`start.rs`); writing to a running one, reading its lines and ending it (`process.rs`); the end of its stderr, to say why it stopped (`stderr.rs`); reading JSON that may lack a field or hold another kind (`json.rs`). Dependency: `serde_json`. |
 | `crates/claude-agent` (`atroxabot-claude-agent`) | Rust port of the Claude Agent SDK's transport and control protocol. Dependencies: `serde_json` and `crates/cli`. |
 | `crates/codex` (`atroxabot-codex`) | Drives the installed Codex CLI through `codex app-server`: the handshake, threads and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding the binary (`cli.rs`). Dependencies: `serde_json` and `crates/cli`. |
 | `crates/acp` (`atroxabot-acp`) | The Agent Client Protocol with an agent's installed binary, in the accent of each (`Dialect`: Antigravity, Grok Build): the handshake, sessions and turns as a state machine without I/O (`machine.rs`), its messages (`parse.rs`), the process (`session.rs`), finding and starting a binary (`process.rs`). Dependencies: `serde_json` and `crates/cli`. |
@@ -88,6 +88,8 @@ session and an API session the same way.
 - `tray.rs`: what closing the window does, and the Windows tray icon, through Win32 directly: it is
   also what Windows shows a notification through. `notice.rs`: what a notification says and when one
   is worth showing; `platform.rs` hands it to macOS and Linux, and keeps the computer awake.
+- `cores.rs`: keeping cores free of what agents run. All of that is started with `atroxabot_cli::spawn`, which
+  tells it of each process; anything new that runs for an agent has to be started there too.
 - `shell/`: the screen. `sidebar.rs`, `thread.rs`, `steps.rs` (the steps that fold into a line), `change.rs` (an edit call as the lines of a diff),
   `find.rs` (finding text in the conversation), `composer.rs`, `queue.rs`, `limits.rs` (what a session
   does when its account runs out), `plan.rs` (when an account is asked where its limits stand), `balance.rs` (what an API provider's account
@@ -149,7 +151,7 @@ Everything lives in `~/.atroxabot/`:
 
 | Path | Holds |
 |---|---|
-| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the agents and the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), whether the computer is kept awake while agents work, how many sessions a lead has at work at once, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said, whether calls hear with the model). |
+| `config.json` | Providers (with their API keys), voice providers (with theirs), MCP servers, recent folders, the theme, window and zoom, what closing the window does, whether streamer mode is on, whether Claude accounts suggest the next message, whether the side panel is open, the order you dragged the agents and the sessions into, when unused worktrees are cleaned up, the repositories worktrees were made in, and what a session does when its account runs out, which notifications are shown and how (only what was changed from the defaults), whether the computer is kept awake while agents work, how many cores what they run leaves free, how many sessions a lead has at work at once, and how you speak instead of typing (the model and its folder, the language, the keys, your own words, who tidies what you said, whether calls hear with the model). |
 | `agents/<id>.json` | One file per agent. |
 | `memory/<id>/notes.md` | An agent's own notes, for every project. Removed with the agent. |
 | `memory/<id>/projects/<folder>-<hash>.md` | The agent's notes on one project: the folder's name, and a hash of its path. Removed with the agent's last session in that folder, and with the agent. |

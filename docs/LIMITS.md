@@ -125,6 +125,12 @@ Deliberate, for now.
 - **Keeping the computer awake** is tested on Windows. On macOS and Linux it is written and has not been
   run; a Linux desktop that is neither GNOME nor one that listens to systemd's idle inhibitors may go to
   sleep all the same.
+- **Keeping cores free** is for Windows and Linux: macOS does not let a program say which cores another runs
+  on, so the setting is not shown there. Neither is it on a Windows computer with more than 64 threads. On Linux its
+  tests were run, not the app itself, and what an agent started that lost its parent (a server left in the
+  background, say) keeps the cores it had when you change the number. A program an agent uses but did not start, such as
+  Docker or a build server that ran already, is not held to it. Memory is not limited: a program that is refused
+  memory mostly crashes instead of making do.
 - **Pull request cards** read `gh` and the GitHub MCP server only: a pull request made another way (a
   `curl` to the API, another host's own tool) shows as the plain call it was. A card says what the
   conversation did, not how the pull request stands now: that is the side panel's. A command is read as
