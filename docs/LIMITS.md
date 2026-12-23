@@ -126,8 +126,8 @@ Deliberate, for now.
   run; a Linux desktop that is neither GNOME nor one that listens to systemd's idle inhibitors may go to
   sleep all the same.
 - **Keeping cores free** is for Windows and Linux: macOS does not let a program say which cores another runs
-  on, so the setting is not shown there. Neither is it on a Windows computer with more than 64 threads. On Linux it
-  is written and has not been run, and what an agent started that lost its parent (a server left in the
+  on, so the setting is not shown there. Neither is it on a Windows computer with more than 64 threads. On Linux its
+  tests were run, not the app itself, and what an agent started that lost its parent (a server left in the
   background, say) keeps the cores it had when you change the number. A program an agent uses but did not start, such as
   Docker or a build server that ran already, is not held to it. Memory is not limited: a program that is refused
   memory mostly crashes instead of making do.
