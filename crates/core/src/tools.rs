@@ -1176,7 +1176,8 @@ impl Drain {
 
 fn shell(line: &str, timeout: Option<u64>, dir: &Path, cancel: &AtomicBool) -> Result<String, String> {
     let timeout = Duration::from_secs(timeout.unwrap_or(SHELL_TIMEOUT.0).clamp(1, SHELL_TIMEOUT.1));
-    let mut child = command(line, dir).spawn().map_err(|e| format!("cannot start the shell: {e}"))?;
+    let mut child =
+        atroxabot_cli::spawn(&mut command(line, dir)).map_err(|e| format!("cannot start the shell: {e}"))?;
     // Both pipes are drained on their own threads, so a chatty command never
     // blocks on a full pipe while this thread waits for it.
     let stdout = Drain::of(child.stdout.take());
@@ -1336,7 +1337,8 @@ fn start_job(line: &str, workspace: &Workspace, cancel: &AtomicBool) -> Result<S
     let dir = kept_dir().ok_or("there is no folder to keep the command's output in")?;
     let output = dir.join(format!("job-{}.txt", FILES.fetch_add(1, Ordering::Relaxed)));
     let file = fs::File::create(&output).map_err(|e| format!("cannot create {}: {e}", output.display()))?;
-    let mut child = command(line, &workspace.dir).spawn().map_err(|e| format!("cannot start the shell: {e}"))?;
+    let mut child =
+        atroxabot_cli::spawn(&mut command(line, &workspace.dir)).map_err(|e| format!("cannot start the shell: {e}"))?;
     // Both pipes go to the file, each on a thread of its own that ends when the command does.
     let file = Arc::new(Mutex::new(file));
     let written = Arc::new(AtomicU64::new(0));

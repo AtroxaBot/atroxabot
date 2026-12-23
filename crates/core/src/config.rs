@@ -411,6 +411,9 @@ pub struct Config {
     /// Whether the computer is kept from going to sleep while an agent works. It is not unless this is set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_awake: bool,
+    /// How many of the computer's cores what agents run leaves to other programs; none unless this is set.
+    #[serde(skip_serializing_if = "is_default")]
+    pub cores_free: u32,
     /// How many sessions an agent's lead has at work at once; three when unset (see [`crate::lead`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_at_once: Option<u32>,
@@ -714,6 +717,7 @@ mod tests {
         let mut config = Config::default();
         let written = serde_json::to_string(&config).unwrap();
         assert!(!written.contains("notifications") && !written.contains("keep_awake"), "{written}");
+        assert!(!written.contains("cores_free"), "{written}");
         assert!(!config.notifications.off && config.notifications.says("finished") && !config.keep_awake);
         // One kind of news turned off, and on again.
         config.notifications.say("finished", false);
@@ -721,8 +725,9 @@ mod tests {
         assert_eq!(config.notifications.quiet, ["finished"]);
         assert!(!config.notifications.says("finished") && config.notifications.says("approval"));
         (config.notifications.longer_than, config.notifications.silent, config.keep_awake) = (30, true, true);
+        config.cores_free = 2;
         let read: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
-        assert_eq!((&read.notifications, read.keep_awake), (&config.notifications, true));
+        assert_eq!((&read.notifications, read.keep_awake, read.cores_free), (&config.notifications, true, 2));
         config.notifications.say("finished", true);
         assert!(config.notifications.says("finished") && config.notifications.quiet.is_empty());
         // A file from before them, or with nonsense in them, still loads.

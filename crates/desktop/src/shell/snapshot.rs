@@ -981,6 +981,10 @@ fn draw_scenes() {
         // The close button's choices, open under their dropdown.
         let mut closing = settings(Tab::General);
         closing.open_menu(Menu::Close, Rect::new(967.0, 295.0, 195.0, 32.0));
+        // How many cores to keep free, two of them kept already, open under its dropdown.
+        let mut cores = settings(Tab::General);
+        cores.config.cores_free = 2;
+        cores.open_menu(Menu::CoresFree, Rect::new(1090.0, 420.0, 72.0, 32.0));
         // Streaming: the accounts show their plans and no addresses, in the settings and the top bar's menu.
         let mut private = settings(Tab::Providers);
         private.config.streamer = true;
@@ -1469,6 +1473,7 @@ fn draw_scenes() {
             ("settings-sessions", settings(Tab::Sessions)),
             ("settings-calls", settings(Tab::Calls)),
             ("menu-close", closing),
+            ("menu-cores", cores),
             ("suggestion", suggested),
             ("suggestion-long", suggested_long),
             ("update-available", updating(Updater::Available(Release::unnamed(newer())))),
@@ -2028,6 +2033,7 @@ pub(super) fn shell() -> Shell {
     };
     let summaries = vec![session.summary(), other.summary(), earlier.summary()];
     let mut shell = Shell::new(config, vec![scout, press, inbox], summaries);
+    shell.cores = 8;
     shell.claude_info(Connection::CLAUDE_AGENT, Ok(claude("me@example.com", "Claude Max")));
     shell.claude_info("work", Ok(claude("", "")));
     let model = |id: &str, name: &str, description: &str, is_default| CodexModel {

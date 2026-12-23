@@ -1,6 +1,6 @@
 //! What the transports that drive an installed agent CLI share, whatever protocol each speaks with its binary
 //! (`atroxabot-claude-agent`, `atroxabot-codex`, `atroxabot-acp`): starting the binary exactly as published,
-//! never through `cmd.exe`, and asking it something on its command line ([`command`], [`run`]); writing to a
+//! never through `cmd.exe`, and asking it something on its command line ([`command`], [`spawn`], [`run`]); writing to a
 //! running one, reading its lines and ending it ([`send`], [`read_line`], [`stop`], [`reap`]); and saying why
 //! it stopped, from the end of what it wrote to its standard error ([`keep_said`], [`exit_error`]). It also
 //! holds the name the client goes by ([`CLIENT_NAME`]), and the few helpers every crate over it wants, such
@@ -14,6 +14,7 @@
 pub mod json;
 mod launch;
 mod process;
+mod start;
 mod stderr;
 
 use std::fmt;
@@ -23,6 +24,7 @@ use std::time::Duration;
 
 pub use launch::{command, no_window, parse_version, preview, run, under};
 pub use process::{Line, base64, dismiss, lock, read_line, reap, send, stop, write_line};
+pub use start::{on_start, spawn};
 pub use stderr::{exit_error, keep_said, strip_ansi};
 
 /// The name a transport gives its binary for this client.

@@ -107,7 +107,7 @@ fn launch(options: &Options, stderr: Stdio) -> Result<Launched, Error> {
     if let Some(temp) = &temp {
         command.envs(temp_env(temp));
     }
-    match command.spawn() {
+    match atroxabot_cli::spawn(&mut command) {
         Ok(child) => Ok((child, cwd.to_string_lossy().into_owned(), temp)),
         Err(error) => {
             if let Some(temp) = &temp {

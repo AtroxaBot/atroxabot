@@ -11,6 +11,7 @@
 mod app;
 mod atlas;
 mod color;
+mod cores;
 mod diagram;
 mod doc;
 mod editor;
@@ -193,6 +194,8 @@ fn main() -> ExitCode {
     if let Err(e) = platform::tie_children() {
         log::error(format!("cannot tie the agents' processes to the app: {e}"));
     }
+    // From here on what runs for an agent can be held to a part of the cores.
+    cores::start();
     // What an update left beside the app goes, off the start's way: nothing here looks for a new one.
     let swept = std::thread::Builder::new().name("atroxabot-update".into()).spawn(move || update::sweep(updated));
     if let Err(e) = swept {

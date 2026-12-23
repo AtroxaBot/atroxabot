@@ -307,6 +307,8 @@ pub struct Shell {
     /// Some saved sessions could not be read and are not listed: which session is the last of its
     /// project is not known, so no project's notes go with a session.
     pub unlisted: bool,
+    /// How many cores this computer has for agents to run on; none where the system cannot hold them to some.
+    pub cores: usize,
     /// The sessions looked at, for going back and forward through them (`history.rs`).
     history: history::History,
     /// The last message was spoken, so the next typed one says the call ended.
@@ -398,6 +400,7 @@ impl Shell {
             call: None,
             history: history::History::default(),
             unlisted: false,
+            cores: 0,
             sidebar_scroll: Scroll::default(),
             panel_scroll: Scroll::default(),
             git: GitView::default(),
@@ -2378,6 +2381,16 @@ impl Shell {
     /// The colour `agent` wears.
     fn color_of(agent: &Agent) -> Color {
         theme::agent_color(&agent.name, &agent.color)
+    }
+
+    /// How many cores what agents run leaves alone: as many as the settings say, but one, as they need one too.
+    pub fn cores_free(&self) -> usize {
+        (self.config.cores_free as usize).min(self.cores.saturating_sub(1))
+    }
+
+    /// What the settings call leaving `free` cores alone.
+    fn cores_label(&self, free: usize) -> String {
+        if free == 0 { "Off".into() } else { format!("{free} of {}", self.cores) }
     }
 
     /// Turns streamer mode on or off (see [`crate::veil`]).

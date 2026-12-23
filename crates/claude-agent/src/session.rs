@@ -147,7 +147,7 @@ impl Session {
             }
             command.current_dir(cwd);
         }
-        let mut child = command.spawn().map_err(Error::Spawn)?;
+        let mut child = atroxabot_cli::spawn(&mut command).map_err(Error::Spawn)?;
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let callback: Callback = Box::new(on_event);
         let shared = Arc::new(Shared {

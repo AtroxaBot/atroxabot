@@ -34,6 +34,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::Key;
 use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 
+use crate::cores;
 use crate::gpu::{Frame, GpuError, Instance, Renderer};
 use crate::image::{self, ImageAtlas, ImageKey};
 use crate::log;
@@ -673,6 +674,7 @@ impl App {
         let (sessions, lost) = listed.recv().unwrap_or_default();
         let mut shell = Shell::new(config, saved.into_iter().filter(|agent| !agent.is_newer()).collect(), sessions);
         shell.unlisted = lost > 0;
+        shell.cores = cores::count();
         if unreadable + lost > 0 {
             shell.notify(
                 "Some saved agents or sessions could not be read and are not listed. Their files are left untouched."
@@ -1114,9 +1116,11 @@ impl App {
     }
 
     /// What follows from how things stand now, looked at before the event loop sleeps: the
-    /// computer is kept awake while the settings ask for it and an agent works.
+    /// computer is kept awake while the settings ask for it and an agent works, and what agents run
+    /// leaves the cores alone that the settings keep free.
     pub fn settle(&mut self) {
         self.awake.set(self.shell.config.keep_awake && self.shell.is_busy());
+        cores::leave_free(self.shell.cores_free());
         self.follow_speech();
     }
 
