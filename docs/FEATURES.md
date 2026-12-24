@@ -368,11 +368,12 @@ page lists every worktree on disk, with what it holds and how much room it takes
   secret shows as stars while you type it, is neither shown in the conversation nor saved with it, and,
   like an API key in the settings, cannot be copied or cut out of its field.
 - **Subagents.** An agent that delegates shows each subagent as a card in the conversation (what it is
-  for, what it is doing, and what it took), and the side panel lists the turn's subagents under the tasks,
-  each with how it is doing; above them, on a Claude account, those of earlier turns still at work (a
-  helper sent to the background keeps working after you write again, and the agent may only send it a
-  message, whose row says what about), for as long as Claude Code lists them as running in the
-  background. A click on either opens the subagent's own conversation in the session's
+  for, what it is doing, and what it took), and the side panel lists the session's subagents under the tasks,
+  each with how it is doing: those at work first, then those that ended, the newest first. The list is the
+  same whether you look at the conversation or at one of them, and it stays when you write again; the first
+  eight are shown, and *Show all* opens the rest. On a Claude account a helper sent to the background keeps
+  working after you write again (the agent may then send it a message, whose row says what about): it stands
+  among those at work for as long as Claude Code lists it as running. A click on either opens the subagent's own conversation in the session's
   place (what it was asked, what it said and thought, and every tool it called), under a bar that leads
   back. Sending a message takes you back to the conversation too. On a Claude account a subagent at work
   can be stopped on its own: its row in the side panel shows a stop under the mouse; the turn and the

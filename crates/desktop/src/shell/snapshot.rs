@@ -406,6 +406,50 @@ fn draw_scenes() {
             }
             helping
         };
+        // A long session's subagents over many turns: the first few of them, all of them, and one of an early
+        // turn open in the conversation's place, under the same list.
+        let many_agents = |all: bool, open: Option<&str>| {
+            let mut many = panel();
+            let session = many.current.clone().unwrap_or_default();
+            let about = [
+                "Map the tokenizer",
+                "List the tokenizer tests",
+                "Check the error messages",
+                "Read the grammar",
+                "Find the escape handling",
+                "Compare with the old parser",
+                "Measure the lexer",
+                "Review the string type",
+                "Look for dead code",
+                "Draft the changelog",
+                "Run the fuzzer",
+                "Check the docs",
+            ];
+            for (turn, pair) in about.chunks(2).enumerate() {
+                many.send(&format!("Step {}", turn + 1), false, Vec::new(), &mut Vec::new());
+                for (at, about) in pair.iter().enumerate() {
+                    let id = format!("m{}", turn * 2 + at);
+                    let input =
+                        serde_json::json!({ "subagent_type": "Explore", "description": about, "prompt": about });
+                    let input = input.to_string();
+                    let call = ToolUse { id: id.clone(), name: "Agent".into(), input, ..ToolUse::default() };
+                    many.agent_event(&session, AgentEvent::ToolCall(call), &mut Vec::new());
+                    // The last turn's are at work still; one of an earlier turn failed.
+                    if turn < 5 {
+                        let ended =
+                            AgentEvent::ToolResult { id, output: "Found it.".into(), is_error: turn * 2 + at == 7 };
+                        many.agent_event(&session, ended, &mut Vec::new());
+                    }
+                }
+                if turn < 5 {
+                    many.agent_event(&session, AgentEvent::TurnEnded { problem: None }, &mut Vec::new());
+                }
+            }
+            if let Some(thread) = many.thread_mut() {
+                (thread.all_agents, thread.sub) = (all, open.map(str::to_owned));
+            }
+            many
+        };
         // Claude Code was asked where the plan stands (Fable's week came along), then answered in a new way.
         let mut changed = delegate(None);
         let week = |name: &str, used: f64, label: &str| LimitWindow {
@@ -1433,6 +1477,9 @@ fn draw_scenes() {
             ("menu-model-deepseek", deepseek_models),
             ("subagents", delegating),
             ("subagents-earlier", helping),
+            ("subagents-many", many_agents(false, None)),
+            ("subagents-many-open", many_agents(false, Some("m7"))),
+            ("subagents-many-all", many_agents(true, None)),
             ("plan-changed", changed),
             ("plan-antigravity", quota),
             ("plan-antigravity-unasked", unasked),

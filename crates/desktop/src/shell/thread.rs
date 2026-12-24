@@ -221,6 +221,20 @@ fn agents<'a>(blocks: &'a [Block], out: &mut Vec<&'a ToolUse>) {
     }
 }
 
+/// The subagent calls of the replies among `entries`, in order.
+fn calls_in<'a>(entries: &'a [Entry], out: &mut Vec<&'a ToolUse>) {
+    for entry in entries {
+        if let Entry::Reply(reply) = entry {
+            agents(&reply.blocks, out);
+        }
+    }
+}
+
+/// Where the latest turn in `entries` begins: after the user's last message.
+fn turn_start(entries: &[Entry]) -> usize {
+    entries.iter().rposition(|entry| matches!(entry, Entry::User { .. })).map_or(0, |at| at + 1)
+}
+
 /// The subagents of one turn (what the agent did between two of the user's
 /// messages): the turn the `open` one is in, or the latest. Turns are gone
 /// through from the latest back, so the latest costs only itself.
@@ -228,13 +242,9 @@ fn turn_agents<'a>(entries: &'a [Entry], open: Option<&str>) -> Vec<&'a ToolUse>
     let (mut end, mut latest) = (entries.len(), None);
     loop {
         let before = &entries[..end];
-        let start = before.iter().rposition(|entry| matches!(entry, Entry::User { .. })).map_or(0, |at| at + 1);
+        let start = turn_start(before);
         let mut turn = Vec::new();
-        for entry in &before[start..] {
-            if let Entry::Reply(reply) = entry {
-                agents(&reply.blocks, &mut turn);
-            }
-        }
+        calls_in(&before[start..], &mut turn);
         if open.is_none_or(|open| turn.iter().any(|call| call.id == open)) {
             return turn;
         }
@@ -293,12 +303,33 @@ fn find_call<'a>(blocks: &'a [Block], id: &str) -> Option<&'a ToolUse> {
     })
 }
 
-/// A subagent of the turn, or one still at work from an earlier turn, as the side panel lists it.
+/// The session's subagents, as the side panel lists them.
+#[derive(Default)]
+pub(super) struct Subagents {
+    /// Those at work in the order they were started, then those that ended, the newest first; no more of
+    /// them than were asked for.
+    pub rows: Vec<Subagent>,
+    /// How many there are, listed or not.
+    pub count: usize,
+    /// How many of all are at work.
+    pub working: usize,
+}
+
+/// A subagent of an earlier turn, as read from its call.
+struct Earlier {
+    id: Rc<str>,
+    label: Rc<str>,
+    failed: bool,
+    /// Its call has not returned: it is at work if its turn still is.
+    waits: bool,
+}
+
+/// A subagent of the session, as the side panel lists it.
 pub(super) struct Subagent {
     /// The id of the call that started it.
-    pub id: String,
+    pub id: Rc<str>,
     /// What it was started for.
-    pub label: String,
+    pub label: Rc<str>,
     /// Whether it is still at work.
     pub running: bool,
     /// Whether it failed.
@@ -534,6 +565,10 @@ pub(super) struct Thread {
     total: Cell<Summed<Tally>>,
     /// The skills it holds, as last read from its messages.
     skills: RefCell<Summed<Rc<Vec<Loaded>>>>,
+    /// The subagents of the turns before the latest, as last read from its messages.
+    earlier: RefCell<Summed<Rc<Vec<Earlier>>>>,
+    /// All its subagents are listed in the side panel, not only the first few.
+    pub all_agents: bool,
     /// What its replies used told apart, as last worked out.
     spread: RefCell<Summed<Rc<Spread>>>,
     /// Reasoning and tool rows the user opened.
@@ -674,6 +709,8 @@ impl Thread {
             revision: 0,
             listed: 0,
             todos: RefCell::default(),
+            earlier: RefCell::default(),
+            all_agents: false,
             total: Cell::default(),
             skills: RefCell::default(),
             spread: RefCell::default(),
@@ -1556,32 +1593,82 @@ impl Thread {
         self.sub_scroll.progress()
     }
 
-    /// The subagents of the turn (the open one's, or the latest), in the
-    /// order they were started, for the side panel's list; before them, those
-    /// of earlier turns still at work (sent to the background, or taken up
-    /// again by a message to them), which go on whichever turn is shown.
-    pub fn subagents(&self) -> Vec<Subagent> {
-        let calls = turn_agents(&self.session.entries, self.sub.as_deref());
+    /// The session's subagents for the side panel's list, at most `most` of them: the same ones, in the
+    /// same order, whatever is shown in the conversation's place. Only the latest turn's are read each
+    /// time; those before it change with a call of the agent's own.
+    pub fn subagents(&self, most: usize) -> Subagents {
+        let entries = &self.session.entries;
+        let start = turn_start(entries);
+        let earlier = self.earlier_agents(start);
+        let mut latest = Vec::new();
+        calls_in(&entries[start..], &mut latest);
+        let helps = |id: &str| self.helpers().iter().any(|working| working.id == id);
         let open = |id: &str| self.sub.as_deref() == Some(id);
-        let earlier = self.working.iter().flatten().filter(|working| !calls.iter().any(|call| call.id == working.id));
-        let mut listed: Vec<Subagent> = earlier
+        // Of an earlier turn only what its process says still is at work (see [`Thread::running`]).
+        let runs = |agent: &Earlier| helps(&agent.id) || (self.working.is_some() && self.busy && agent.waits);
+        let before = |agent: &Earlier, running: bool| Subagent {
+            id: Rc::clone(&agent.id),
+            label: Rc::clone(&agent.label),
+            running,
+            failed: agent.failed,
+            open: open(&agent.id),
+        };
+        let now = |call: &ToolUse, running: bool| Subagent {
+            id: call.id.as_str().into(),
+            label: self.brief(call).label().into(),
+            running,
+            failed: call.is_error,
+            open: open(&call.id),
+        };
+        // One sent to the background goes on after the turn, for as long as its process does.
+        let latest: Vec<(&ToolUse, bool)> =
+            latest.into_iter().map(|call| (call, self.running(call, self.busy || self.live))).collect();
+        // At work, and its call was not found: the messages may still be being read.
+        let unknown = self.helpers().iter().filter(|working| {
+            !latest.iter().any(|(call, _)| call.id == working.id)
+                && !earlier.iter().any(|agent| *agent.id == *working.id)
+        });
+        let mut rows: Vec<Subagent> = unknown
             .map(|working| Subagent {
-                id: working.id.clone(),
-                label: if working.label.is_empty() { "A subagent".to_owned() } else { working.label.clone() },
+                id: working.id.as_str().into(),
+                label: if working.label.is_empty() { "A subagent".into() } else { working.label.as_str().into() },
                 running: true,
                 failed: false,
                 open: open(&working.id),
             })
             .collect();
-        listed.extend(calls.into_iter().map(|call| Subagent {
-            id: call.id.clone(),
-            label: self.brief(call).label().to_owned(),
-            // One sent to the background goes on after the turn, for as long as its process does.
-            running: self.running(call, self.busy || self.live),
-            failed: call.is_error,
-            open: open(&call.id),
-        }));
-        listed
+        let count = rows.len() + earlier.len() + latest.len();
+        rows.extend(earlier.iter().filter(|agent| runs(agent)).map(|agent| before(agent, true)));
+        rows.extend(latest.iter().filter(|(_, running)| *running).map(|(call, _)| now(call, true)));
+        let working = rows.len();
+        rows.truncate(most);
+        let ended = latest.iter().rev().filter(|(_, running)| !running).map(|(call, _)| now(call, false));
+        let ended = ended.chain(earlier.iter().rev().filter(|agent| !runs(agent)).map(|agent| before(agent, false)));
+        rows.extend(ended.take(most - rows.len()));
+        Subagents { rows, count, working }
+    }
+
+    /// The subagents of the turns before the one that begins at `start`, in the order they were started:
+    /// read again when a call of the agent's own came or was answered, not at every frame.
+    fn earlier_agents(&self, start: usize) -> Rc<Vec<Earlier>> {
+        let stamp = (self.listed, start);
+        let mut kept = self.earlier.borrow_mut();
+        match kept.as_ref() {
+            Some((of, agents)) if *of == stamp => Rc::clone(agents),
+            _ => {
+                let mut calls = Vec::new();
+                calls_in(&self.session.entries[..start], &mut calls);
+                let read = |call: &ToolUse| Earlier {
+                    id: call.id.as_str().into(),
+                    label: self.brief(call).label().into(),
+                    failed: call.is_error,
+                    waits: call.output.is_none() && at_work(call),
+                };
+                let agents = Rc::new(calls.into_iter().map(read).collect::<Vec<_>>());
+                *kept = Some((stamp, Rc::clone(&agents)));
+                agents
+            }
+        }
     }
 
     /// The bar over an open subagent: the way back to the conversation,
@@ -3007,28 +3094,44 @@ mod tests {
         thread.session.entries.push(reply(vec![background, command]));
         thread.busy = true;
         let listed = |thread: &Thread| -> Vec<(String, bool, bool)> {
-            thread.subagents().into_iter().map(|agent| (agent.label, agent.running, agent.open)).collect()
+            let listed = thread.subagents(9);
+            assert_eq!(
+                (listed.count, listed.working),
+                (listed.rows.len(), listed.rows.iter().filter(|a| a.running).count())
+            );
+            listed.rows.into_iter().map(|agent| (agent.label.to_string(), agent.running, agent.open)).collect()
         };
         let row = |label: &str, running, open| (label.to_owned(), running, open);
         assert_eq!(
             listed(&thread),
             [
                 row("Find the escapes", true, false),
+                row("Run the tests", true, false),
                 row("List the tests", false, false),
-                row("Run the tests", true, false)
+                row("Explore", false, false)
             ],
-            "the latest turn's, across its replies"
+            "those at work, then those that ended, the newest first; with no description, its kind"
         );
-        thread.open_agent(Some("a2".into()));
-        assert_eq!(listed(&thread)[1], row("List the tests", false, true));
-        // One of an earlier turn, opened from its card, lists that turn's; with no description, its kind.
-        thread.open_agent(Some("old".into()));
-        assert_eq!(listed(&thread), [row("Explore", false, true)]);
-        // Nothing works once the turn is over.
+        // Opening one changes which is marked and nothing else, whichever turn it is of.
+        for (at, id) in [(2, "a2"), (3, "old")] {
+            thread.open_agent(Some(id.into()));
+            let open: Vec<bool> = listed(&thread).iter().map(|row| row.2).collect();
+            assert_eq!(open, [0, 1, 2, 3].map(|row| row == at), "{id}");
+        }
         thread.open_agent(None);
+        // Fewer than there are: those at work come first, and all are counted.
+        let few = thread.subagents(3);
+        assert_eq!((few.rows.len(), few.count, few.working), (3, 4, 2));
+        assert_eq!((few.rows[2].label.as_ref(), thread.subagents(1).rows.len()), ("List the tests", 1));
+        // Nothing works once the turn is over, and nothing is gone once the user writes again.
         thread.busy = false;
-        assert!(thread.subagents().iter().all(|agent| !agent.running));
-        assert!(Thread::new(Session::new("a")).subagents().is_empty());
+        let ended =
+            ["Run the tests", "List the tests", "Find the escapes", "Explore"].map(|label| row(label, false, false));
+        assert_eq!(listed(&thread), ended);
+        thread.session.prompt("third", "");
+        thread.busy = true;
+        assert_eq!(listed(&thread), ended);
+        assert_eq!(Thread::new(Session::new("a")).subagents(9).count, 0);
     }
 
     #[test]
@@ -3045,6 +3148,7 @@ mod tests {
             })
         };
         let mut thread = Thread::new(Session::new("a"));
+        let old = ("Old helper".to_owned(), false);
         // A session saved by an earlier process: a helper it lost says it was working, and is not.
         thread.session.prompt("before", "");
         let stale = serde_json::json!({ "description": "Old helper", "run_in_background": true });
@@ -3067,21 +3171,21 @@ mod tests {
         thread.live = true;
         thread.subagents_at_work(vec!["helper".into()]);
         let listed = |thread: &Thread| -> Vec<(String, bool)> {
-            thread.subagents().into_iter().map(|agent| (agent.label, agent.running)).collect()
+            thread.subagents(9).rows.into_iter().map(|agent| (agent.label.to_string(), agent.running)).collect()
         };
-        assert_eq!(listed(&thread), [("Billing helper".to_owned(), true)]);
+        assert_eq!(listed(&thread), [("Billing helper".to_owned(), true), old.clone()]);
         assert!(thread.at_work());
         // The user writes again and the agent only sends the helper a message: it is still listed, and at work.
         thread.session.prompt("tweak the bar", "");
         let message =
             serde_json::json!({ "to": "a43531521f07132f1", "summary": "Add shell bar tweak to billing build" });
         thread.session.entries.push(reply(vec![call("send", "SendMessage", message, "{\"success\":true}", "")]));
-        assert_eq!(listed(&thread), [("Billing helper".to_owned(), true)], "listed across turns");
+        assert_eq!(listed(&thread), [("Billing helper".to_owned(), true), old.clone()], "listed across turns");
         assert!(thread.at_work(), "its process is not closed by itself");
-        // Opened from the list, it is the one shown; its own turn is listed with it.
+        // Opened from the list, it is the one shown; and the list is as it was.
         thread.open_agent(Some("helper".into()));
-        let open: Vec<bool> = thread.subagents().iter().map(|agent| agent.open).collect();
-        assert_eq!(open, [true]);
+        let open: Vec<bool> = thread.subagents(9).rows.iter().map(|agent| agent.open).collect();
+        assert_eq!(open, [true, false]);
         thread.open_agent(None);
         // Its card in the earlier turn knows it works; the stale one does not, though its process is up.
         let card = |thread: &Thread, at: usize| match &thread.session.entries[at] {
@@ -3093,9 +3197,10 @@ mod tests {
         };
         assert!(card(&thread, 3));
         assert!(!card(&thread, 1), "what a lost process left says nothing of this one");
-        // It ends: nothing is at work any more.
+        // It ends: nothing is at work any more, and it is listed still.
         thread.subagents_at_work(Vec::new());
-        assert!(listed(&thread).is_empty());
+        let ended = [("Billing helper".to_owned(), false), old];
+        assert_eq!(listed(&thread), ended);
         assert!(!thread.at_work());
         // Its process goes while it works: the conversation says so, and its card how it ended.
         thread.subagents_at_work(vec!["helper".into()]);
@@ -3105,9 +3210,9 @@ mod tests {
         assert_eq!(text, "A subagent was stopped with the agent's process: Billing helper");
         let Some(stopped) = thread.session.find_tool("helper") else { panic!("no call") };
         assert!(!at_work(stopped));
-        // A process that never said goes by what calls say, as before: only a turn's own are listed.
+        // A process that never said goes by what calls say: of an earlier turn's none is at work.
         thread.live = true;
-        assert_eq!(listed(&thread), Vec::<(String, bool)>::new());
+        assert_eq!(listed(&thread), ended);
     }
 
     #[test]

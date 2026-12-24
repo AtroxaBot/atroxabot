@@ -1,5 +1,5 @@
 //! The side panel, right of the session: what the session used and how full
-//! its context is, the agent's task list and the turn's subagents, where
+//! its context is, the agent's task list and the session's subagents, where
 //! the account's plan limits stand (or what an API provider's account has
 //! left, where it tells: `balance.rs`), and its folder's git repository
 //! (the branch, the pull request it is on, what changed and the commits that
@@ -66,7 +66,7 @@ pub(super) fn stop_control(p: &mut Painter, ui: &mut Ui, at: Rect, key: u64) -> 
     hovered && ui.clicked(at)
 }
 
-/// Most subagents of a turn listed at once.
+/// Most subagents listed until all are asked for, and most of what runs in the background.
 const AGENTS_SHOWN: usize = 8;
 /// How old an account's plan limits may be, in seconds, before the panel says so.
 const FRESH: u64 = 10 * 60;
@@ -958,11 +958,10 @@ impl Shell {
         y + 6.0
     }
 
-    /// The subagents of the turn, when it has any: how each is doing and
-    /// what it is for. A click opens one in the conversation's place, a
-    /// click on the open one goes back. With more than fit, the ones from
-    /// the first still at work are shown. Returns where the list ends (`y`
-    /// itself when there are none).
+    /// The session's subagents, when it has any: how each is doing and what it is for, those at work first
+    /// and then those that ended, the newest first. A click opens one in the conversation's place, a click
+    /// on the open one goes back. Only the first few until the rest is asked for. Returns where the list
+    /// ends (`y` itself when there are none).
     fn draw_subagents(
         &mut self,
         p: &mut Painter,
@@ -970,51 +969,62 @@ impl Shell {
         (x, mut y, w): (f32, f32, f32),
         actions: &mut Vec<Action>,
     ) -> f32 {
+        const ROW_H: f32 = 26.0;
         let t = p.theme;
-        let agents = self.thread().map(Thread::subagents).unwrap_or_default();
+        let Some(thread) = self.thread() else { return y };
+        let all = thread.all_agents;
+        let agents = thread.subagents(if all { usize::MAX } else { AGENTS_SHOWN });
         let stops = self.stops_tasks();
-        if agents.is_empty() {
+        if agents.count == 0 {
             return y;
         }
-        let done = agents.iter().filter(|agent| !agent.running).count();
-        y = section(p, (x, y, w), "Subagents", &format!("{done} of {}", agents.len()));
-        let working = agents.iter().position(|agent| agent.running).unwrap_or(agents.len());
-        let first = working.min(agents.len().saturating_sub(AGENTS_SHOWN));
+        y = section(p, (x, y, w), "Subagents", &format!("{} of {}", agents.count - agents.working, agents.count));
+        let (sight, top) = (p.clip(), y);
         let mut pick = None;
-        for agent in agents.iter().skip(first).take(AGENTS_SHOWN) {
-            let row = Rect::new(x - 8.0, y - 4.0, w + 16.0, 26.0);
+        for (place, agent) in agents.rows.iter().enumerate() {
+            // One that ended goes down to its place among those that did.
+            let at = top + ui.glide(id(("subagent-slot", &agent.id)), place as f32 * ROW_H).round();
+            let row = Rect::new(x - 8.0, at - 4.0, w + 16.0, ROW_H);
+            if row.bottom() < sight.y || row.y > sight.bottom() {
+                continue;
+            }
             let hovered = ui.hovered(row);
             let hover = ui.anim(id(("subagent", &agent.id)), f32::from(u8::from(hovered || agent.open)));
             p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
             let ink = mix(if agent.running { t.text } else { t.text_muted }, t.text, hover);
-            agent_mark(p, ui, (x + 7.0, y + 9.0), (agent.running, agent.failed), ink);
+            agent_mark(p, ui, (x + 7.0, at + 9.0), (agent.running, agent.failed), ink);
             // One at work can be stopped on its own: the control shows on its row under the mouse.
             let stop =
                 (stops && agent.running && hovered).then(|| Rect::new(row.right() - 26.0, row.y + 2.0, 22.0, 22.0));
             let mut label = p.layout(&agent.label, theme::SMALL, None);
             label.truncate(p.fonts, w - if stop.is_some() { 48.0 } else { 22.0 });
-            p.text(&label, x + 22.0, y, ink);
+            p.text(&label, x + 22.0, at, ink);
             let stopping = stop.is_some_and(|stop| stop_control(p, ui, stop, id(("stop-subagent", &agent.id))));
             if stopping {
                 self.stop_task(&agent.id, actions);
             } else if hovered && !stop.is_some_and(|stop| ui.hovered(stop)) {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
-                    pick = Some((!agent.open).then(|| agent.id.clone()));
+                    pick = Some((!agent.open).then(|| agent.id.to_string()));
                 }
             }
-            y += 26.0;
         }
-        let hidden = agents.len().saturating_sub(AGENTS_SHOWN);
-        if hidden > 0 {
-            p.label(&format!("{hidden} more"), theme::TINY, x + 22.0, y, t.text_faint);
-            y += 20.0;
+        y = top + agents.rows.len() as f32 * ROW_H;
+        let mut turn = false;
+        if agents.count > AGENTS_SHOWN {
+            let words = if all { "Show fewer".to_owned() } else { format!("Show all {}", agents.count) };
+            let width = p.layout(&words, theme::TINY, None).width();
+            turn = link(p, ui, &words, (x + 22.0 + width, y + 1.0));
+            y += 22.0;
         }
-        if let Some(pick) = pick
+        if (turn || pick.is_some())
             && let Some(thread) = self.thread_mut()
         {
             // It shows with the next frame.
-            thread.open_agent(pick);
+            thread.all_agents ^= turn;
+            if let Some(pick) = pick {
+                thread.open_agent(pick);
+            }
             ui.animating = true;
         }
         y + 6.0
