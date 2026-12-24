@@ -6,32 +6,30 @@
 //! may use those in full, and never the ones left free. The app itself, its speech engine and what it opens for
 //! the user are not held to anything.
 //!
-//! What runs for an agent is told of as it starts (`atroxabot_core::process::on_start`), whether the setting is
+//! What runs for an agent is started through here (`atroxabot_core::process::on_start`), whether the setting is
 //! on or not, so that a change of it reaches what is already running:
 //!
 //! * On Windows it goes into a job of its own, inside the app's (`platform::tie_children`), which holds all that
 //!   is in it, and all that will be, to the cores it is given.
-//! * On Linux it is given the cores as it starts, and hands them on to what it starts; a change goes round
-//!   everything under it that is running.
+//! * On Linux it has the cores of the thread that starts it from its first instruction, and hands them on to what
+//!   it starts; a change goes round everything under it that is running.
 //! * macOS has no way to say on which cores a program runs, so there [`count`] is none and the settings do not
 //!   show it.
 //!
 //! What is left free is whole cores, the first ones: two threads of one core share what it can do, so half of one
 //! would be little use, and on a processor with fast and slow cores the first are the fast ones.
 
-use std::process::Child;
 use std::sync::OnceLock;
 
 /// A computer's cores, each as the threads of it (the numbers the system gives its logical processors).
 type Cores = Vec<Vec<u32>>;
 
-/// Has what runs for an agent told of from here on. Called once, as the app starts.
+/// Has what runs for an agent started through here from now on. Called once, as the app starts.
 pub fn start() {
     if agents().is_some() {
-        atroxabot_core::process::on_start(|child: &Child| {
-            if let Some(agents) = agents() {
-                agents.take_in(child);
-            }
+        atroxabot_core::process::on_start(|start| match agents() {
+            Some(agents) => agents.start(start),
+            None => start(),
         });
     }
 }
@@ -132,12 +130,14 @@ mod system {
             &self.cores
         }
 
-        pub fn take_in(&self, child: &Child) {
+        pub fn start(&self, start: &mut dyn FnMut() -> io::Result<Child>) -> io::Result<Child> {
+            let child = start()?;
             // SAFETY: the job's handle is never closed, and the child's is open while it is borrowed.
             if unsafe { AssignProcessToJobObject(self.job as Handle, child.as_raw_handle()) } == 0 {
                 let error = io::Error::last_os_error();
                 log::error(format!("cannot hold what an agent runs to its cores: {error}"));
             }
+            Ok(child)
         }
 
         pub fn leave_free(&self, free: usize) {
@@ -207,16 +207,15 @@ mod system {
 
         /// `JOBOBJECT_BASIC_PROCESS_ID_LIST`, with room for a few.
         #[repr(C)]
-        #[derive(Default)]
         struct Ids {
             assigned: u32,
             listed: u32,
-            numbers: [usize; 32],
+            numbers: [usize; 128],
         }
 
         /// The processors each process that runs for an agent may use, by its number.
         pub fn held(agents: &Agents) -> Vec<(u32, usize)> {
-            let mut list = Ids::default();
+            let mut list = Ids { assigned: 0, listed: 0, numbers: [0; 128] };
             let length = u32::try_from(size_of::<Ids>()).unwrap();
             let into = (&raw mut list).cast();
             // SAFETY: the pointer is to a live list of `length` bytes; 3 is `JobObjectBasicProcessIdList`.
@@ -257,7 +256,7 @@ mod system {
 
 #[cfg(target_os = "linux")]
 mod system {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::io;
     use std::process::Child;
     use std::sync::{Mutex, PoisonError};
@@ -295,14 +294,25 @@ mod system {
             &self.cores
         }
 
-        pub fn take_in(&self, child: &Child) {
+        pub fn start(&self, start: &mut dyn FnMut() -> io::Result<Child>) -> io::Result<Child> {
+            // Kept until it has started, so that a change of the number does not pass it by.
             let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            let set = (running.free > 0).then(|| set_of(&remaining(&self.cores, running.free)));
+            // A process begins with the processors of the thread that starts it. Held only once it runs, what it
+            // had started by then would have them all.
+            let own = set.and_then(|set| allowed(0).filter(|_| allow(0, &set)));
+            let started = start();
+            if let Some(own) = own {
+                allow(0, &own);
+            }
+            let child = started?;
+            if let (Some(set), None) = (set, own) {
+                hold(child.id(), &set);
+            }
             // Those that ended go: their numbers may be another's by now.
             running.started.retain(|&id| is_ours(id));
             running.started.push(child.id());
-            if running.free > 0 {
-                hold(child.id(), &set_of(&remaining(&self.cores, running.free)));
-            }
+            Ok(child)
         }
 
         pub fn leave_free(&self, free: usize) {
@@ -316,23 +326,16 @@ mod system {
                 return;
             }
             let set = set_of(&remaining(&self.cores, free));
-            // Twice, for what one of them started while the others were gone round.
-            for _ in 0..2 {
-                for id in family(&running.started, &parents()) {
-                    hold(id, &set);
-                }
-            }
+            each(|| family(&running.started, &parents()), |id| hold(id, &set));
         }
     }
 
     /// The cores the app may use.
     fn cores() -> Cores {
-        let mut own: Set = [0; 16];
-        // SAFETY: the pointer is to a live set of the size said; zero is the calling thread.
-        if unsafe { sched_getaffinity(0, size_of::<Set>(), &raw mut own) } < 0 {
+        let Some(own) = allowed(0) else {
             log::error(format!("cannot read this computer's cores: {}", io::Error::last_os_error()));
             return Cores::new();
-        }
+        };
         let may = |thread: u32| own.get(thread as usize / 64).is_some_and(|word| word & (1 << (thread % 64)) != 0);
         let mut cores = Cores::new();
         for thread in (0..1024).filter(|&thread| may(thread)) {
@@ -362,11 +365,45 @@ mod system {
     /// Holds the process `id` to `set`: each of its threads, as Linux keeps it by thread. One that ended
     /// meanwhile, or is another user's, stays as it is.
     fn hold(id: u32, set: &Set) {
-        let threads = std::fs::read_dir(format!("/proc/{id}/task")).into_iter().flatten().flatten();
-        for thread in threads.filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok()) {
-            // SAFETY: the pointer is to a live set of the size said.
-            unsafe { sched_setaffinity(thread, size_of::<Set>(), set) };
+        each(
+            || numbered(&format!("/proc/{id}/task")),
+            |thread| {
+                allow(thread, set);
+            },
+        );
+    }
+
+    /// Does `with` to each that `found` finds, and looks again for what one of them started meanwhile, until
+    /// nothing is new; a few times at most, as what they start once they are held is held already.
+    fn each(found: impl Fn() -> Vec<u32>, with: impl Fn(u32)) {
+        let mut done = HashSet::new();
+        for _ in 0..8 {
+            let new: Vec<u32> = found().into_iter().filter(|&id| done.insert(id)).collect();
+            if new.is_empty() {
+                return;
+            }
+            new.into_iter().for_each(&with);
         }
+    }
+
+    /// The processors `thread` may run on (zero is the calling one).
+    fn allowed(thread: u32) -> Option<Set> {
+        let mut set: Set = [0; 16];
+        // SAFETY: the pointer is to a live set of the size said.
+        let told = unsafe { sched_getaffinity(thread.cast_signed(), size_of::<Set>(), &raw mut set) };
+        (told >= 0).then_some(set)
+    }
+
+    /// Lets `thread` (zero is the calling one) run on `set` and nothing else. Whether it was so.
+    fn allow(thread: u32, set: &Set) -> bool {
+        // SAFETY: the pointer is to a live set of the size said.
+        unsafe { sched_setaffinity(thread.cast_signed(), size_of::<Set>(), set) == 0 }
+    }
+
+    /// What in the folder `dir` has a number for a name.
+    fn numbered(dir: &str) -> Vec<u32> {
+        let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        all.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect()
     }
 
     /// Whether the process `id` runs and was started by the app.
@@ -377,8 +414,7 @@ mod system {
 
     /// Every process that runs, with the one that started it.
     fn parents() -> HashMap<u32, u32> {
-        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-        let ids = all.filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
+        let ids = numbered("/proc").into_iter();
         ids.filter_map(|id| Some((id, parent(&std::fs::read_to_string(format!("/proc/{id}/stat")).ok()?)?))).collect()
     }
 
@@ -389,21 +425,12 @@ mod system {
         /// The processors each process that runs for an agent may use, by its number.
         pub fn held(agents: &Agents) -> Vec<(u32, Set)> {
             let started = agents.running.lock().unwrap().started.clone();
-            let mask = |id: u32| {
-                let mut set: Set = [0; 16];
-                // SAFETY: the pointer is to a live set of the size said.
-                let told = unsafe { sched_getaffinity(id.cast_signed(), size_of::<Set>(), &raw mut set) };
-                (told >= 0).then_some((id, set))
-            };
-            family(&started, &parents()).into_iter().filter_map(mask).collect()
+            family(&started, &parents()).into_iter().filter_map(|id| Some((id, allowed(id)?))).collect()
         }
 
         /// The processors the app itself may use.
         pub fn own() -> Set {
-            let mut set: Set = [0; 16];
-            // SAFETY: as above; zero is the calling thread.
-            unsafe { sched_getaffinity(0, size_of::<Set>(), &raw mut set) };
-            set
+            allowed(0).unwrap()
         }
 
         pub fn as_mask(threads: &[u32]) -> Set {
@@ -414,6 +441,7 @@ mod system {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod system {
+    use std::io;
     use std::process::Child;
 
     use super::Cores;
@@ -430,7 +458,7 @@ mod system {
             match *self {}
         }
 
-        pub fn take_in(&self, _child: &Child) {
+        pub fn start(&self, _start: &mut dyn FnMut() -> io::Result<Child>) -> io::Result<Child> {
             match *self {}
         }
 
@@ -572,10 +600,11 @@ mod tests {
         all_on(2, whole, "off, everything has every core");
         leave_free(1);
         all_on(2, left, "what was running is held");
-        let _after = shell();
-        all_on(4, left, "what starts now is held too");
+        // Several: a shell starts its program in its first moments, before anybody could still hold it.
+        let _after: Vec<Started> = (0..12).map(|_| shell()).collect();
+        all_on(26, left, "what starts now is held too");
         assert_eq!(own(), whole, "the app itself is not");
         leave_free(0);
-        all_on(4, whole, "and all is as it was");
+        all_on(26, whole, "and all is as it was");
     }
 }
