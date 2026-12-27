@@ -27,7 +27,7 @@ use crate::plan::PlanCheck;
 use crate::responses::Usage;
 #[cfg(test)]
 use crate::session::TodoState;
-use crate::session::{ContextPart, Sender, Session, Spending, Spent, ToolUse};
+use crate::session::{Block, ContextPart, Entry, Sender, Session, Spending, Spent, ToolUse};
 use crate::tools;
 use crate::words::{capitalised, compact};
 
@@ -283,7 +283,11 @@ impl ClaudeAgent {
             Some(counted) => counted.iter().map(|spent| spent.cost).sum(),
             None => session.cost(),
         };
-        let mut mapper = Mapper { total, metered, tuned: Arc::clone(&tuned), ..Mapper::default() };
+        // The subagents earlier processes started: a message to one takes it up again in this one, which
+        // names only the message's call for it.
+        let calls = subagents_of(session);
+        let agents = calls.values().cloned().collect();
+        let mut mapper = Mapper { total, metered, tuned: Arc::clone(&tuned), calls, agents, ..Mapper::default() };
         let follow_ups = Arc::clone(&mapper.follow_ups);
         let elicitations = Arc::clone(&mapper.elicitations);
         let task_ids = Arc::clone(&mapper.task_ids);
@@ -723,6 +727,32 @@ fn priced(turn: Vec<Spent>, counted: &[Spent]) -> Vec<Spent> {
         Spent { cost, ..spent }
     };
     turn.into_iter().map(price).collect()
+}
+
+/// The calls that started a subagent in `session`, by Claude Code's id of the subagent, which their results
+/// name (`agentId: a3ae4e85ac00daf69 (…)`), at their end where the subagent's own answer stands before it.
+fn subagents_of(session: &Session) -> HashMap<String, String> {
+    fn read(blocks: &[Block], calls: &mut HashMap<String, String>) {
+        for block in blocks {
+            let Block::Tool(call) = block else { continue };
+            if matches!(call.name.as_str(), "Agent" | "Task")
+                && let Some((_, rest)) = call.output.as_deref().and_then(|output| output.rsplit_once("agentId: "))
+            {
+                let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(rest.len());
+                if end > 0 {
+                    calls.entry(rest[..end].to_owned()).or_insert_with(|| call.id.clone());
+                }
+            }
+            read(&call.sub, calls);
+        }
+    }
+    let mut calls = HashMap::new();
+    for entry in &session.entries {
+        if let Entry::Reply(reply) = entry {
+            read(&reply.blocks, &mut calls);
+        }
+    }
+    calls
 }
 
 /// Turns the binary's events into the app's, keeping what a turn needs
@@ -1581,6 +1611,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::session::Reply;
 
     /// A turn's start as Claude Code says it, with `raw` for what is read from the message itself.
     fn init(raw: Value) -> sdk::Event {
@@ -1849,6 +1880,51 @@ mod tests {
             });
         }
         assert_eq!(working(&mapper.map(quiet)), None);
+    }
+
+    #[test]
+    fn a_subagent_of_an_earlier_process_is_still_its_first_calls() {
+        let agent = |id: &str, output: &str, sub: Vec<Block>| {
+            let (id, output) = (id.to_owned(), Some(output.to_owned()));
+            Block::Tool(ToolUse { id, name: "Agent".into(), output, sub, ..ToolUse::default() })
+        };
+        // As Claude Code writes them: one sent to the background, one waited for whose answer names another,
+        // and one a subagent started; and what has no id, or is no subagent's.
+        let launched = "Async agent launched successfully. (Never quote the agentId below.)\nagentId: a867d95a0fe65abd6 \
+            (internal ID - do not mention to user. Use SendMessage with to: 'a867d95a0fe65abd6')";
+        let nested = agent("toolu_in", "Found.\nagentId: a3 (use SendMessage)", Vec::new());
+        let read = Block::Tool(ToolUse {
+            id: "toolu_read".into(),
+            name: "Read".into(),
+            output: Some("agentId: a4".into()),
+            ..ToolUse::default()
+        });
+        let blocks = vec![
+            agent("toolu_first", launched, vec![nested]),
+            agent("toolu_waited", "It said agentId: a867 there.\nagentId: a2", Vec::new()),
+            agent("toolu_cut", "agentId: ", Vec::new()),
+            read,
+        ];
+        let mut session = Session::new("a");
+        session.entries.push(Entry::from(Reply { blocks, ..Reply::default() }));
+        let calls = subagents_of(&session);
+        let named = |id: &str| calls.get(id).map(String::as_str);
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(named("a867d95a0fe65abd6"), Some("toolu_first"));
+        assert_eq!((named("a2"), named("a3")), (Some("toolu_waited"), Some("toolu_in")));
+        // The app was started again, and a message takes the first up: its news names the message's call.
+        let mut mapper = Mapper { agents: calls.values().cloned().collect(), calls, ..Mapper::default() };
+        let resumed = mapper.map(sdk::Event::Task(sdk::Task {
+            tool_use_id: "toolu_send".into(),
+            task_id: "a867d95a0fe65abd6".into(),
+            task_type: "local_agent".into(),
+            ..sdk::Task::default()
+        }));
+        assert!(resumed.contains(&AgentEvent::Subagents(vec!["toolu_first".into()])), "{resumed:?}");
+        let of = |e: &AgentEvent| matches!(e, AgentEvent::Activity { id, .. } if id == "toolu_first");
+        assert!(resumed.iter().any(of), "its card says how it does: {resumed:?}");
+        let said = sdk::Event::TextDelta { text: "on it".into(), parent_tool_use_id: Some("toolu_send".into()) };
+        assert!(matches!(&mapper.map(said)[..], [AgentEvent::Sub { parent, .. }] if parent == "toolu_first"));
     }
 
     #[test]
