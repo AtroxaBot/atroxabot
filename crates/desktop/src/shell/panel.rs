@@ -989,7 +989,8 @@ impl Shell {
                 continue;
             }
             let hovered = ui.hovered(row);
-            let hover = ui.anim(id(("subagent", &agent.id)), f32::from(u8::from(hovered || agent.open)));
+            let hover =
+                ui.anim(id(("subagent", &agent.id)), f32::from(u8::from((hovered && agent.opens) || agent.open)));
             p.rect(row, fade(t.hover, hover), theme::RADIUS_SM);
             let ink = mix(if agent.running { t.text } else { t.text_muted }, t.text, hover);
             agent_mark(p, ui, (x + 7.0, at + 9.0), (agent.running, agent.failed), ink);
@@ -1002,7 +1003,7 @@ impl Shell {
             let stopping = stop.is_some_and(|stop| stop_control(p, ui, stop, id(("stop-subagent", &agent.id))));
             if stopping {
                 self.stop_task(&agent.id, actions);
-            } else if hovered && !stop.is_some_and(|stop| ui.hovered(stop)) {
+            } else if hovered && agent.opens && !stop.is_some_and(|stop| ui.hovered(stop)) {
                 ui.cursor = CursorIcon::Pointer;
                 if ui.clicked(row) {
                     pick = Some((!agent.open).then(|| agent.id.to_string()));

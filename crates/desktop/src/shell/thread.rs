@@ -336,6 +336,8 @@ pub(super) struct Subagent {
     pub failed: bool,
     /// Whether it is the one open in the conversation's place.
     pub open: bool,
+    /// Whether it can be opened there: the call that started it was found.
+    pub opens: bool,
 }
 
 /// A task the session's Claude Code runs in the background that is no
@@ -363,12 +365,14 @@ pub(super) fn agent_mark(p: &mut Painter, ui: &Ui, at: (f32, f32), (running, fai
     }
 }
 
-/// A subagent's kind, what it was started for, and what it was asked: from its call's input.
+/// A subagent's kind, what it was started for (or what a message to it is about, where that is the only call
+/// known of it), and what it was asked: from its call's input.
 fn agent_brief(call: &ToolUse) -> (String, String, String) {
     let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
     let kind = text("subagent_type");
-    (if kind.is_empty() { call.name.clone() } else { kind }, text("description"), text("prompt"))
+    let about = Some(text("description")).filter(|about| !about.is_empty()).unwrap_or_else(|| text("summary"));
+    (if kind.is_empty() { call.name.clone() } else { kind }, about, text("prompt"))
 }
 
 /// How far a selection dragged past the top or bottom of `area` moves the
@@ -1612,6 +1616,7 @@ impl Thread {
             running,
             failed: agent.failed,
             open: open(&agent.id),
+            opens: true,
         };
         let now = |call: &ToolUse, running: bool| Subagent {
             id: call.id.as_str().into(),
@@ -1619,11 +1624,13 @@ impl Thread {
             running,
             failed: call.is_error,
             open: open(&call.id),
+            opens: true,
         };
         // One sent to the background goes on after the turn, for as long as its process does.
         let latest: Vec<(&ToolUse, bool)> =
             latest.into_iter().map(|call| (call, self.running(call, self.busy || self.live))).collect();
-        // At work, and its call was not found: the messages may still be being read.
+        // At work, and the call that started it was not found: the messages may still be being read, or it is
+        // one of a process before this and only the message that took it up again is known.
         let unknown = self.helpers().iter().filter(|working| {
             !latest.iter().any(|(call, _)| call.id == working.id)
                 && !earlier.iter().any(|agent| *agent.id == *working.id)
@@ -1634,7 +1641,8 @@ impl Thread {
                 label: if working.label.is_empty() { "A subagent".into() } else { working.label.as_str().into() },
                 running: true,
                 failed: false,
-                open: open(&working.id),
+                open: false,
+                opens: false,
             })
             .collect();
         let count = rows.len() + earlier.len() + latest.len();
@@ -3187,6 +3195,15 @@ mod tests {
         let open: Vec<bool> = thread.subagents(9).rows.iter().map(|agent| agent.open).collect();
         assert_eq!(open, [true, false]);
         thread.open_agent(None);
+        // One known only by a message to it says what that is about, and has nothing to open.
+        let message = serde_json::json!({ "to": "a9", "summary": "Go on with the proof" });
+        thread.session.entries.push(reply(vec![call("again", "SendMessage", message, "{\"success\":true}", "")]));
+        thread.subagents_at_work(vec!["helper".into(), "again".into()]);
+        let rows = thread.subagents(9).rows;
+        assert_eq!((rows[0].label.as_ref(), rows[0].running, rows[0].opens), ("Go on with the proof", true, false));
+        assert!(rows[1..].iter().all(|agent| agent.opens));
+        thread.session.entries.pop();
+        thread.subagents_at_work(vec!["helper".into()]);
         // Its card in the earlier turn knows it works; the stale one does not, though its process is up.
         let card = |thread: &Thread, at: usize| match &thread.session.entries[at] {
             Entry::Reply(reply) => match &reply.blocks[0] {
